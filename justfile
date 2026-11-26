@@ -44,6 +44,10 @@ lint:
     pnpm --dir web run lint
     pnpm --dir e2e run check
 
+# Report known vulnerabilities in the Go code that is actually reached (scheduled in CI)
+vuln:
+    go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
+
 # Format all Go code
 fmt:
     gofmt -w {{ go_sources }}
