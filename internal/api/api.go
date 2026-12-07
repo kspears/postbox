@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"strings"
 
+	"github.com/kspears/postbox/internal/account"
 	"github.com/kspears/postbox/internal/addressbook"
 	"github.com/kspears/postbox/internal/auth"
 	"github.com/kspears/postbox/internal/clock"
@@ -38,6 +39,8 @@ type Deps struct {
 	ClientIPHeader string
 	// TrustedProxy is the one peer whose ClientIPHeader is believed.
 	TrustedProxy netip.Addr
+	// AccountAPI is mailctl's account API, or nil when Postbox is not configured with one.
+	AccountAPI *account.Client
 }
 
 // NewHandler serves the frontend in dist and the endpoints beside it.
@@ -90,6 +93,11 @@ func NewHandler(dist fs.FS, d Deps) http.Handler {
 	mux.HandleFunc("POST /api/passkeys", a.withSession(a.addPasskey))
 	mux.HandleFunc("POST /api/passkeys/delete", a.withSession(a.withConfirmed(a.removePasskey)))
 	mux.HandleFunc("PUT /api/require-passkey", a.withSession(a.withConfirmed(a.requirePasskey)))
+	mux.HandleFunc("GET /api/session/confirm", a.withSession(a.withConfirmed(a.confirmed)))
+	mux.HandleFunc("GET /api/app-passwords", a.withSession(a.withAccountAPI(a.appPasswords)))
+	mux.HandleFunc("POST /api/app-passwords", a.withSession(a.withAccountAPI(a.withConfirmed(a.createAppPassword))))
+	mux.HandleFunc("POST /api/app-passwords/revoke", a.withSession(a.withAccountAPI(a.revokeAppPassword)))
+	mux.HandleFunc("POST /api/password", a.withSession(a.withAccountAPI(a.changePassword)))
 	testRoutes(mux, a)
 	mux.Handle("/api/", http.NotFoundHandler())
 	mux.Handle("/", frontend(dist))

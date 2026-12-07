@@ -44,9 +44,15 @@ func (a *apiHandler) events(w http.ResponseWriter, r *http.Request, s *session.S
 		case <-ping.C:
 			// The session may have ended elsewhere (sign out everywhere, expiry); the stream and
 			// its mail-server connection must not outlive it.
-			if _, err := a.Sessions.FromRequest(r); err != nil {
+			now, err := a.Sessions.FromRequest(r)
+			if err != nil {
 				fmt.Fprint(w, "event: signed_out\ndata: {}\n\n")
 				rc.Flush()
+				return
+			}
+			// The password was changed in this session: end the stream, and the browser opens
+			// it again with the new one.
+			if now.Password != s.Password {
 				return
 			}
 			fmt.Fprint(w, ": ping\n\n")
@@ -55,6 +61,9 @@ func (a *apiHandler) events(w http.ResponseWriter, r *http.Request, s *session.S
 				return
 			}
 			if e == mail.EventPasswordChanged {
+				if a.passwordMoved(r, s) {
+					return
+				}
 				a.Sessions.End(context.WithoutCancel(ctx), s)
 			}
 			fmt.Fprintf(w, "event: %s\ndata: {}\n\n", e)

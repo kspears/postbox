@@ -255,3 +255,36 @@ func TestConfirmation(t *testing.T) {
 		t.Errorf("confirming an ended session: %v", err)
 	}
 }
+
+// After a password change in this session, the same cookie unseals the new password, and
+// another session of the account keeps the old one.
+func TestReseal(t *testing.T) {
+	m, _, _ := newManager(t, true)
+	ctx := context.Background()
+	c, _, _ := m.Create(ctx, "alice@example.test", password, Password, false)
+	other, _, _ := m.Create(ctx, "alice@example.test", password, Password, false)
+	s, err := m.FromRequest(request(c))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Reseal(ctx, request(c), s, "a brand new password"); err != nil {
+		t.Fatal(err)
+	}
+	if s.Password != "a brand new password" {
+		t.Errorf("s.Password = %q", s.Password)
+	}
+	if again, _ := m.FromRequest(request(c)); again == nil || again.Password != "a brand new password" {
+		t.Errorf("reread: %+v", again)
+	}
+	if o, _ := m.FromRequest(request(other)); o == nil || o.Password != password {
+		t.Errorf("other session: %+v", o)
+	}
+	// Another session's cookie cannot reseal this one.
+	if err := m.Reseal(ctx, request(other), s, "x"); !errors.Is(err, ErrNoSession) {
+		t.Errorf("other cookie: %v", err)
+	}
+	m.End(ctx, s)
+	if err := m.Reseal(ctx, request(c), s, "y"); !errors.Is(err, ErrNoSession) {
+		t.Errorf("ended: %v", err)
+	}
+}

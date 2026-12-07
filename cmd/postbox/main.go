@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/kspears/postbox/internal/account"
 	"github.com/kspears/postbox/internal/addressbook"
 	"github.com/kspears/postbox/internal/api"
 	"github.com/kspears/postbox/internal/auth"
@@ -103,6 +104,11 @@ func serve() error {
 		return err
 	}
 
+	var accountAPI *account.Client
+	if cfg.AccountAPIURL != "" {
+		accountAPI = account.New(cfg.AccountAPIURL, cfg.AccountAPIKey)
+	}
+
 	ln, err := net.Listen("tcp", cfg.Listen)
 	if err != nil {
 		return fmt.Errorf("cannot listen on POSTBOX_LISTEN: %w", err)
@@ -122,6 +128,7 @@ func serve() error {
 			Origin:         cfg.PublicURL.String(),
 			ClientIPHeader: cfg.ClientIPHeader,
 			TrustedProxy:   cfg.TrustedProxy,
+			AccountAPI:     accountAPI,
 		}),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,

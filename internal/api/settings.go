@@ -28,7 +28,8 @@ func (a *apiHandler) preferences(r *http.Request, account string) (preferences, 
 	return p, err
 }
 
-// settings answers GET /api/settings: the preferences and the identities.
+// settings answers GET /api/settings: the preferences, the identities, and whether the "App
+// passwords" and "Change password" sections are offered.
 func (a *apiHandler) settings(w http.ResponseWriter, r *http.Request, s *session.Session) {
 	p, err := a.preferences(r, s.Account)
 	if err != nil {
@@ -40,7 +41,7 @@ func (a *apiHandler) settings(w http.ResponseWriter, r *http.Request, s *session
 		internalError(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"preferences": p, "identities": ids})
+	writeJSON(w, http.StatusOK, map[string]any{"preferences": p, "identities": ids, "accountAPI": a.AccountAPI != nil})
 }
 
 // updatePreferences answers PUT /api/preferences with the whole set of preferences.

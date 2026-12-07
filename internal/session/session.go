@@ -114,16 +114,25 @@ func (m *Manager) Create(ctx context.Context, account, password, method string, 
 	return c, confirmToken, nil
 }
 
-// FromRequest returns the request's session, or ErrNoSession.
-func (m *Manager) FromRequest(r *http.Request) (*Session, error) {
+// cookieKey returns the session id and key the request's cookie carries, or ErrNoSession.
+func (m *Manager) cookieKey(r *http.Request) (string, []byte, error) {
 	c, err := r.Cookie(m.cookie)
 	if err != nil {
-		return nil, ErrNoSession
+		return "", nil, ErrNoSession
 	}
 	idText, keyText, ok := strings.Cut(c.Value, ".")
 	key, err := base64.RawURLEncoding.DecodeString(keyText)
 	if !ok || err != nil || len(key) != 32 {
-		return nil, ErrNoSession
+		return "", nil, ErrNoSession
+	}
+	return idText, key, nil
+}
+
+// FromRequest returns the request's session, or ErrNoSession.
+func (m *Manager) FromRequest(r *http.Request) (*Session, error) {
+	idText, key, err := m.cookieKey(r)
+	if err != nil {
+		return nil, err
 	}
 	row, err := m.store.Session(r.Context(), idText)
 	if errors.Is(err, store.ErrNotFound) {
@@ -145,6 +154,29 @@ func (m *Manager) FromRequest(r *http.Request) (*Session, error) {
 		ID: idText, Account: row.Account, Password: password, Method: row.Method,
 		confirmedUntil: row.ConfirmedUntil, confirmHash: row.ConfirmHash,
 	}, nil
+}
+
+// Reseal stores password as the password of s, the session r carries, after the person changed
+// it in this session, so the session stays signed in. A session ended meanwhile is
+// ErrNoSession.
+func (m *Manager) Reseal(ctx context.Context, r *http.Request, s *Session, password string) error {
+	idText, key, err := m.cookieKey(r)
+	if err != nil || idText != s.ID {
+		return ErrNoSession
+	}
+	sealed, err := seal(key, s.ID, s.Account, password)
+	if err != nil {
+		return err
+	}
+	err = m.store.UpdateSessionSealed(ctx, s.ID, sealed)
+	if errors.Is(err, store.ErrNotFound) {
+		return ErrNoSession
+	}
+	if err != nil {
+		return err
+	}
+	s.Password = password
+	return nil
 }
 
 // Confirmed reports whether a request of s carrying token may change passkeys and "Require
