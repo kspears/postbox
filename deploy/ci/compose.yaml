@@ -73,7 +73,7 @@ services:
   # -T admin mailctl ...` changes accounts (accounts.sh). The admin UI it also serves is never
   # used here, but `serve` needs its two settings.
   admin:
-    image: ghcr.io/kspears/mailstack-admin:0.6.0-rc.1@sha256:5b52c61156ca84f0e3f2c1cdb9d1370f35c540338e23bc35187dbc0457a7bc67
+    image: ghcr.io/kspears/mailstack-admin:0.6.0@sha256:c6baa77926759ab28717c1279c5a0df918f5416bec0bcbc18abdec3d8929915a
     command: ["serve"]
     depends_on:
       init:
