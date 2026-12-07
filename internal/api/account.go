@@ -5,7 +5,6 @@ import (
 	"errors"
 	"log"
 	"net/http"
-	"sync"
 	"time"
 
 	"github.com/kspears/postbox/internal/account"
@@ -25,7 +24,8 @@ const (
 	errPasswordNotAllowed = "password_not_allowed"
 )
 
-// appPasswordView is an app password as Settings lists it.
+// appPasswordView is an app password as Settings lists it: account.AppPassword with the
+// browser's field names, so either converts to the other.
 type appPasswordView struct {
 	ID        string    `json:"id"`
 	Name      string    `json:"name"`
@@ -34,48 +34,11 @@ type appPasswordView struct {
 	Created   time.Time `json:"created"`
 }
 
-func appPasswordOf(p account.AppPassword) appPasswordView {
-	return appPasswordView{ID: p.ID, Name: p.Name, CanSend: p.CanSend, CanDelete: p.CanDelete, Created: p.Created}
-}
-
-// changes is the set of sessions with a password change in flight. While a session is in it, a
-// refusal of its old password by the mail server is that change, not a change made elsewhere.
-type changes struct {
-	mu  sync.Mutex
-	ids map[string]bool
-}
-
-// start marks id as changing, and reports false when it already was.
-func (c *changes) start(id string) bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.ids[id] {
-		return false
-	}
-	if c.ids == nil {
-		c.ids = map[string]bool{}
-	}
-	c.ids[id] = true
-	return true
-}
-
-func (c *changes) end(id string) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	delete(c.ids, id)
-}
-
-func (c *changes) has(id string) bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.ids[id]
-}
-
 // passwordMoved reports whether s, as this request read it, no longer holds the password the
 // session has: it is being changed in this session now, or was changed after the request
 // began. The mail server refusing s.Password is then no reason to sign the session out.
 func (a *apiHandler) passwordMoved(r *http.Request, s *session.Session) bool {
-	if a.changing.has(s.ID) {
+	if _, ok := a.changing.Load(s.ID); ok {
 		return true
 	}
 	_, err := a.Sessions.FromRequest(r)
@@ -98,6 +61,35 @@ func credentials(s *session.Session) account.Credentials {
 	return account.Credentials{Address: s.Account, Password: s.Password}
 }
 
+// accountErrors are the account API's refusals that the browser is told of as they are.
+var accountErrors = []struct {
+	err    error
+	status int
+	code   string
+}{
+	{account.ErrThrottled, http.StatusTooManyRequests, errThrottled},
+	{account.ErrInvalidName, http.StatusBadRequest, errInvalidName},
+	{account.ErrNameTaken, http.StatusConflict, errNameTaken},
+	{account.ErrLimitReached, http.StatusConflict, errLimitReached},
+	{account.ErrNotFound, http.StatusNotFound, errNotFound},
+	{account.ErrPasswordTooShort, http.StatusBadRequest, errPasswordTooShort},
+	{account.ErrPasswordTooLong, http.StatusBadRequest, errPasswordTooLong},
+	{account.ErrPasswordNotAllowed, http.StatusBadRequest, errPasswordNotAllowed},
+}
+
+// answerAccountError answers err from the account API. Anything not in accountErrors is the
+// API being unavailable.
+func answerAccountError(w http.ResponseWriter, r *http.Request, err error) {
+	for _, e := range accountErrors {
+		if errors.Is(err, e.err) {
+			writeError(w, e.status, e.code)
+			return
+		}
+	}
+	log.Printf("%s %s: %v", r.Method, r.URL.Path, err)
+	writeError(w, http.StatusServiceUnavailable, errUnavailable)
+}
+
 // appPasswordsFailed answers a failed list, create or revoke, and reports whether it did.
 func (a *apiHandler) appPasswordsFailed(w http.ResponseWriter, r *http.Request, s *session.Session, err error) bool {
 	switch {
@@ -105,19 +97,8 @@ func (a *apiHandler) appPasswordsFailed(w http.ResponseWriter, r *http.Request, 
 		return false
 	case errors.Is(err, account.ErrWrongPassword):
 		a.sessionPasswordRefused(w, r, s)
-	case errors.Is(err, account.ErrThrottled):
-		writeError(w, http.StatusTooManyRequests, errThrottled)
-	case errors.Is(err, account.ErrInvalidName):
-		writeError(w, http.StatusBadRequest, errInvalidName)
-	case errors.Is(err, account.ErrNameTaken):
-		writeError(w, http.StatusConflict, errNameTaken)
-	case errors.Is(err, account.ErrLimitReached):
-		writeError(w, http.StatusConflict, errLimitReached)
-	case errors.Is(err, account.ErrNotFound):
-		writeError(w, http.StatusNotFound, errNotFound)
 	default:
-		log.Printf("%s %s: %v", r.Method, r.URL.Path, err)
-		writeError(w, http.StatusServiceUnavailable, errUnavailable)
+		answerAccountError(w, r, err)
 	}
 	return true
 }
@@ -127,11 +108,8 @@ func (a *apiHandler) appPasswordsFailed(w http.ResponseWriter, r *http.Request, 
 // any refused mail request does, from a fault of the API's, which leaves it signed in.
 func (a *apiHandler) sessionPasswordRefused(w http.ResponseWriter, r *http.Request, s *session.Session) {
 	err := a.Auth.StillValid(r.Context(), a.clientIP(r), s.Account, s.Password)
-	if errors.Is(err, mail.ErrRefused) && !a.passwordMoved(r, s) {
-		if clear, endErr := a.Sessions.End(r.Context(), s); endErr == nil {
-			http.SetCookie(w, clear)
-		}
-		writeError(w, http.StatusUnauthorized, errPasswordChanged)
+	if errors.Is(err, mail.ErrRefused) {
+		a.answerMailError(w, r, s, err)
 		return
 	}
 	answer := "accepted it"
@@ -150,7 +128,7 @@ func (a *apiHandler) appPasswords(w http.ResponseWriter, r *http.Request, s *ses
 	}
 	views := make([]appPasswordView, len(list))
 	for i, p := range list {
-		views[i] = appPasswordOf(p)
+		views[i] = appPasswordView(p)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"appPasswords": views})
 }
@@ -170,7 +148,7 @@ func (a *apiHandler) createAppPassword(w http.ResponseWriter, r *http.Request, s
 	if a.appPasswordsFailed(w, r, s, err) {
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"appPassword": appPasswordOf(p), "secret": secret})
+	writeJSON(w, http.StatusOK, map[string]any{"appPassword": appPasswordView(p), "secret": secret})
 }
 
 // revokeAppPassword answers POST /api/app-passwords/revoke {"id"}.
@@ -205,11 +183,11 @@ func (a *apiHandler) changePassword(w http.ResponseWriter, r *http.Request, s *s
 		writeError(w, http.StatusBadRequest, errPasswordNotAllowed)
 		return
 	}
-	if !a.changing.start(s.ID) {
+	if _, busy := a.changing.LoadOrStore(s.ID, struct{}{}); busy {
 		writeError(w, http.StatusServiceUnavailable, errUnavailable)
 		return
 	}
-	defer a.changing.end(s.ID)
+	defer a.changing.Delete(s.ID)
 	// A change that reaches mailctl may well go through; it must not be cut short, nor this
 	// session left with the old password, because the tab went away meanwhile.
 	ctx := context.WithoutCancel(r.Context())
@@ -228,21 +206,11 @@ func (a *apiHandler) changePassword(w http.ResponseWriter, r *http.Request, s *s
 	case errors.Is(err, auth.ErrWrongPassword):
 		writeError(w, http.StatusUnauthorized, errWrongCredentials)
 		return
-	case errors.Is(err, auth.ErrThrottled), errors.Is(err, account.ErrThrottled):
+	case errors.Is(err, auth.ErrThrottled):
 		writeError(w, http.StatusTooManyRequests, errThrottled)
 		return
-	case errors.Is(err, account.ErrPasswordTooShort):
-		writeError(w, http.StatusBadRequest, errPasswordTooShort)
-		return
-	case errors.Is(err, account.ErrPasswordTooLong):
-		writeError(w, http.StatusBadRequest, errPasswordTooLong)
-		return
-	case errors.Is(err, account.ErrPasswordNotAllowed):
-		writeError(w, http.StatusBadRequest, errPasswordNotAllowed)
-		return
 	default:
-		log.Printf("%s %s: %v", r.Method, r.URL.Path, err)
-		writeError(w, http.StatusServiceUnavailable, errUnavailable)
+		answerAccountError(w, r, err)
 		return
 	}
 

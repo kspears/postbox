@@ -115,7 +115,7 @@ function keepConfirmToken(token: string | null): void {
   }
 }
 
-async function call<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<Result<T>> {
+async function call<T>(method: string, path: string, body?: unknown, signal?: AbortSignal, retried = false): Promise<Result<T>> {
   const headers: Record<string, string> = {};
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   const token = confirmToken();
@@ -141,6 +141,10 @@ async function call<T>(method: string, path: string, body?: unknown, signal?: Ab
   }
   try {
     const { error } = (await response.json()) as { error?: string };
+    // Sent with the cookie from before a password change in this session, which the server
+    // refused before doing anything: the browser holds the new cookie by now. A second refusal
+    // means the answer to the change never arrived, and only signing in again helps.
+    if (error === 'session_renewed') return retried ? { ok: false, error: 'signed_out' } : call(method, path, body, signal, true);
     return { ok: false, error: knownErrors.find((code) => code === error) ?? 'internal' };
   } catch {
     return { ok: false, error: 'internal' };

@@ -25,15 +25,8 @@
   <Shell
     {account}
     onSignedOut={(reason) => {
-      // A request that left with the cookie from before a password change in this session is
-      // refused, though the browser holds the new cookie by now; asking again tells the two
-      // apart. Several signals can arrive at once, so a reason given is kept.
-      if (reason) notice = reason;
-      const signedOut = () => (account = null);
-      currentAccount().then((found) => {
-        if (found && found.account === account?.account) notice = undefined;
-        else signedOut();
-      }, signedOut);
+      notice = reason;
+      account = null;
     }}
   />
 {/if}

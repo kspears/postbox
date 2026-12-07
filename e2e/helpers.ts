@@ -201,6 +201,10 @@ export async function openSettings(page: Page): Promise<Locator> {
   return page.getByRole('dialog', { name: 'Settings' });
 }
 
+export async function closeSettings(page: Page): Promise<void> {
+  await page.getByRole('dialog', { name: 'Settings' }).getByRole('button', { name: 'Close' }).click();
+}
+
 /** Gives page's browser a passkey provider: Chromium's virtual authenticator, which approves
  * every prompt. Without prf its passkeys cannot give Postbox a key. */
 export async function addAuthenticator(page: Page, prf = true): Promise<void> {

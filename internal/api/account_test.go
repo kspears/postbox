@@ -296,7 +296,7 @@ func TestChangePassword(t *testing.T) {
 	r.AddCookie(old)
 	w = httptest.NewRecorder()
 	x.h.ServeHTTP(w, r)
-	if w.Code != 401 || len(w.Result().Cookies()) != 0 || x.sessionPassword() != "a new password" {
+	if w.Code != 401 || errorCode(t, w) != errSessionRenewed || len(w.Result().Cookies()) != 0 || x.sessionPassword() != "a new password" {
 		t.Errorf("old cookie: %d, cookies %v, session %q", w.Code, w.Result().Cookies(), x.sessionPassword())
 	}
 }
@@ -379,15 +379,19 @@ func TestChangeInFlightKeepsTheSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !a.changing.start(s.ID) || a.changing.start(s.ID) {
-		t.Fatal("start twice")
-	}
+	a.changing.Store(s.ID, struct{}{})
+	second := httptest.NewRequest("POST", "/api/password", strings.NewReader(`{"current":"c","new":"n"}`))
 	w := httptest.NewRecorder()
+	a.changePassword(w, second, s)
+	if w.Code != 503 {
+		t.Errorf("second change: %d %s", w.Code, w.Body.String())
+	}
+	w = httptest.NewRecorder()
 	a.answerMailError(w, r, s, mail.ErrRefused)
 	if w.Code != 503 || x.sessionPassword() == "" {
 		t.Errorf("during the change: %d, session kept %v", w.Code, x.sessionPassword() != "")
 	}
-	a.changing.end(s.ID)
+	a.changing.Delete(s.ID)
 
 	// After the change the session holds the new password; a request that began with the old
 	// one is refused without signing out.

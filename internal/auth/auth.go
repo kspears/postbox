@@ -109,16 +109,13 @@ func (a *Authenticator) CheckPassword(ctx context.Context, clientIP netip.Addr, 
 		return a.fail(ctx, account, ip)
 	}
 
-	loginCtx, cancel := context.WithTimeout(ctx, loginTimeout)
-	defer cancel()
-	c, err := a.server.Login(loginCtx, clientIP, account, password)
+	err := a.StillValid(ctx, clientIP, account, password)
 	if errors.Is(err, mail.ErrRefused) {
 		return a.fail(ctx, account, ip)
 	}
 	if err != nil {
 		return err
 	}
-	a.server.Logout(c)
 	// The password is right; failing to tidy the counters must not turn that into an error.
 	if err := a.store.ClearFailures(context.WithoutCancel(ctx), account, ip); err != nil {
 		log.Printf("sign-in: clear failures: %v", err)
@@ -147,23 +144,11 @@ func (a *Authenticator) PasswordSignIn(ctx context.Context, clientIP netip.Addr,
 // action that needs it entered again. No mail server is asked; a wrong password counts against
 // the throttle like a failed sign-in.
 func (a *Authenticator) ConfirmPassword(ctx context.Context, clientIP netip.Addr, account, typed, actual string) error {
-	ip := throttleKey(clientIP)
-	unlock := a.inFlight.lock(ip)
-	defer unlock()
-	if err := a.checkBlocked(ctx, account, ip); err != nil {
-		return err
-	}
-	// Hashed first, so the comparison takes as long whatever the lengths.
-	t, want := sha256.Sum256([]byte(typed)), sha256.Sum256([]byte(actual))
-	if subtle.ConstantTimeCompare(t[:], want[:]) != 1 {
-		// The mail server never sees these guesses, so the log is the operator's only trace.
-		log.Printf("confirm password: wrong password for %s from %s", account, ip)
-		return a.fail(ctx, account, ip)
-	}
-	if err := a.store.ClearFailures(context.WithoutCancel(ctx), account, ip); err != nil {
-		log.Printf("confirm password: clear failures: %v", err)
-	}
-	return nil
+	return a.CheckedElsewhere(ctx, clientIP, account, func() (bool, error) {
+		// Hashed first, so the comparison takes as long whatever the lengths.
+		t, want := sha256.Sum256([]byte(typed)), sha256.Sum256([]byte(actual))
+		return subtle.ConstantTimeCompare(t[:], want[:]) != 1, nil
+	})
 }
 
 // CheckedElsewhere runs check, which verifies account's password somewhere other than the mail
@@ -183,7 +168,8 @@ func (a *Authenticator) CheckedElsewhere(ctx context.Context, clientIP netip.Add
 		return err
 	}
 	if wrong {
-		// mailctl logs only the address; this is the trace of where the guess came from.
+		// The mail server never sees these guesses, so the log is the operator's only trace of
+		// where they came from.
 		log.Printf("check password: wrong password for %s from %s", account, ip)
 		return a.fail(ctx, account, ip)
 	}

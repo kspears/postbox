@@ -11,6 +11,9 @@ import (
 	"github.com/kspears/postbox/internal/session"
 )
 
+// eventsPing is how often the stream sends a comment, and looks at the session again.
+var eventsPing = 25 * time.Second
+
 // events answers GET /api/events with a stream of server-sent events about the account: new or
 // changed mail in the Inbox, and the mail server going away and coming back.
 func (a *apiHandler) events(w http.ResponseWriter, r *http.Request, s *session.Session) {
@@ -36,7 +39,7 @@ func (a *apiHandler) events(w http.ResponseWriter, r *http.Request, s *session.S
 
 	ch := a.Watch.Subscribe(ctx, a.account(r, s))
 	// A comment now and then keeps proxies from closing a quiet stream.
-	ping := time.NewTicker(25 * time.Second)
+	ping := time.NewTicker(eventsPing)
 	defer ping.Stop()
 	for {
 		select {

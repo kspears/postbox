@@ -1,5 +1,5 @@
-import { expect, test, type Locator, type Page } from '@playwright/test';
-import { accountAPI, deliver, expectInbox, expectSignInScreen, fromIP, imap, openSettings, seedPassword, signIn, signOut, smtpAuth } from '../helpers';
+import { expect, test, type Locator } from '@playwright/test';
+import { accountAPI, closeSettings, deliver, expectInbox, expectSignInScreen, fromIP, imap, openSettings, seedPassword, signIn, signOut, smtpAuth } from '../helpers';
 
 // App passwords and the password change in Settings, against mailctl's account API
 // (docs/specs/app-passwords.md in kspears/mailstack).
@@ -37,12 +37,23 @@ async function create(settings: Locator, name: string, send = false, del = false
   return value;
 }
 
-function row(settings: Locator, name: string): Locator {
-  return appPasswords(settings).getByRole('row').filter({ has: settings.page().getByRole('cell', { name, exact: true }) });
+/** Fills in the change password form and presses its button. */
+async function changeTo(form: Locator, current: string, next: string, repeat = next): Promise<void> {
+  await form.getByLabel('Current password').fill(current);
+  await form.getByLabel('New password', { exact: true }).fill(next);
+  await form.getByLabel('Confirm new password').fill(repeat);
+  await form.getByRole('button', { name: 'Change password' }).click();
 }
 
-async function closeSettings(page: Page): Promise<void> {
-  await page.getByRole('dialog', { name: 'Settings' }).getByRole('button', { name: 'Close' }).click();
+/** Creates an app password through the account API and returns its secret. */
+async function createByAPI(account: string, name: string): Promise<string> {
+  const made = await accountAPI('/v1/app-passwords/create', { address: account, password: seedPassword(), name });
+  expect(made.status).toBe(200);
+  return made.body.secret as string;
+}
+
+function row(settings: Locator, name: string): Locator {
+  return appPasswords(settings).getByRole('row').filter({ has: settings.page().getByRole('cell', { name, exact: true }) });
 }
 
 const loggedIn = /^t0 OK/m;
@@ -83,9 +94,7 @@ test('app passwords criteria 1, 3, 9 and 11: create, list, refuse at sign-in and
   // Criterion 9: never a way into Postbox, nor into the account API.
   await closeSettings(page);
   await signOut(page);
-  await page.getByLabel('Email').fill(account);
-  await page.getByLabel('Password').fill(mcp);
-  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await signIn(page, account, mcp);
   await expect(page.getByRole('alert')).toHaveText('Wrong email or password.');
   const viaAPI = await accountAPI('/v1/app-passwords/list', { address: account, password: mcp });
   expect(viaAPI).toEqual({ status: 403, body: { error: 'wrong_password' } });
@@ -123,8 +132,7 @@ test('app passwords criterion 4: duplicate names and the limit of 10', async ({ 
   await form.getByRole('button', { name: 'Cancel' }).click();
 
   for (let i = 2; i <= 10; i++) {
-    const made = await accountAPI('/v1/app-passwords/create', { address: account, password: seedPassword(), name: `Device ${i}` });
-    expect(made.status).toBe(200);
+    await createByAPI(account, `Device ${i}`);
   }
   await section.getByRole('button', { name: 'Create app password' }).click();
   await form.getByLabel('Name').fill('Eleventh');
@@ -133,11 +141,10 @@ test('app passwords criterion 4: duplicate names and the limit of 10', async ({ 
 });
 
 test('app passwords criteria 15 and 16: changing the password keeps this session and ends the others', async ({ page, browser }) => {
-  // Waits out a live-update ping.
-  test.setTimeout(120_000);
+  // Two browsers, two deliveries and a live-update ping.
+  test.setTimeout(60_000);
   const account = 'pwchanger@example.test';
-  const app = await accountAPI('/v1/app-passwords/create', { address: account, password: seedPassword(), name: 'Phone' });
-  const appSecret = app.body.secret as string;
+  const appSecret = await createByAPI(account, 'Phone');
 
   const other = await browser.newContext(fromIP('203.0.113.161'));
   const otherPage = await other.newPage();
@@ -153,23 +160,20 @@ test('app passwords criteria 15 and 16: changing the password keeps this session
   const settings = await openSettings(page);
   const form = changeForm(settings);
   const changed = `changed-${Date.now()}`;
-  await form.getByLabel('Current password').fill(seedPassword());
-  await form.getByLabel('New password', { exact: true }).fill(changed);
-  await form.getByLabel('Confirm new password').fill(changed);
-  await form.getByRole('button', { name: 'Change password' }).click();
+  await changeTo(form, seedPassword(), changed);
   await expect(form.getByRole('status')).toHaveText('Password changed.');
   await expect(form.getByLabel('Current password')).toHaveValue('');
   await closeSettings(page);
 
   // Both tabs hear of new mail without a reload. Their live-update streams move to the new
-  // cookie at the next ping, every 25 seconds.
+  // cookie at the next ping: every 25 seconds, 3 in the test build.
   const subject = `After the change ${Date.now()}`;
   await deliver(account, subject, 'Still here.');
   for (const p of [page, tab]) {
     await expect(p.getByRole('region', { name: 'Conversations' }).getByRole('listitem').filter({ hasText: subject })).toBeVisible({ timeout: 20_000 });
   }
   const later = `Later ${Date.now()}`;
-  await page.waitForTimeout(30_000);
+  await page.waitForTimeout(5_000);
   await deliver(account, later, 'Still listening.');
   for (const p of [page, tab]) {
     await expect(p.getByRole('region', { name: 'Conversations' }).getByRole('listitem').filter({ hasText: later })).toBeVisible({ timeout: 20_000 });
@@ -195,7 +199,7 @@ test('app passwords criterion 16: the tick box revokes every app password with t
   const account = 'pwrevoker@example.test';
   const secrets: string[] = [];
   for (const name of ['One', 'Two']) {
-    secrets.push((await accountAPI('/v1/app-passwords/create', { address: account, password: seedPassword(), name })).body.secret as string);
+    secrets.push(await createByAPI(account, name));
   }
   await signIn(page, account, seedPassword());
   await expectInbox(page);
@@ -203,11 +207,8 @@ test('app passwords criterion 16: the tick box revokes every app password with t
   await expect(row(settings, 'One')).toBeVisible();
   const form = changeForm(settings);
   const changed = `changed-${Date.now()}`;
-  await form.getByLabel('Current password').fill(seedPassword());
-  await form.getByLabel('New password', { exact: true }).fill(changed);
-  await form.getByLabel('Confirm new password').fill(changed);
   await form.getByLabel('Also revoke all app passwords').check();
-  await form.getByRole('button', { name: 'Change password' }).click();
+  await changeTo(form, seedPassword(), changed);
   await expect(form.getByRole('status')).toHaveText('Password changed.');
   await expect(appPasswords(settings).getByText('No app passwords yet.')).toBeVisible();
   await expect.poll(() => imap(account, [], changed), { intervals: [1100, 500], timeout: 15_000 }).toMatch(loggedIn);
@@ -220,19 +221,13 @@ test('app passwords criterion 17: the change password form explains each refusal
   await expectInbox(page);
   const settings = await openSettings(page);
   const form = changeForm(settings);
-  const attempt = async (current: string, next: string, repeat = next) => {
-    await form.getByLabel('Current password').fill(current);
-    await form.getByLabel('New password', { exact: true }).fill(next);
-    await form.getByLabel('Confirm new password').fill(repeat);
-    await form.getByRole('button', { name: 'Change password' }).click();
-  };
-  await attempt('not the password', 'a long enough password');
+  await changeTo(form, 'not the password', 'a long enough password');
   await expect(form.getByRole('alert')).toHaveText('Wrong password.');
-  await attempt(seedPassword(), 'a long enough password', 'a different one entirely');
+  await changeTo(form, seedPassword(), 'a long enough password', 'a different one entirely');
   await expect(form.getByRole('alert')).toHaveText('Passwords do not match.');
-  await attempt(seedPassword(), 'elevenchars');
+  await changeTo(form, seedPassword(), 'elevenchars');
   await expect(form.getByRole('alert')).toHaveText('Password must be at least 12 characters.');
-  await attempt(seedPassword(), 'abcd-efgh-ijkl-mnop');
+  await changeTo(form, seedPassword(), 'abcd-efgh-ijkl-mnop');
   await expect(form.getByRole('alert')).toHaveText('That password has the form of an app password. Choose a different one.');
   expect(await imap(account, [])).toMatch(loggedIn);
 });

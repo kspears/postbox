@@ -115,33 +115,30 @@ func (m *Manager) Create(ctx context.Context, account, password, method string, 
 		return nil, "", err
 	}
 
-	c := m.newCookie(idText + "." + base64.RawURLEncoding.EncodeToString(key))
-	if long {
-		// Max-Age counts from the browser's own clock; the server's expiry is what decides.
-		c.MaxAge = int(life / time.Second)
-	}
-	return c, confirmToken, nil
+	return m.keyCookie(idText, key, now.Add(life), long), confirmToken, nil
 }
 
-// cookieKey returns the session id and key the request's cookie carries, or ErrNoSession.
-func (m *Manager) cookieKey(r *http.Request) (string, []byte, error) {
-	c, err := r.Cookie(m.cookie)
-	if err != nil {
-		return "", nil, ErrNoSession
+// keyCookie returns the cookie that carries session id and its key. A long session's cookie
+// outlives the browser until expires; any other ends with the browser.
+func (m *Manager) keyCookie(id string, key []byte, expires time.Time, long bool) *http.Cookie {
+	c := m.newCookie(id + "." + base64.RawURLEncoding.EncodeToString(key))
+	if long {
+		// Max-Age counts from the browser's own clock; the server's expiry is what decides.
+		c.MaxAge = int(expires.Sub(m.clock.Now()).Round(time.Second) / time.Second)
 	}
-	idText, keyText, ok := strings.Cut(c.Value, ".")
-	key, err := base64.RawURLEncoding.DecodeString(keyText)
-	if !ok || err != nil || len(key) != 32 {
-		return "", nil, ErrNoSession
-	}
-	return idText, key, nil
+	return c
 }
 
 // FromRequest returns the request's session, or ErrNoSession.
 func (m *Manager) FromRequest(r *http.Request) (*Session, error) {
-	idText, key, err := m.cookieKey(r)
+	c, err := r.Cookie(m.cookie)
 	if err != nil {
-		return nil, err
+		return nil, ErrNoSession
+	}
+	idText, keyText, ok := strings.Cut(c.Value, ".")
+	key, err := base64.RawURLEncoding.DecodeString(keyText)
+	if !ok || err != nil || len(key) != 32 {
+		return nil, ErrNoSession
 	}
 	row, err := m.store.Session(r.Context(), idText)
 	if errors.Is(err, store.ErrNotFound) {
@@ -185,11 +182,7 @@ func (m *Manager) Reseal(ctx context.Context, s *Session, password string) (*htt
 		return nil, err
 	}
 	s.Password = password
-	c := m.newCookie(s.ID + "." + base64.RawURLEncoding.EncodeToString(key))
-	if s.long {
-		c.MaxAge = int(s.expiresAt.Sub(m.clock.Now()) / time.Second)
-	}
-	return c, nil
+	return m.keyCookie(s.ID, key, s.expiresAt, s.long), nil
 }
 
 // Confirmed reports whether a request of s carrying token may change passkeys and "Require

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/netip"
 	"strings"
+	"sync"
 
 	"github.com/kspears/postbox/internal/auth"
 	"github.com/kspears/postbox/internal/mail"
@@ -16,7 +17,9 @@ import (
 
 type apiHandler struct {
 	Deps
-	changing changes
+	// changing holds the ids of sessions with a password change in flight. While a session is in
+	// it, a refusal of its old password by the mail server is that change, not one made elsewhere.
+	changing sync.Map
 }
 
 // Error codes the browser turns into the spec's messages. The API never sends user-facing text,
@@ -27,6 +30,7 @@ const (
 	errUnreachable      = "unreachable"
 	errSignedOut        = "signed_out"
 	errPasswordChanged  = "password_changed"
+	errSessionRenewed   = "session_renewed" // a cookie from before a password change in its session
 	errNoFolder         = "no_folder"
 	errFolderExists     = "folder_exists"
 	errBadRequest       = "bad_request"
@@ -136,10 +140,14 @@ type sessionHandler func(http.ResponseWriter, *http.Request, *session.Session)
 func (a *apiHandler) withSession(next sessionHandler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		s, err := a.Sessions.FromRequest(r)
+		if errors.Is(err, session.ErrKeyChanged) {
+			// The request left before the answer to a password change in this session. The
+			// browser holds the new cookie by now, so it tries again; clearing would sign it out.
+			writeError(w, http.StatusUnauthorized, errSessionRenewed)
+			return
+		}
 		if errors.Is(err, session.ErrNoSession) {
-			// A cookie from before a password change in its session: the browser has the new
-			// one already, and clearing would sign it out.
-			if clear := a.Sessions.Clear(); hasCookie(r, clear.Name) && !errors.Is(err, session.ErrKeyChanged) {
+			if clear := a.Sessions.Clear(); hasCookie(r, clear.Name) {
 				http.SetCookie(w, clear)
 			}
 			writeError(w, http.StatusUnauthorized, errSignedOut)

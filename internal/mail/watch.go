@@ -68,8 +68,13 @@ func (w *Watcher) Subscribe(ctx context.Context, acct Account) <-chan Event {
 		go w.run(hubCtx, key, h, acct)
 	}
 	h.subs[ch] = struct{}{}
-	if h.down {
+	switch {
+	case h.down:
 		ch <- EventUnreachable
+	case len(h.subs) > 1:
+		// A hub that is already watching announces nothing new to a tab that joins it, and mail
+		// may have come in after the tab loaded its list. A new hub tells once it sees the Inbox.
+		ch <- EventInbox
 	}
 	w.mu.Unlock()
 

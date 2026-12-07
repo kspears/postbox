@@ -180,16 +180,23 @@
   // --- the password again ---
   // Changing passkeys needs the password entered recently; the change waits here until it is.
   // null while asking: nothing to run after (adding a passkey is started again by its button).
-  let waiting = $state<{ then: (() => Promise<void>) | null; text: string; where: 'passkeys' | 'apps' } | null>(null);
+  let waiting = $state<{ then: (() => Promise<void>) | null; where: 'passkeys' | 'apps' } | null>(null);
   let confirmText = $state('');
   let confirmProblem = $state('');
   let confirmWorking = $state(false);
   let addButton = $state<HTMLButtonElement>();
 
   function confirmFirst(then: (() => Promise<void>) | null, where: 'passkeys' | 'apps' = 'passkeys'): void {
-    waiting = { then, where, text: where === 'apps' ? strings.settings.confirmAppPassword : strings.settings.confirm };
+    waiting = { then, where };
     confirmText = '';
     confirmProblem = '';
+  }
+
+  // The session ended meanwhile: the reload shows the sign-in screen.
+  function reloadIfSignedOut(error: ErrorCode): boolean {
+    if (error !== 'signed_out' && error !== 'password_changed') return false;
+    location.reload();
+    return true;
   }
 
   async function confirm(event: SubmitEvent): Promise<void> {
@@ -198,8 +205,7 @@
     confirmWorking = true;
     const result = await confirmPassword(confirmText).finally(() => (confirmWorking = false));
     if (!result.ok) {
-      // The session ended meanwhile: the reload shows the sign-in screen.
-      if (result.error === 'signed_out' || result.error === 'password_changed') location.reload();
+      if (reloadIfSignedOut(result.error)) return;
       confirmText = '';
       confirmProblem =
         result.error === 'wrong_credentials'
@@ -230,8 +236,7 @@
 
   // Every failure of an app-password call that is not the caller's own to explain.
   function appFailed(error: ErrorCode): void {
-    if (error === 'signed_out' || error === 'password_changed') location.reload();
-    else appState = error === 'throttled' ? 'throttled' : 'unavailable';
+    if (!reloadIfSignedOut(error)) appState = error === 'throttled' ? 'throttled' : 'unavailable';
   }
 
   async function loadAppPasswords(): Promise<void> {
@@ -279,9 +284,7 @@
     }
     switch (result.error) {
       case 'confirm_needed':
-        confirmFirst(async () => {
-          await submitCreate(event);
-        }, 'apps');
+        confirmFirst(() => submitCreate(event), 'apps');
         return;
       case 'invalid_name':
         createProblem = strings.settings.invalidName;
@@ -307,10 +310,6 @@
     } catch {
       copied = 'failed';
     }
-  }
-
-  function finishShown(): void {
-    shown = null;
   }
 
   async function revokeConfirmed(): Promise<void> {
@@ -346,7 +345,7 @@
     password_too_short: strings.settings.passwordTooShort,
     password_too_long: strings.settings.passwordTooLong,
     password_not_allowed: strings.settings.passwordNotAllowed,
-    throttled: strings.settings.throttled,
+    throttled: strings.errors.throttled,
   };
 
   async function submitPassword(event: SubmitEvent): Promise<void> {
@@ -362,7 +361,7 @@
     const revokeAll = alsoRevoke;
     const result = await changePassword(currentPw, newPw, revokeAll).finally(() => (pwWorking = false));
     if (!result.ok) {
-      if (result.error === 'signed_out') location.reload();
+      if (reloadIfSignedOut(result.error)) return;
       pwProblem = passwordErrors[result.error] ?? strings.settings.passwordUnavailable;
       return;
     }
@@ -385,8 +384,9 @@
 
 {#snippet confirmForm()}
   {#if waiting}
-    <form class="identity" onsubmit={confirm} aria-label={waiting.text}>
-      <p class="note">{waiting.text}</p>
+    {@const text = waiting.where === 'apps' ? strings.settings.confirmAppPassword : strings.settings.confirm}
+    <form class="identity" onsubmit={confirm} aria-label={text}>
+      <p class="note">{text}</p>
       <label>
         {strings.settings.confirmPassword}
         <!-- svelte-ignore a11y_autofocus -->
@@ -491,7 +491,7 @@
       <h3 id="apps-heading">{strings.settings.appPasswords}</h3>
       <p class="note">{strings.settings.appPasswordsIntro}</p>
       {#if appState === 'throttled'}
-        <p class="error-banner" role="alert">{strings.settings.throttled}</p>
+        <p class="error-banner" role="alert">{strings.errors.throttled}</p>
       {:else if appState === 'unavailable'}
         <p class="error-banner" role="alert">{strings.settings.appPasswordsUnavailable}</p>
       {:else if appState === 'ready'}
@@ -501,7 +501,7 @@
           <table class="apps">
             <thead>
               <tr>
-                <th scope="col">{strings.settings.colName}</th>
+                <th scope="col">{strings.settings.name}</th>
                 <th scope="col">{strings.settings.colAccess}</th>
                 <th scope="col">{strings.settings.colCreated}</th>
                 <td></td>
@@ -535,7 +535,7 @@
             {/if}
             <div class="buttons">
               <button type="button" onclick={copySecret}>{strings.settings.copy}</button>
-              <button type="button" class="primary" onclick={finishShown}>{strings.settings.done}</button>
+              <button type="button" class="primary" onclick={() => (shown = null)}>{strings.settings.done}</button>
             </div>
           </div>
         {:else if creating}
