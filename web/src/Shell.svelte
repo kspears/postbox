@@ -80,12 +80,14 @@
   let preferences = $state<Preferences>({ appearance: 'system', composer: 'rich' });
   let identities = $state<Identity[]>([]);
   let settingsOpen = $state(false);
+  let accountAPI = $state(false);
 
   $effect(() => {
     fetchSettings().then((result) => {
       if (!result.ok) return;
       setPreferences(result.value.preferences);
       identities = result.value.identities;
+      accountAPI = result.value.accountAPI;
     });
   });
 
@@ -989,6 +991,7 @@
     account={account.account}
     {preferences}
     {identities}
+    {accountAPI}
     onPreferences={setPreferences}
     onIdentities={(list) => (identities = list)}
     onClose={() => (settingsOpen = false)}
