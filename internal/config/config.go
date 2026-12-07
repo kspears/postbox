@@ -24,6 +24,11 @@ type Config struct {
 	// PasskeyKey locks the password stored for a passkey that has no PRF output. Without it
 	// such passkeys are refused.
 	PasskeyKey []byte
+	// AccountAPIURL is mailctl's account API, without a trailing slash. Empty turns off the
+	// "App passwords" and "Change password" sections of Settings.
+	AccountAPIURL string
+	// AccountAPIKey is the shared key the account API expects as a bearer token.
+	AccountAPIKey string
 }
 
 // DefaultState is the state directory when POSTBOX_STATE is unset.
@@ -72,6 +77,19 @@ func FromEnv(getenv func(string) string) (Config, error) {
 			return Config{}, fmt.Errorf("POSTBOX_PASSKEY_KEY must be 32 random bytes in base64, as `openssl rand -base64 32` makes")
 		}
 		c.PasskeyKey = key
+	}
+	if v := getenv("POSTBOX_ACCOUNT_API_URL"); v != "" {
+		u, err := url.Parse(v)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil ||
+			(u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
+			// The value is left out: one with user info would put a credential in the log.
+			return Config{}, fmt.Errorf("POSTBOX_ACCOUNT_API_URL must be an http:// or https:// URL with no user info and no path, such as http://admin:8081")
+		}
+		c.AccountAPIURL = u.Scheme + "://" + u.Host
+		c.AccountAPIKey = strings.TrimSpace(getenv("POSTBOX_ACCOUNT_API_KEY"))
+		if c.AccountAPIKey == "" {
+			return Config{}, fmt.Errorf("POSTBOX_ACCOUNT_API_URL is set but POSTBOX_ACCOUNT_API_KEY is not; set it to the account API's shared key")
+		}
 	}
 	return c, nil
 }

@@ -24,10 +24,16 @@ the variable when a required one is missing or malformed.
 | `POSTBOX_TRUSTED_PROXY` | with the header | The reverse proxy's IP address (one address, not a network). The header is believed only on connections from it. |
 | `POSTBOX_CA_FILE` | no | PEM file of extra certificate authorities trusted for the mail server. |
 | `POSTBOX_PASSKEY_KEY` | no | 32 random bytes in base64 (`openssl rand -base64 32`). Lets passkeys without the PRF extension (1Password, Bitwarden) sign in by encrypting their stored passwords with it. Keep it secret and apart from the state directory; changing it breaks those passkeys until they are added again. |
+| `POSTBOX_ACCOUNT_API_URL` | no | Base URL of mailstack's account API (`mailctl serve` with `MAILCTL_API_LISTEN`), such as `http://admin:8081`. Turns on the "App passwords" and "Change password" sections of Settings; unset, neither is shown. |
+| `POSTBOX_ACCOUNT_API_KEY` | with the URL | The account API's shared key, the same text as mailctl's `MAILCTL_API_KEY_FILE` holds. Keep it secret. |
 
 Postbox speaks plain HTTP; put a reverse proxy that terminates TLS in front of it. When
 `POSTBOX_CLIENT_IP_HEADER` is set, the header is believed only on connections from
 `POSTBOX_TRUSTED_PROXY`; from any other peer Postbox uses the connection's own address.
+
+Postbox never signs in with a password of the form of an app password (16 lower-case letters
+in four hyphenated groups, `abcd-efgh-ijkl-mnop`): it is a failed attempt, without asking the
+mail server. An account password of that form must be changed by an admin.
 
 `GET /healthz` returns `200` with the body `ok` while the process is up.
 

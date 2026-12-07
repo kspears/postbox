@@ -68,8 +68,13 @@ func (w *Watcher) Subscribe(ctx context.Context, acct Account) <-chan Event {
 		go w.run(hubCtx, key, h, acct)
 	}
 	h.subs[ch] = struct{}{}
-	if h.down {
+	switch {
+	case h.down:
 		ch <- EventUnreachable
+	case len(h.subs) > 1:
+		// A hub that is already watching announces nothing new to a tab that joins it, and mail
+		// may have come in after the tab loaded its list. A new hub tells once it sees the Inbox.
+		ch <- EventInbox
 	}
 	w.mu.Unlock()
 
@@ -101,8 +106,11 @@ func (w *Watcher) send(h *hub, e Event) {
 		}
 		h.down = true
 	case EventReachable:
+		// Reported when a connection has the Inbox selected. A tab that was not told the server
+		// went away still needs to look: mail may have come in before this connection saw the
+		// Inbox, such as just after the tab loaded its list or between two connections.
 		if !h.down {
-			return
+			e = EventInbox
 		}
 		h.down = false
 	}
@@ -147,9 +155,8 @@ func (w *Watcher) run(ctx context.Context, key hubKey, h *hub, acct Account) {
 			log.Printf("watch %s: %v", acct.Name, err)
 			w.send(h, EventUnreachable)
 		default:
-			// A planned fresh login: no pause, and news that came in between the two
-			// connections is announced, since neither of them saw it.
-			w.send(h, EventInbox)
+			// A planned fresh login, with no pause. The next connection announces what came in
+			// between the two.
 			continue
 		}
 		select {
@@ -185,7 +192,7 @@ func (w *Watcher) watch(ctx context.Context, h *hub, acct Account) error {
 	if _, err := c.Select("INBOX", nil).Wait(); err != nil {
 		return err
 	}
-	// Back after an outage: whatever happened meanwhile is news.
+	// Whatever happened before this connection saw the Inbox is news.
 	w.send(h, EventReachable)
 	// Dovecot keeps a logged-in connection working after a password change, so the watcher
 	// logs in again now and then, as the pool does, to find out.

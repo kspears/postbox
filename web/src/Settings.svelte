@@ -1,22 +1,30 @@
 <script lang="ts">
   import {
+    appPasswords as fetchAppPasswords,
     cancelled,
+    changePassword,
     confirmPassword,
+    createAppPassword,
     createPasskey,
     deleteIdentity,
     passkeysSupported,
     removePasskey,
+    revokeAppPassword,
     saveIdentity,
     savePasskey,
     savePreferences,
     passkeys as fetchPasskeys,
+    sessionConfirmed,
     setRequirePasskey,
     unlockNewPasskey,
+    type AppPassword,
+    type ErrorCode,
     type Identity,
     type NewPasskey,
     type Passkey,
     type Preferences,
   } from './api';
+  import Dialog from './Dialog.svelte';
   import { mediumDate } from './listFormat';
   import type RichEditor from './RichEditor.svelte';
   import { strings } from './strings';
@@ -25,11 +33,12 @@
     account: string;
     preferences: Preferences;
     identities: Identity[];
+    accountAPI: boolean;
     onPreferences: (p: Preferences) => void;
     onIdentities: (list: Identity[]) => void;
     onClose: () => void;
   }
-  const { account, preferences, identities, onPreferences, onIdentities, onClose }: Props = $props();
+  const { account, preferences, identities, accountAPI, onPreferences, onIdentities, onClose }: Props = $props();
 
   let dialog = $state<HTMLDialogElement>();
   $effect(() => {
@@ -171,16 +180,23 @@
   // --- the password again ---
   // Changing passkeys needs the password entered recently; the change waits here until it is.
   // null while asking: nothing to run after (adding a passkey is started again by its button).
-  let waiting = $state<{ then: (() => Promise<void>) | null } | null>(null);
+  let waiting = $state<{ then: (() => Promise<void>) | null; where: 'passkeys' | 'apps' } | null>(null);
   let confirmText = $state('');
   let confirmProblem = $state('');
   let confirmWorking = $state(false);
   let addButton = $state<HTMLButtonElement>();
 
-  function confirmFirst(then: (() => Promise<void>) | null): void {
-    waiting = { then };
+  function confirmFirst(then: (() => Promise<void>) | null, where: 'passkeys' | 'apps' = 'passkeys'): void {
+    waiting = { then, where };
     confirmText = '';
     confirmProblem = '';
+  }
+
+  // The session ended meanwhile: the reload shows the sign-in screen.
+  function reloadIfSignedOut(error: ErrorCode): boolean {
+    if (error !== 'signed_out' && error !== 'password_changed') return false;
+    location.reload();
+    return true;
   }
 
   async function confirm(event: SubmitEvent): Promise<void> {
@@ -189,8 +205,7 @@
     confirmWorking = true;
     const result = await confirmPassword(confirmText).finally(() => (confirmWorking = false));
     if (!result.ok) {
-      // The session ended meanwhile: the reload shows the sign-in screen.
-      if (result.error === 'signed_out') location.reload();
+      if (reloadIfSignedOut(result.error)) return;
       confirmText = '';
       confirmProblem =
         result.error === 'wrong_credentials'
@@ -204,6 +219,158 @@
     else addButton?.focus();
   }
 
+  // --- app passwords ---
+  let appList = $state<AppPassword[]>([]);
+  // loading until the list arrives; the others replace the section's list and button.
+  let appState = $state<'loading' | 'ready' | 'throttled' | 'unavailable'>('loading');
+  let creating = $state(false);
+  let newName = $state('');
+  let newCanSend = $state(false);
+  let newCanDelete = $state(false);
+  let createProblem = $state('');
+  let createWorking = $state(false);
+  // The password just made. Held only here, only until "Done"; never stored anywhere else.
+  let shown = $state<{ name: string; secret: string } | null>(null);
+  let copied = $state<'copied' | 'failed' | null>(null);
+  let revoking = $state<AppPassword | null>(null);
+
+  // Every failure of an app-password call that is not the caller's own to explain.
+  function appFailed(error: ErrorCode): void {
+    if (!reloadIfSignedOut(error)) appState = error === 'throttled' ? 'throttled' : 'unavailable';
+  }
+
+  async function loadAppPasswords(): Promise<void> {
+    const result = await fetchAppPasswords();
+    if (!result.ok) {
+      appFailed(result.error);
+      return;
+    }
+    appList = result.value;
+    appState = 'ready';
+  }
+
+  $effect(() => {
+    if (accountAPI) void loadAppPasswords();
+  });
+
+  function openCreate(): void {
+    creating = true;
+    newName = '';
+    newCanSend = false;
+    newCanDelete = false;
+    createProblem = '';
+  }
+
+  async function startCreate(): Promise<void> {
+    const result = await sessionConfirmed();
+    if (result.ok) openCreate();
+    else if (result.error === 'confirm_needed') confirmFirst(async () => openCreate(), 'apps');
+    else appFailed(result.error);
+  }
+
+  async function submitCreate(event: SubmitEvent): Promise<void> {
+    event.preventDefault();
+    if (createWorking) return;
+    const name = newName;
+    createProblem = '';
+    createWorking = true;
+    const result = await createAppPassword(name, newCanSend, newCanDelete).finally(() => (createWorking = false));
+    if (result.ok) {
+      appList = [result.value.appPassword, ...appList];
+      shown = { name: result.value.appPassword.name, secret: result.value.secret };
+      copied = null;
+      creating = false;
+      return;
+    }
+    switch (result.error) {
+      case 'confirm_needed':
+        confirmFirst(() => submitCreate(event), 'apps');
+        return;
+      case 'invalid_name':
+        createProblem = strings.settings.invalidName;
+        return;
+      case 'name_taken':
+        createProblem = strings.settings.nameTaken(name);
+        return;
+      case 'limit_reached':
+        createProblem = strings.settings.limitReached;
+        return;
+      default:
+        creating = false;
+        appFailed(result.error);
+    }
+  }
+
+  async function copySecret(): Promise<void> {
+    if (!shown) return;
+    try {
+      // navigator.clipboard is missing outside a secure context, such as plain-http development.
+      await navigator.clipboard.writeText(shown.secret);
+      copied = 'copied';
+    } catch {
+      copied = 'failed';
+    }
+  }
+
+  async function revokeConfirmed(): Promise<void> {
+    const target = revoking;
+    revoking = null;
+    if (!target) return;
+    const result = await revokeAppPassword(target.id);
+    if (result.ok) appList = appList.filter((a) => a.id !== target.id);
+    else if (result.error === 'not_found') await loadAppPasswords();
+    else appFailed(result.error);
+  }
+
+  const access = (a: AppPassword): string =>
+    a.canSend && a.canDelete
+      ? strings.settings.accessBoth
+      : a.canSend
+        ? strings.settings.accessSend
+        : a.canDelete
+          ? strings.settings.accessDelete
+          : strings.settings.accessNone;
+
+  // --- change password ---
+  let currentPw = $state('');
+  let newPw = $state('');
+  let repeatPw = $state('');
+  let alsoRevoke = $state(false);
+  let pwWorking = $state(false);
+  let pwProblem = $state('');
+  let pwDone = $state(false);
+
+  const passwordErrors: Partial<Record<ErrorCode, string>> = {
+    wrong_credentials: strings.settings.wrongPassword,
+    password_too_short: strings.settings.passwordTooShort,
+    password_too_long: strings.settings.passwordTooLong,
+    password_not_allowed: strings.settings.passwordNotAllowed,
+    throttled: strings.errors.throttled,
+  };
+
+  async function submitPassword(event: SubmitEvent): Promise<void> {
+    event.preventDefault();
+    if (pwWorking) return;
+    pwDone = false;
+    if (newPw !== repeatPw) {
+      pwProblem = strings.settings.passwordsDiffer;
+      return;
+    }
+    pwProblem = '';
+    pwWorking = true;
+    const revokeAll = alsoRevoke;
+    const result = await changePassword(currentPw, newPw, revokeAll).finally(() => (pwWorking = false));
+    if (!result.ok) {
+      if (reloadIfSignedOut(result.error)) return;
+      pwProblem = passwordErrors[result.error] ?? strings.settings.passwordUnavailable;
+      return;
+    }
+    currentPw = newPw = repeatPw = '';
+    alsoRevoke = false;
+    pwDone = true;
+    if (revokeAll && appState === 'ready') appList = [];
+  }
+
   const appearances = [
     { value: 'system', label: strings.settings.system },
     { value: 'light', label: strings.settings.light },
@@ -214,6 +381,25 @@
     { value: 'plain', label: strings.settings.plain },
   ] as const;
 </script>
+
+{#snippet confirmForm()}
+  {#if waiting}
+    {@const text = waiting.where === 'apps' ? strings.settings.confirmAppPassword : strings.settings.confirm}
+    <form class="identity" onsubmit={confirm} aria-label={text}>
+      <p class="note">{text}</p>
+      <label>
+        {strings.settings.confirmPassword}
+        <!-- svelte-ignore a11y_autofocus -->
+        <input type="password" autocomplete="current-password" required autofocus bind:value={confirmText} />
+      </label>
+      {#if confirmProblem}<p class="error-banner" role="alert">{confirmProblem}</p>{/if}
+      <div class="buttons">
+        <button type="submit" class="primary" disabled={confirmWorking}>{strings.settings.confirmContinue}</button>
+        <button type="button" onclick={() => (waiting = null)}>{strings.settings.cancel}</button>
+      </div>
+    </form>
+  {/if}
+{/snippet}
 
 <dialog bind:this={dialog} aria-label={strings.settings.heading} onclose={onClose}>
   <header>
@@ -279,21 +465,7 @@
         {/each}
       </ul>
       {#if passkeyProblem}<p class="error-banner" role="alert">{passkeyProblem}</p>{/if}
-      {#if waiting}
-        <form class="identity" onsubmit={confirm} aria-label={strings.settings.confirm}>
-          <p class="note">{strings.settings.confirm}</p>
-          <label>
-            {strings.settings.confirmPassword}
-            <!-- svelte-ignore a11y_autofocus -->
-            <input type="password" autocomplete="current-password" required autofocus bind:value={confirmText} />
-          </label>
-          {#if confirmProblem}<p class="error-banner" role="alert">{confirmProblem}</p>{/if}
-          <div class="buttons">
-            <button type="submit" class="primary" disabled={confirmWorking}>{strings.settings.confirmContinue}</button>
-            <button type="button" onclick={() => (waiting = null)}>{strings.settings.cancel}</button>
-          </div>
-        </form>
-      {/if}
+      {#if waiting?.where === 'passkeys'}{@render confirmForm()}{/if}
       {#if unfinished}
         <p class="note">{strings.settings.finishPasskey}</p>
         <button type="button" class="add" disabled={working} onclick={finishPasskey}>{strings.settings.finish}</button>
@@ -311,6 +483,113 @@
         {strings.settings.requirePasskey}
       </label>
       <p class="note">{strings.settings.requireNote}</p>
+    </section>
+  {/if}
+
+  {#if accountAPI}
+    <section aria-labelledby="apps-heading">
+      <h3 id="apps-heading">{strings.settings.appPasswords}</h3>
+      <p class="note">{strings.settings.appPasswordsIntro}</p>
+      {#if appState === 'throttled'}
+        <p class="error-banner" role="alert">{strings.errors.throttled}</p>
+      {:else if appState === 'unavailable'}
+        <p class="error-banner" role="alert">{strings.settings.appPasswordsUnavailable}</p>
+      {:else if appState === 'ready'}
+        {#if appList.length === 0}
+          <p class="note">{strings.settings.noAppPasswords}</p>
+        {:else}
+          <table class="apps">
+            <thead>
+              <tr>
+                <th scope="col">{strings.settings.name}</th>
+                <th scope="col">{strings.settings.colAccess}</th>
+                <th scope="col">{strings.settings.colCreated}</th>
+                <td></td>
+              </tr>
+            </thead>
+            <tbody>
+              {#each appList as a (a.id)}
+                <tr>
+                  <td class="app-name">{a.name}</td>
+                  <td>{access(a)}</td>
+                  <td>{mediumDate(a.created)}</td>
+                  <td>
+                    <button type="button" aria-label={strings.settings.revokeLabel(a.name)} onclick={() => (revoking = a)}>
+                      {strings.settings.revoke}
+                    </button>
+                  </td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+        {/if}
+        {#if waiting?.where === 'apps'}{@render confirmForm()}{/if}
+        {#if shown}
+          <div class="secret-box">
+            <code class="secret" aria-label={strings.settings.appPasswordSecret}>{shown.secret}</code>
+            <p class="note">{strings.settings.copyNow}</p>
+            {#if copied}
+              <p class="note" role="status">
+                {copied === 'copied' ? strings.settings.copied : strings.settings.copyFailed}
+              </p>
+            {/if}
+            <div class="buttons">
+              <button type="button" onclick={copySecret}>{strings.settings.copy}</button>
+              <button type="button" class="primary" onclick={() => (shown = null)}>{strings.settings.done}</button>
+            </div>
+          </div>
+        {:else if creating}
+          <form class="identity" onsubmit={submitCreate} aria-label={strings.settings.createAppPassword}>
+            <label>
+              {strings.settings.name}
+              <input required maxlength="64" autocomplete="off" bind:value={newName} aria-invalid={createProblem !== ''} />
+            </label>
+            <label class="check">
+              <input type="checkbox" bind:checked={newCanSend} />
+              {strings.settings.canSend}
+            </label>
+            <label class="check">
+              <input type="checkbox" bind:checked={newCanDelete} />
+              {strings.settings.canDelete}
+            </label>
+            <p class="note">{strings.settings.canDeleteHint}</p>
+            {#if createProblem}<p class="error-banner" role="alert">{createProblem}</p>{/if}
+            <div class="buttons">
+              <button type="submit" class="primary" disabled={createWorking}>{strings.settings.create}</button>
+              <button type="button" onclick={() => (creating = false)}>{strings.settings.cancel}</button>
+            </div>
+          </form>
+        {:else if !waiting}
+          <button type="button" class="add" onclick={startCreate}>{strings.settings.createAppPassword}</button>
+        {/if}
+      {/if}
+    </section>
+
+    <section aria-labelledby="password-heading">
+      <h3 id="password-heading">{strings.settings.changePassword}</h3>
+      <form class="identity" onsubmit={submitPassword}>
+        <label>
+          {strings.settings.currentPassword}
+          <input type="password" autocomplete="current-password" required bind:value={currentPw} />
+        </label>
+        <label>
+          {strings.settings.newPassword}
+          <input type="password" autocomplete="new-password" required bind:value={newPw} />
+        </label>
+        <label>
+          {strings.settings.confirmNewPassword}
+          <input type="password" autocomplete="new-password" required bind:value={repeatPw} />
+        </label>
+        <label class="check">
+          <input type="checkbox" bind:checked={alsoRevoke} />
+          {strings.settings.alsoRevoke}
+        </label>
+        {#if pwProblem}<p class="error-banner" role="alert">{pwProblem}</p>{/if}
+        {#if pwDone}<p class="note" role="status">{strings.settings.passwordChanged}</p>{/if}
+        <div class="buttons">
+          <button type="submit" class="primary" disabled={pwWorking}>{strings.settings.changePassword}</button>
+        </div>
+      </form>
     </section>
   {/if}
 
@@ -353,6 +632,16 @@
     </form>
   {/if}
 </dialog>
+
+{#if revoking}
+  <Dialog label={strings.settings.revokeLabel(revoking.name)} onClose={() => (revoking = null)}>
+    <p>{strings.settings.revokeQuestion(revoking.name)}</p>
+    <div class="buttons">
+      <button type="button" class="primary" onclick={revokeConfirmed}>{strings.settings.revoke}</button>
+      <button type="button" onclick={() => (revoking = null)}>{strings.settings.cancel}</button>
+    </div>
+  </Dialog>
+{/if}
 
 <style>
   .require {
@@ -476,6 +765,55 @@
     border-radius: 0.4rem;
     background: var(--surface);
     color: var(--text);
+  }
+
+  .identity label.check {
+    flex-direction: row;
+    align-items: center;
+    gap: 0.5rem;
+  }
+
+  .identity label.check input {
+    padding: 0;
+  }
+
+  .apps {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.9rem;
+  }
+
+  .apps th {
+    text-align: left;
+    font-weight: 600;
+    color: var(--text-muted);
+  }
+
+  .apps th,
+  .apps td {
+    padding: 0.4rem 0.4rem 0.4rem 0;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .app-name {
+    overflow-wrap: anywhere;
+  }
+
+  .secret-box {
+    margin-top: 0.75rem;
+    padding: 0.75rem;
+    border: 1px solid var(--border);
+    border-radius: 0.6rem;
+  }
+
+  .secret {
+    display: block;
+    padding: 0.5rem;
+    border-radius: 0.4rem;
+    background: var(--bg);
+    font-family: ui-monospace, monospace;
+    overflow-wrap: anywhere;
+    user-select: all;
   }
 
   .signature {

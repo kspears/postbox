@@ -37,12 +37,15 @@ Out of scope for good:
 - Gmail's "All Mail" model. Archive is a folder.
 - Special handling for Gmail or Exchange quirks.
 - A "server" field on the login screen. One deployment serves one mail server.
-- Any dependency on `mailctl`, `store.db`, or mailstack's generated lookup files.
+- Any dependency on `mailctl`, `store.db`, or mailstack's generated lookup files, except
+  mailctl's account API for the "App passwords" and "Change password" sections of Settings,
+  which mailstack's spec `docs/specs/app-passwords.md` defines. Postbox works without it.
 - Offline mode.
 - Authenticator-code (TOTP) sign-in.
 - Protecting IMAP and SMTP logins made by other mail clients. "Require passkey" guards Postbox
-  only; the account password still works against the mail server directly. Closing that needs
-  per-device app passwords in mailstack, which is a separate spec.
+  only; the account password still works against the mail server directly. mailstack's
+  `docs/specs/app-passwords.md` adds app passwords but leaves turning off the account password
+  for IMAP and SMTP for later.
 
 Deferred to a later phase:
 
@@ -53,7 +56,6 @@ Deferred to a later phase:
 - Joining messages filed in other folders into a conversation (see "Conversations").
 - Coloured flags and labels.
 - Folder subscribe and unsubscribe management.
-- Changing the account password from inside Postbox.
 - Plugins, themes, PGP, and languages other than English.
 - A local message cache. The browser-facing API must not prevent adding one later.
 
@@ -599,7 +601,7 @@ performance panel, median of five tries.
 | Failed sign-ins with a passkey Postbox does not know | Count against that passkey and the client IP's limit, not an account | One removed passkey retried must not block every passkey sign-in from the address | agent default |
 | Changing passkeys or "Require passkey" | Needs the password entered in the same tab in the last 10 minutes (a sign-in counts), proved by a token the tab keeps in session storage and sends with the change; checked against the session's own password, without asking the mail server, and wrong attempts are logged | A stolen session cookie must not be able to add its own passkey or lock the owner out, even while the owner has just confirmed. A passkey session confirms against the password unsealed at its sign-in, so a password changed elsewhere is refused until the next sign-in | user (the 10 minutes, the tab token and password-only: agent default) |
 | Lost passkey | Remove after password sign-in; operator CLI clears when "Require passkey" is on | Simple recovery path | agent default |
-| Password change | Ends password sessions; a passkey asks for the new password once and is kept | No lockout when "Require passkey" is on | user |
+| Password change | A change made elsewhere ends password sessions; a passkey asks for the new password once and is kept. A change made in Settings (mailstack's `docs/specs/app-passwords.md`) keeps the session that made it | No lockout when "Require passkey" is on | user |
 | Accounts | One account per login, several identities | Unified inbox deferred | user |
 | Identities | User-defined; the server's rejection is shown at send time | No coupling to `mailctl` | user |
 | Conversations | Gmail style, including the user's replies from Sent | Shows both sides of a thread | user |

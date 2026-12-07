@@ -44,11 +44,14 @@ func TestFromEnvOptional(t *testing.T) {
 	m["POSTBOX_TRUSTED_PROXY"] = "172.20.0.2"
 	m["POSTBOX_CA_FILE"] = "/ca.crt"
 	m["POSTBOX_PASSKEY_KEY"] = strings.Repeat("A", 43) + "="
+	m["POSTBOX_ACCOUNT_API_URL"] = "http://admin:8081/"
+	m["POSTBOX_ACCOUNT_API_KEY"] = " c2VjcmV0\n"
 	c, err := FromEnv(env(m))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.State != "/tmp/state" || c.Listen != "127.0.0.1:9000" || c.ClientIPHeader != "X-Forwarded-For" || c.TrustedProxy.String() != "172.20.0.2" || c.CAFile != "/ca.crt" || len(c.PasskeyKey) != 32 {
+	if c.State != "/tmp/state" || c.Listen != "127.0.0.1:9000" || c.ClientIPHeader != "X-Forwarded-For" || c.TrustedProxy.String() != "172.20.0.2" || c.CAFile != "/ca.crt" || len(c.PasskeyKey) != 32 ||
+		c.AccountAPIURL != "http://admin:8081" || c.AccountAPIKey != "c2VjcmV0" {
 		t.Errorf("got %+v", c)
 	}
 }
@@ -73,6 +76,9 @@ func TestFromEnvErrors(t *testing.T) {
 		{"passkey key short", "POSTBOX_PASSKEY_KEY", "c2hvcnQ=", "POSTBOX_PASSKEY_KEY must be 32 random bytes in base64"},
 		{"passkey key not base64", "POSTBOX_PASSKEY_KEY", "not base64!", "POSTBOX_PASSKEY_KEY must be 32 random bytes in base64"},
 		{"url no scheme", "POSTBOX_PUBLIC_URL", "mail.example.test", "POSTBOX_PUBLIC_URL must be an https:// URL"},
+		{"account API without key", "POSTBOX_ACCOUNT_API_URL", "http://admin:8081", "POSTBOX_ACCOUNT_API_URL is set but POSTBOX_ACCOUNT_API_KEY is not"},
+		{"account API path", "POSTBOX_ACCOUNT_API_URL", "http://admin:8081/v1", "POSTBOX_ACCOUNT_API_URL must be an http:// or https:// URL"},
+		{"account API no scheme", "POSTBOX_ACCOUNT_API_URL", "admin:8081", "POSTBOX_ACCOUNT_API_URL must be an http:// or https:// URL"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

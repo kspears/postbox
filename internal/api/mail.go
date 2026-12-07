@@ -16,8 +16,8 @@ import (
 // that fails. It reports whether fn ran without error.
 //
 // The mail server refusing the session's password means it was changed elsewhere: the session
-// ends and the browser is told why. Any other failure to reach the server leaves the session
-// alone.
+// ends and the browser is told why, unless it was changed in this very session meanwhile. Any
+// other failure to reach the server leaves the session alone.
 func (a *apiHandler) withMail(w http.ResponseWriter, r *http.Request, s *session.Session, fn func(*mail.Conn) error) bool {
 	return a.answerMailError(w, r, s, a.Mail.Do(r.Context(), a.account(r, s), fn))
 }
@@ -34,6 +34,10 @@ func (a *apiHandler) answerMailError(w http.ResponseWriter, r *http.Request, s *
 		return true
 	case r.Context().Err() != nil:
 		// The browser went away; nobody is listening for an answer.
+	case errors.Is(err, mail.ErrRefused) && a.passwordMoved(r, s):
+		// The password was changed in this session while the request ran: a retry uses the
+		// new one.
+		writeError(w, http.StatusServiceUnavailable, errUnreachable)
 	case errors.Is(err, mail.ErrRefused):
 		if clear, endErr := a.Sessions.End(r.Context(), s); endErr == nil {
 			http.SetCookie(w, clear)

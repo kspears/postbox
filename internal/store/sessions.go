@@ -62,6 +62,19 @@ func (s *Store) ConfirmSession(ctx context.Context, id string, hash []byte, unti
 	return nil
 }
 
+// UpdateSessionSealed replaces the sealed password of session id, after the person changed
+// their password in this session. It is ErrNotFound when the session is gone.
+func (s *Store) UpdateSessionSealed(ctx context.Context, id string, sealed []byte) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE sessions SET sealed = ? WHERE id = ?`, sealed, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 // DeleteSession removes one session. Removing one that does not exist is not an error.
 func (s *Store) DeleteSession(ctx context.Context, id string) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM sessions WHERE id = ?`, id)

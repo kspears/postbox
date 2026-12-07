@@ -1,12 +1,8 @@
-import { expect, test, type Page } from '@playwright/test';
-import { addAuthenticator, addPasskey, expectInbox, fromIP, openSettings, seedPassword, setMailPassword, signIn, signOut } from '../helpers';
+import { expect, test } from '@playwright/test';
+import { addAuthenticator, addPasskey, closeSettings, expectInbox, fromIP, openSettings, seedPassword, setMailPassword, signIn, signOut } from '../helpers';
 
 // Milestone 9: passkeys, with Chromium's virtual authenticator as the passkey provider.
 test.use(fromIP('203.0.113.150'));
-
-async function closeSettings(page: Page): Promise<void> {
-  await page.getByRole('dialog', { name: 'Settings' }).getByRole('button', { name: 'Close' }).click();
-}
 
 test('criterion 3: a passkey added in Settings signs in without a password', async ({ page }) => {
   await addAuthenticator(page);

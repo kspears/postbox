@@ -16,6 +16,13 @@ const knownErrors = [
   'passkey_failed',
   'passkey_required',
   'confirm_needed',
+  'unavailable',
+  'invalid_name',
+  'name_taken',
+  'limit_reached',
+  'password_too_short',
+  'password_too_long',
+  'password_not_allowed',
   'internal',
 ] as const;
 export type ErrorCode = (typeof knownErrors)[number];
@@ -108,7 +115,7 @@ function keepConfirmToken(token: string | null): void {
   }
 }
 
-async function call<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<Result<T>> {
+async function call<T>(method: string, path: string, body?: unknown, signal?: AbortSignal, retried = false): Promise<Result<T>> {
   const headers: Record<string, string> = {};
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   const token = confirmToken();
@@ -134,6 +141,10 @@ async function call<T>(method: string, path: string, body?: unknown, signal?: Ab
   }
   try {
     const { error } = (await response.json()) as { error?: string };
+    // Sent with the cookie from before a password change in this session, which the server
+    // refused before doing anything: the browser holds the new cookie by now. A second refusal
+    // means the answer to the change never arrived, and only signing in again helps.
+    if (error === 'session_renewed') return retried ? { ok: false, error: 'signed_out' } : call(method, path, body, signal, true);
     return { ok: false, error: knownErrors.find((code) => code === error) ?? 'internal' };
   } catch {
     return { ok: false, error: 'internal' };
@@ -313,7 +324,7 @@ export interface Passkey {
   lock: 'prf' | 'server';
 }
 
-export function settings(): Promise<Result<{ preferences: Preferences; identities: Identity[] }>> {
+export function settings(): Promise<Result<{ preferences: Preferences; identities: Identity[]; accountAPI: boolean }>> {
   return call('GET', '/api/settings');
 }
 
@@ -577,4 +588,35 @@ export async function passkeySignIn(): Promise<Result<Account | { newPassword: s
 /** Finishes a passkey sign-in with the account's new password. */
 export function passkeyNewPassword(nonce: string, password: string): Promise<Result<Account>> {
   return call('POST', '/api/passkey-session/password', { nonce, password });
+}
+
+export interface AppPassword {
+  id: string;
+  name: string;
+  canSend: boolean;
+  canDelete: boolean;
+  created: string;
+}
+
+export async function appPasswords(): Promise<Result<AppPassword[]>> {
+  const result = await call<{ appPasswords: AppPassword[] }>('GET', '/api/app-passwords');
+  return result.ok ? { ok: true, value: result.value.appPasswords } : result;
+}
+
+/** Succeeds when this tab has entered the password recently. */
+export function sessionConfirmed(): Promise<Result<void>> {
+  return call('GET', '/api/session/confirm');
+}
+
+/** Creates an app password; the secret is in the answer and nowhere else. */
+export function createAppPassword(name: string, canSend: boolean, canDelete: boolean): Promise<Result<{ appPassword: AppPassword; secret: string }>> {
+  return call('POST', '/api/app-passwords', { name, canSend, canDelete });
+}
+
+export function revokeAppPassword(id: string): Promise<Result<void>> {
+  return call('POST', '/api/app-passwords/revoke', { id });
+}
+
+export function changePassword(current: string, next: string, revokeAppPasswords: boolean): Promise<Result<{ revoked: number }>> {
+  return call('POST', '/api/password', { current, new: next, revokeAppPasswords });
 }

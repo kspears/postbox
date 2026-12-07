@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -220,6 +221,13 @@ func TestNewPassword(t *testing.T) {
 
 	if _, err := a.NewPassword(ctx, client, nonce, "wrong"); !errors.Is(err, ErrWrongPassword) {
 		t.Fatalf("wrong password: %v", err)
+	}
+	// An app password is refused by its form and never sealed for the passkey.
+	if _, err := a.NewPassword(ctx, client, nonce, "abcd-efgh-ijkl-mnop"); !errors.Is(err, ErrWrongPassword) {
+		t.Fatalf("app password: %v", err)
+	}
+	if saved, _ := a.store.PasskeyByID(ctx, id); !bytes.Equal(saved.Sealed, old) {
+		t.Fatal("a refused password changed the sealed one")
 	}
 	got, err := a.NewPassword(ctx, client, nonce, rightPassword)
 	if err != nil || got != account {

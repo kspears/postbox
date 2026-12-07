@@ -11,11 +11,14 @@ export COMPOSE_PROGRESS=quiet
 # can never point it at another one.
 export COMPOSE_PROJECT_NAME=postbox-ci
 unset COMPOSE_FILE
-# Both seeded accounts share it. Hex only, so it needs no quoting anywhere.
+# Every seeded account shares it. Hex only, so it needs no quoting anywhere.
 SEED_PASSWORD="ci-$(openssl rand -hex 12)"
 export SEED_PASSWORD
 POSTBOX_PASSKEY_KEY=$(openssl rand -base64 32)
 export POSTBOX_PASSKEY_KEY
+# The account API's shared key, for mailctl and Postbox.
+POSTBOX_ACCOUNT_API_KEY=$(openssl rand -base64 32)
+export POSTBOX_ACCOUNT_API_KEY
 
 cleanup() {
 	status=$?
@@ -40,6 +43,7 @@ wait "$pull" || fail "could not pull the pinned images"
 
 step "start the stack and seed the mailboxes"
 docker compose up --detach
+./accounts.sh
 ./seed.sh
 # 60 one-message conversations for the paging test: more than one page of 50. Written straight
 # into the mailbox; the dovecot image has a shell with printf and nothing else.
@@ -148,14 +152,24 @@ done
 docker compose run --rm -T -e POSTBOX_URL=http://postbox-plain.localhost e2e --project plain
 
 step "criterion 7: sessions survive a restart; a changed password signs the session out"
-# The accounts file lives in a volume; the init image has sed.
-docker compose run --rm --no-deps -T --entrypoint sh init -c \
-	'sed -i "s/^changer@example.test:{PLAIN}.*/changer@example.test:{PLAIN}changed-$(date +%s)::::::/" /auth/users'
+changed="changed-$(openssl rand -hex 8)"
+printf '%s\n%s\n' "$changed" "$changed" | docker compose exec -T admin mailctl mailbox passwd changer@example.test >/dev/null
 # Criterion 24, restart half: a message sent just before the restart is still in its undo
 # window when Postbox stops, so it must stay in Drafts and never be delivered.
 docker compose run --rm -T e2e --project send-before-restart
 docker compose restart postbox
 docker compose run --rm -T e2e --project restart-after
+
+step "app passwords criterion 21: with mailctl stopped, Settings says so and mail still works"
+docker compose stop admin
+# --no-deps, or compose starts admin again as one of Postbox's dependencies.
+docker compose run --rm --no-deps -T e2e --project account-down
+docker compose start admin
+# The next step's tests call the account API.
+for _ in $(seq 50); do
+	docker compose exec -T admin mailctl domain list >/dev/null 2>&1 && break
+	sleep 0.2
+done
 
 step "criterion 7: session lifetimes (moves the clock, so last)"
 docker compose run --rm -T e2e --project clock

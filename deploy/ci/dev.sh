@@ -19,12 +19,17 @@ export SEED_PASSWORD
 [ -s .dev/passkey-key ] || (umask 077 && openssl rand -base64 32 >.dev/passkey-key)
 POSTBOX_PASSKEY_KEY=$(<.dev/passkey-key)
 export POSTBOX_PASSKEY_KEY
+# The account API's shared key, for mailctl and Postbox.
+[ -s .dev/account-api-key ] || (umask 077 && openssl rand -base64 32 >.dev/account-api-key)
+POSTBOX_ACCOUNT_API_KEY=$(<.dev/account-api-key)
+export POSTBOX_ACCOUNT_API_KEY
 
 if [ $# -gt 0 ]; then
 	exec docker compose "$@"
 fi
 
 docker compose up --detach --build
+./accounts.sh
 ./seed.sh
 
 cat <<MESSAGE

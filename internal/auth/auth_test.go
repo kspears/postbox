@@ -164,3 +164,80 @@ func TestUnreachableIsNotAFailure(t *testing.T) {
 		}
 	}
 }
+
+// An app password is refused by its form, counted, and never sent to the mail server.
+func TestAppPasswordFormIsRefusedWithoutAskingTheServer(t *testing.T) {
+	a, logins, _ := newFakeAuth(t)
+	for range 5 {
+		if err := a.CheckPassword(context.Background(), client, "a@example.test", "abcd-efgh-ijkl-mnop"); !errors.Is(err, ErrWrongPassword) {
+			t.Fatalf("got %v", err)
+		}
+	}
+	if err := a.CheckPassword(context.Background(), client, "a@example.test", rightPassword); !errors.Is(err, ErrThrottled) {
+		t.Errorf("got %v", err)
+	}
+	if n := logins.Load(); n != 0 {
+		t.Errorf("server saw %d logins", n)
+	}
+}
+
+func TestIsAppPasswordForm(t *testing.T) {
+	for p, want := range map[string]bool{
+		"abcd-efgh-ijkl-mnop":  true,
+		"abcdefghijklmnop":     false,
+		"ABCD-EFGH-IJKL-MNOP":  false,
+		"abcd-efgh-ijkl-mnop ": false,
+		"abcd-efgh-ijkl-mno1":  false,
+		"abcd-efgh-ijkl":       false,
+		"xabcd-efgh-ijkl-mnop": false,
+	} {
+		if got := IsAppPasswordForm(p); got != want {
+			t.Errorf("%q: got %v", p, got)
+		}
+	}
+}
+
+func TestCheckedElsewhere(t *testing.T) {
+	a, logins, _ := newFakeAuth(t)
+	ctx := context.Background()
+	wrong := func() (bool, error) { return true, nil }
+	for range 5 {
+		if err := a.CheckedElsewhere(ctx, client, "test", "a@example.test", wrong); !errors.Is(err, ErrWrongPassword) {
+			t.Fatalf("got %v", err)
+		}
+	}
+	ran := false
+	err := a.CheckedElsewhere(ctx, client, "test", "a@example.test", func() (bool, error) { ran = true; return false, nil })
+	if !errors.Is(err, ErrThrottled) || ran {
+		t.Errorf("blocked: got %v, check ran %v", err, ran)
+	}
+	// The block covers the mail server's sign-in too: it is the same count.
+	if err := a.CheckPassword(ctx, client, "a@example.test", rightPassword); !errors.Is(err, ErrThrottled) {
+		t.Errorf("sign-in: got %v", err)
+	}
+	if n := logins.Load(); n != 0 {
+		t.Errorf("server saw %d logins", n)
+	}
+
+	other := netip.MustParseAddr("203.0.113.6")
+	boom := errors.New("boom")
+	if err := a.CheckedElsewhere(ctx, other, "test", "b@example.test", func() (bool, error) { return false, boom }); err != boom {
+		t.Errorf("own error: got %v", err)
+	}
+	if err := a.CheckedElsewhere(ctx, other, "test", "b@example.test", func() (bool, error) { return false, nil }); err != nil {
+		t.Errorf("right: got %v", err)
+	}
+}
+
+func TestStillValid(t *testing.T) {
+	a, logins, _ := newFakeAuth(t)
+	if err := a.StillValid(context.Background(), client, "a@example.test", rightPassword); err != nil {
+		t.Errorf("right: %v", err)
+	}
+	if err := a.StillValid(context.Background(), client, "a@example.test", "wrong"); !errors.Is(err, mail.ErrRefused) {
+		t.Errorf("wrong: %v", err)
+	}
+	if n := logins.Load(); n != 2 {
+		t.Errorf("server saw %d logins", n)
+	}
+}
