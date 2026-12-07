@@ -3,22 +3,22 @@
 # tag and digest.
 #
 # Nothing is published to the host here; the tests run from a container on the compose
-# network. SEED_PASSWORD is the password of both seeded accounts and comes from the caller.
+# network. SEED_PASSWORD is the password of the seeded accounts and POSTBOX_ACCOUNT_API_KEY the
+# account API's shared key; both come from the caller.
 name: postbox-ci
 
 services:
-  # Generates the throwaway keys, fixes volume ownership and writes the accounts file.
+  # Generates the throwaway keys, fixes volume ownership and makes the directory mailctl
+  # publishes the accounts in.
   init:
     image: postbox-ci-postfix
     pull_policy: never # built by the postfix service below
     entrypoint: ["sh", "/init.sh"]
-    environment:
-      SEED_PASSWORD: ${SEED_PASSWORD:-}
     volumes:
       - ./init.sh:/init.sh:ro
       - keys:/keys
       - ca:/ca
-      - auth:/auth
+      - mailstack:/mailstack
       - vmail:/var/vmail
       - vmail_index:/var/vmail_index
       - vmail_plain:/var/vmail_plain
@@ -26,14 +26,20 @@ services:
     restart: "no"
 
   dovecot:
-    image: dovecot/dovecot:2.4.5-root@sha256:e4e02686612ef57bce02ada4771e4a46dab7592e3e0498cccfcf2227138e26a9
+    image: dovecot/dovecot:2.4.5-root@sha256:f5b0afa9a3298ea84f4a6dd9afdb4be3361a985fd4a54c4c0aca4f5c31472eb2
     depends_on:
       init:
         condition: service_completed_successfully
     volumes:
       - ./dovecot:/etc/dovecot:ro
       - keys:/keys:ro
-      - auth:/auth:ro
+      # The accounts, as mailctl publishes them: read-only, and only the generated files.
+      - type: volume
+        source: mailstack
+        target: /data/mailstack/generations
+        read_only: true
+        volume:
+          subpath: generations
       - vmail:/var/vmail
       - vmail_index:/var/vmail_index
     tmpfs:
@@ -42,7 +48,7 @@ services:
   # A second dovecot that marks no special-use folders (criterion 20). Same accounts, mailboxes
   # of its own.
   dovecot-plain:
-    image: dovecot/dovecot:2.4.5-root@sha256:e4e02686612ef57bce02ada4771e4a46dab7592e3e0498cccfcf2227138e26a9
+    image: dovecot/dovecot:2.4.5-root@sha256:f5b0afa9a3298ea84f4a6dd9afdb4be3361a985fd4a54c4c0aca4f5c31472eb2
     profiles: [tools]
     depends_on:
       init:
@@ -50,11 +56,44 @@ services:
     volumes:
       - ./dovecot/dovecot.conf:/etc/dovecot/dovecot.conf:ro
       - keys:/keys:ro
-      - auth:/auth:ro
+      # The accounts, as mailctl publishes them: read-only, and only the generated files.
+      - type: volume
+        source: mailstack
+        target: /data/mailstack/generations
+        read_only: true
+        volume:
+          subpath: generations
       - vmail_plain:/var/vmail
       - vmail_plain_index:/var/vmail_index
     tmpfs:
       - /var/volatile:uid=5000,gid=5000,mode=0700
+
+  # mailctl, from the released mailstack-admin image: it keeps the accounts and publishes the
+  # files dovecot reads, and serves the account API that Settings calls. `docker compose exec
+  # -T admin mailctl ...` changes accounts (accounts.sh). The admin UI it also serves is never
+  # used here, but `serve` needs its two settings.
+  admin:
+    image: ghcr.io/kspears/mailstack-admin:0.6.0-rc.1@sha256:5b52c61156ca84f0e3f2c1cdb9d1370f35c540338e23bc35187dbc0457a7bc67
+    command: ["serve"]
+    depends_on:
+      init:
+        condition: service_completed_successfully
+    environment:
+      MAILCTL_STATE: /data/mailstack
+      # No mailstack postfix watches the generations here.
+      MAILCTL_WATCHER: "off"
+      MAILCTL_ADMIN_HOST: admin.example.test
+      MAILCTL_TRUSTED_PROXY: 172.29.78.2
+      MAILCTL_API_LISTEN: 172.29.78.10:8081
+      MAILCTL_API_KEY_FILE: /run/secrets/account_api_key
+    # Not read_only, as a deployment's is: Compose writes a secret taken from the environment
+    # into the container's filesystem.
+    secrets: [account_api_key]
+    volumes:
+      - mailstack:/data/mailstack
+    networks:
+      account:
+        ipv4_address: 172.29.78.10
 
   postfix:
     image: postbox-ci-postfix
@@ -80,6 +119,7 @@ services:
     depends_on:
       - dovecot
       - postfix
+      - admin
     environment:
       POSTBOX_IMAP_ADDR: dovecot:993
       POSTBOX_SMTP_ADDR: postfix:465
@@ -93,6 +133,8 @@ services:
       # not block each other. Behind a real proxy this is the proxy's header.
       POSTBOX_CLIENT_IP_HEADER: X-Test-Client-IP
       POSTBOX_TRUSTED_PROXY: 172.29.77.10
+      POSTBOX_ACCOUNT_API_URL: http://admin:8081
+      POSTBOX_ACCOUNT_API_KEY: ${POSTBOX_ACCOUNT_API_KEY:-}
     volumes:
       # Only the certificate: Postbox never sees the mail server's private keys.
       - ca:/ca:ro
@@ -101,6 +143,7 @@ services:
       default:
         aliases:
           - postbox.localhost
+      account:
 
   # Postbox with nothing but the three required settings, for the start-up check in test.sh.
   postbox-minimal:
@@ -194,28 +237,42 @@ services:
     environment:
       POSTBOX_URL: http://postbox.localhost
       SEED_PASSWORD: ${SEED_PASSWORD:-}
-    # The one peer the Postbox services believe X-Test-Client-IP from.
+      # To change a password on the mail server, as its owner would, without a browser.
+      ACCOUNT_API_URL: http://admin:8081
+      ACCOUNT_API_KEY: ${POSTBOX_ACCOUNT_API_KEY:-}
     networks:
+      # The one peer the Postbox services believe X-Test-Client-IP from.
       default:
         ipv4_address: 172.29.77.10
+      account:
     volumes:
       # Signed-in browser state kept across a Postbox restart.
       - e2e_state:/e2e/.state
       # To check, as a second mail client would, what Postbox did to a mailbox.
       - ca:/ca:ro
-      # To change a password on the mail server, as its administrator would.
-      - auth:/auth
 
 networks:
   default:
     ipam:
       config:
         - subnet: 172.29.77.0/24
+  # The account API's network: mailctl, Postbox and the browser tests. Internal, so it has no
+  # route out; addresses Docker hands out come from the upper half, clear of mailctl's.
+  account:
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.29.78.0/24
+          ip_range: 172.29.78.128/25
+
+secrets:
+  account_api_key:
+    environment: POSTBOX_ACCOUNT_API_KEY
 
 volumes:
   keys:
   ca:
-  auth:
+  mailstack:
   vmail:
   vmail_index:
   postfix_queue:

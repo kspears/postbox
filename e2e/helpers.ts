@@ -1,5 +1,4 @@
 import { expect, type APIRequestContext, type Locator, type Page } from '@playwright/test';
-import { readFile, rename, writeFile } from 'node:fs/promises';
 
 export const alice = 'alice@example.test';
 export const bob = 'bob@example.test';
@@ -152,6 +151,21 @@ export async function imap(account: string, commands: string[], password = seedP
   ]);
 }
 
+/** Postfix's reply to an AUTH PLAIN for account and password on 465: "235" or "535". */
+export async function smtpAuth(account: string, password: string): Promise<string> {
+  const tls = await import('node:tls');
+  const fs = await import('node:fs');
+  const socket = tls.connect({ host: 'postfix', port: 465, servername: 'postfix', ca: fs.readFileSync('/ca/ca.crt') });
+  const plain = Buffer.from(`\0${account}\0${password}`).toString('base64');
+  const out = await converse(socket, [
+    [null, /^220 /m],
+    ['EHLO e2e.example.org', /^250 /m],
+    [`AUTH PLAIN ${plain}`, /^(235|535) /m],
+    ['QUIT', /^221 /m],
+  ]);
+  return /^(235|535) /m.exec(out)![1]!;
+}
+
 /** The subjects of the messages in one of account's folders; null when the folder does not exist. */
 export async function subjectsIn(account: string, folder: string): Promise<string[] | null> {
   const out = await imap(account, [`EXAMINE ${quoted(folder)}`, 'FETCH 1:* (BODY.PEEK[HEADER.FIELDS (SUBJECT)])']);
@@ -220,16 +234,25 @@ export async function addPasskey(page: Page): Promise<Locator> {
   return settings;
 }
 
-/** Changes account's password on the mail server, as its administrator would. The accounts
- * file is shared with dovecot, which reads it again when it changes. */
-export async function setMailPassword(account: string, password: string): Promise<void> {
-  const file = '/auth/users';
-  const lines = (await readFile(file, 'utf8')).split('\n');
-  const at = lines.findIndex((l) => l.startsWith(`${account}:`));
-  if (at < 0) throw new Error(`no account ${account} in ${file}`);
-  lines[at] = `${account}:{PLAIN}${password}::::::`;
-  await writeFile(`${file}.new`, lines.join('\n'));
-  await rename(`${file}.new`, file);
+/** Calls mailctl's account API as Postbox does, with the shared key, and returns its status
+ * and body. */
+export async function accountAPI(path: string, body: Record<string, unknown>): Promise<{ status: number; body: Record<string, unknown> }> {
+  const url = process.env.ACCOUNT_API_URL;
+  const key = process.env.ACCOUNT_API_KEY;
+  if (!url || !key) throw new Error('ACCOUNT_API_URL and ACCOUNT_API_KEY are not set');
+  const response = await fetch(url + path, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  return { status: response.status, body: (await response.json()) as Record<string, unknown> };
+}
+
+/** Changes account's password on the mail server from current (the seed password unless
+ * given), through mailctl's account API, as another of the owner's browsers would. */
+export async function setMailPassword(account: string, password: string, current = seedPassword()): Promise<void> {
+  const result = await accountAPI('/v1/password/change', { address: account, password: current, new_password: password });
+  if (result.status !== 200) throw new Error(`password change for ${account}: ${result.status} ${JSON.stringify(result.body)}`);
   // Dovecot looks at the file at most once a second; a login just after the change may still
   // see the old password. Wait until it takes the new one. Each refusal slows dovecot's answers
   // to this address, so the first try waits out the second.

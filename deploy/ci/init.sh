@@ -2,7 +2,6 @@
 # Runs once before dovecot and postfix start. Everything it writes goes into named volumes, so
 # `docker compose down -v` removes all of it and nothing lands in the checkout.
 set -eu
-: "${SEED_PASSWORD:?the password of the seeded accounts; deploy/ci/test.sh and dev.sh set it}"
 
 # Docker creates named volumes root-owned; mail belongs to uid 5000 (mail_uid in dovecot.conf).
 chown 5000:5000 /var/vmail /var/vmail_index /var/vmail_plain /var/vmail_plain_index
@@ -23,21 +22,6 @@ if [ ! -f /keys/tls/tls.crt ]; then
 fi
 cp /keys/tls/tls.crt /ca/ca.crt
 
-# The accounts. They are rewritten only when SEED_PASSWORD differs from the one they were
-# written with, so a test that changes one password keeps its change when compose runs this
-# again, and a new dev password still reaches every account. {PLAIN} keeps the file writable
-# without a hashing tool; dovecot does not cache lookups. bench (mailbench), paging (a long list),
-# changer (a password that changes mid-test) and hostile (the hostile HTML corpus) are filled
-# directly by the tests and receive no mail, so postfix does not know them; nor collector, which
-# has only a Sent folder written by seed.sh; nor signer, which only sends (identities).
-accounts="alice bob reader organiser writer bench paging changer hostile collector signer searcher keys keyholder plainkey halfprf badprf remover rotator guarded lasting confirmer"
-if [ ! -f /auth/users ] || [ "$(cat /auth/seed 2>/dev/null)" != "$SEED_PASSWORD" ]; then
-	: >/auth/users
-	printf '%s' "$SEED_PASSWORD" >/auth/seed
-	chmod 600 /auth/seed
-fi
-# Accounts added since the file was written join it with the seed password.
-for user in $accounts; do
-	grep -q "^$user@example.test:" /auth/users ||
-		printf '%s@example.test:{PLAIN}%s::::::\n' "$user" "$SEED_PASSWORD" >>/auth/users
-done
+# mailctl (the admin service) publishes the accounts under generations/, which dovecot mounts.
+# A volume subpath must exist before the container that mounts it starts.
+mkdir -p /mailstack/generations
