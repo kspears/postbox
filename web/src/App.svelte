@@ -25,6 +25,9 @@
   <Shell
     {account}
     onSignedOut={(reason) => {
+      // Requests already under way can report the sign-out again after the first; the first
+      // says why.
+      if (account === null) return;
       notice = reason;
       account = null;
     }}
