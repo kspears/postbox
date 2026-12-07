@@ -137,7 +137,9 @@ func (a *apiHandler) withSession(next sessionHandler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		s, err := a.Sessions.FromRequest(r)
 		if errors.Is(err, session.ErrNoSession) {
-			if clear := a.Sessions.Clear(); hasCookie(r, clear.Name) {
+			// A cookie from before a password change in its session: the browser has the new
+			// one already, and clearing would sign it out.
+			if clear := a.Sessions.Clear(); hasCookie(r, clear.Name) && !errors.Is(err, session.ErrKeyChanged) {
 				http.SetCookie(w, clear)
 			}
 			writeError(w, http.StatusUnauthorized, errSignedOut)

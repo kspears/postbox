@@ -82,7 +82,8 @@ func FromEnv(getenv func(string) string) (Config, error) {
 		u, err := url.Parse(v)
 		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil ||
 			(u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
-			return Config{}, fmt.Errorf("POSTBOX_ACCOUNT_API_URL must be an http:// or https:// URL with no path, such as http://admin:8081, got %q", v)
+			// The value is left out: one with user info would put a credential in the log.
+			return Config{}, fmt.Errorf("POSTBOX_ACCOUNT_API_URL must be an http:// or https:// URL with no user info and no path, such as http://admin:8081")
 		}
 		c.AccountAPIURL = u.Scheme + "://" + u.Host
 		c.AccountAPIKey = strings.TrimSpace(getenv("POSTBOX_ACCOUNT_API_KEY"))

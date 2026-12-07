@@ -94,7 +94,8 @@ func TestErrors(t *testing.T) {
 		{400, `{"error":"invalid_name"}`, ErrInvalidName},
 		{409, `{"error":"name_taken"}`, ErrNameTaken},
 		{409, `{"error":"limit_reached"}`, ErrLimitReached},
-		{404, `{"error":"not_found"}`, ErrNotFound},
+		// mailctl's answer to an unknown path; only revoke's not_found names an app password.
+		{404, `{"error":"not_found"}`, ErrUnavailable},
 		{400, `{"error":"password_too_short"}`, ErrPasswordTooShort},
 		{400, `{"error":"password_too_long"}`, ErrPasswordTooLong},
 		{400, `{"error":"password_not_allowed"}`, ErrPasswordNotAllowed},
@@ -109,6 +110,21 @@ func TestErrors(t *testing.T) {
 		if _, err := c.List(t.Context(), cr); !errors.Is(err, tt.want) {
 			t.Errorf("%d %s: got %v, want %v", tt.status, tt.body, err, tt.want)
 		}
+	}
+}
+
+func TestRevokeNotFound(t *testing.T) {
+	c, _, _ := server(t, 404, `{"error":"not_found"}`)
+	if err := c.Revoke(t.Context(), cr, "gone"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("got %v, want ErrNotFound", err)
+	}
+}
+
+// A create that answers without the password is no success: the owner would be shown nothing.
+func TestCreateWithoutSecret(t *testing.T) {
+	c, _, _ := server(t, 200, `{"id":"abc","name":"x","created":"2026-12-06T10:00:00Z"}`)
+	if _, _, err := c.Create(t.Context(), cr, "x", false, false); !errors.Is(err, ErrUnavailable) {
+		t.Errorf("got %v, want ErrUnavailable", err)
 	}
 }
 

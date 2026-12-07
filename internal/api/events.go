@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"time"
@@ -44,15 +45,15 @@ func (a *apiHandler) events(w http.ResponseWriter, r *http.Request, s *session.S
 		case <-ping.C:
 			// The session may have ended elsewhere (sign out everywhere, expiry); the stream and
 			// its mail-server connection must not outlive it.
-			now, err := a.Sessions.FromRequest(r)
+			_, err := a.Sessions.FromRequest(r)
+			// The password was changed in this session: end the stream, and the browser opens
+			// it again with its new cookie. A copy of the old cookie is refused there.
+			if errors.Is(err, session.ErrKeyChanged) {
+				return
+			}
 			if err != nil {
 				fmt.Fprint(w, "event: signed_out\ndata: {}\n\n")
 				rc.Flush()
-				return
-			}
-			// The password was changed in this session: end the stream, and the browser opens
-			// it again with the new one.
-			if now.Password != s.Password {
 				return
 			}
 			fmt.Fprint(w, ": ping\n\n")

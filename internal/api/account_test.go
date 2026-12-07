@@ -80,6 +80,12 @@ func (x *accountHarness) send(method, path, body string, confirmed bool) *httpte
 	}
 	w := httptest.NewRecorder()
 	x.h.ServeHTTP(w, r)
+	// As a browser does, keep a session cookie the answer sets.
+	for _, c := range w.Result().Cookies() {
+		if c.Name == x.cookie.Name && c.Value != "" {
+			x.cookie = c
+		}
+	}
 	return w
 }
 
@@ -169,6 +175,14 @@ func TestCreateAppPasswordNeedsTheTabsToken(t *testing.T) {
 	}
 }
 
+// Revoking an app password that is gone answers not_found, and the tab reloads its list.
+func TestRevokeGoneAppPassword(t *testing.T) {
+	x := newAccountHarness(t, func(string, map[string]any) (int, string) { return 404, `{"error":"not_found"}` })
+	if w := x.send("POST", "/api/app-passwords/revoke", `{"id":"p1"}`, false); w.Code != 404 || errorCode(t, w) != errNotFound {
+		t.Errorf("%d %s", w.Code, w.Body.String())
+	}
+}
+
 func TestAppPasswordErrors(t *testing.T) {
 	tests := []struct {
 		status     int
@@ -179,7 +193,6 @@ func TestAppPasswordErrors(t *testing.T) {
 		{400, `{"error":"invalid_name"}`, 400, errInvalidName},
 		{409, `{"error":"name_taken"}`, 409, errNameTaken},
 		{409, `{"error":"limit_reached"}`, 409, errLimitReached},
-		{404, `{"error":"not_found"}`, 404, errNotFound},
 		{429, `{"error":"too_many_attempts"}`, 429, errThrottled},
 		{503, `{"error":"unavailable"}`, 503, errUnavailable},
 		{500, `{"error":"internal"}`, 503, errUnavailable},
@@ -262,6 +275,7 @@ func TestChangePassword(t *testing.T) {
 		}
 		return 200, `{"revoked":2}`
 	})
+	old := x.cookie
 	w := x.send("POST", "/api/password", `{"current":"typed current","new":"a new password","revokeAppPasswords":true}`, false)
 	if w.Code != 200 || strings.TrimSpace(w.Body.String()) != `{"revoked":2}` {
 		t.Fatalf("%d %s", w.Code, w.Body.String())
@@ -269,8 +283,21 @@ func TestChangePassword(t *testing.T) {
 	if got["address"] != "a@example.test" || got["new_password"] != "a new password" || got["revoke_app_passwords"] != true {
 		t.Errorf("sent %v", got)
 	}
+	if x.cookie == old {
+		t.Fatal("the answer set no new session cookie")
+	}
 	if p := x.sessionPassword(); p != "a new password" {
 		t.Errorf("the session holds %q, want the new password", p)
+	}
+
+	// A copy of the old cookie, such as a stolen one, no longer opens the session. A request
+	// still carrying it neither clears the browser's new cookie nor ends the session.
+	r := httptest.NewRequest("GET", "/api/folders", nil)
+	r.AddCookie(old)
+	w = httptest.NewRecorder()
+	x.h.ServeHTTP(w, r)
+	if w.Code != 401 || len(w.Result().Cookies()) != 0 || x.sessionPassword() != "a new password" {
+		t.Errorf("old cookie: %d, cookies %v, session %q", w.Code, w.Result().Cookies(), x.sessionPassword())
 	}
 }
 
@@ -308,6 +335,16 @@ func TestChangePasswordErrors(t *testing.T) {
 		if x.sessionPassword() != sessionPassword {
 			t.Errorf("%s: the session changed", apiBody)
 		}
+	}
+}
+
+// A new password of the form of an app password is refused before mailctl is asked.
+func TestChangePasswordRefusesAppPasswordForm(t *testing.T) {
+	called := false
+	x := newAccountHarness(t, func(string, map[string]any) (int, string) { called = true; return 200, `{}` })
+	w := x.send("POST", "/api/password", `{"current":"c","new":"abcd-efgh-ijkl-mnop"}`, false)
+	if w.Code != 400 || errorCode(t, w) != errPasswordNotAllowed || called {
+		t.Errorf("%d %s, API called %v", w.Code, w.Body.String(), called)
 	}
 }
 
@@ -354,7 +391,8 @@ func TestChangeInFlightKeepsTheSession(t *testing.T) {
 
 	// After the change the session holds the new password; a request that began with the old
 	// one is refused without signing out.
-	if err := x.deps.Sessions.Reseal(t.Context(), r, &session.Session{ID: s.ID, Account: s.Account}, "new one"); err != nil {
+	x.cookie, err = x.deps.Sessions.Reseal(t.Context(), &session.Session{ID: s.ID, Account: s.Account}, "new one")
+	if err != nil {
 		t.Fatal(err)
 	}
 	w = httptest.NewRecorder()
@@ -364,6 +402,8 @@ func TestChangeInFlightKeepsTheSession(t *testing.T) {
 	}
 
 	// A refusal of the session's current password still signs out.
+	r = httptest.NewRequest("GET", "/api/folders", nil)
+	r.AddCookie(x.cookie)
 	s.Password = "new one"
 	w = httptest.NewRecorder()
 	a.answerMailError(w, r, s, mail.ErrRefused)

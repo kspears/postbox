@@ -78,8 +78,8 @@ func (a *apiHandler) passwordMoved(r *http.Request, s *session.Session) bool {
 	if a.changing.has(s.ID) {
 		return true
 	}
-	now, err := a.Sessions.FromRequest(r)
-	return err == nil && now.Password != s.Password
+	_, err := a.Sessions.FromRequest(r)
+	return errors.Is(err, session.ErrKeyChanged)
 }
 
 // withAccountAPI runs next only when Postbox is configured with the account API, and answers
@@ -134,7 +134,11 @@ func (a *apiHandler) sessionPasswordRefused(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusUnauthorized, errPasswordChanged)
 		return
 	}
-	log.Printf("%s %s: the account API refused %s's password; the mail server answered %v", r.Method, r.URL.Path, s.Account, err)
+	answer := "accepted it"
+	if err != nil {
+		answer = "answered: " + err.Error()
+	}
+	log.Printf("%s %s: the account API refused %s's password; the mail server %s", r.Method, r.URL.Path, s.Account, answer)
 	writeError(w, http.StatusServiceUnavailable, errUnavailable)
 }
 
@@ -196,6 +200,11 @@ func (a *apiHandler) changePassword(w http.ResponseWriter, r *http.Request, s *s
 	if !decodeUpTo(w, r, &req, 16<<10) {
 		return
 	}
+	// mailctl refuses it too; this session must never hold an app password either way.
+	if auth.IsAppPasswordForm(req.New) {
+		writeError(w, http.StatusBadRequest, errPasswordNotAllowed)
+		return
+	}
 	if !a.changing.start(s.ID) {
 		writeError(w, http.StatusServiceUnavailable, errUnavailable)
 		return
@@ -238,7 +247,7 @@ func (a *apiHandler) changePassword(w http.ResponseWriter, r *http.Request, s *s
 	}
 
 	a.awaitNewPassword(ctx, r, s.Account, req.New)
-	err = a.Sessions.Reseal(ctx, r, s, req.New)
+	cookie, err := a.Sessions.Reseal(ctx, s, req.New)
 	if errors.Is(err, session.ErrNoSession) {
 		writeError(w, http.StatusUnauthorized, errSignedOut)
 		return
@@ -247,6 +256,7 @@ func (a *apiHandler) changePassword(w http.ResponseWriter, r *http.Request, s *s
 		internalError(w, r, err)
 		return
 	}
+	http.SetCookie(w, cookie)
 	writeJSON(w, http.StatusOK, map[string]int{"revoked": revoked})
 }
 

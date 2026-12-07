@@ -256,35 +256,40 @@ func TestConfirmation(t *testing.T) {
 	}
 }
 
-// After a password change in this session, the same cookie unseals the new password, and
-// another session of the account keeps the old one.
+// After a password change in this session, the new cookie unseals the new password, the old
+// one opens nothing, and another session of the account keeps the old password.
 func TestReseal(t *testing.T) {
-	m, _, _ := newManager(t, true)
+	m, clk, _ := newManager(t, true)
 	ctx := context.Background()
-	c, _, _ := m.Create(ctx, "alice@example.test", password, Password, false)
+	c, _, _ := m.Create(ctx, "alice@example.test", password, Password, true)
 	other, _, _ := m.Create(ctx, "alice@example.test", password, Password, false)
 	s, err := m.FromRequest(request(c))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := m.Reseal(ctx, request(c), s, "a brand new password"); err != nil {
+	clk.Advance(time.Hour)
+	fresh, err := m.Reseal(ctx, s, "a brand new password")
+	if err != nil {
 		t.Fatal(err)
 	}
 	if s.Password != "a brand new password" {
 		t.Errorf("s.Password = %q", s.Password)
 	}
-	if again, _ := m.FromRequest(request(c)); again == nil || again.Password != "a brand new password" {
+	if again, _ := m.FromRequest(request(fresh)); again == nil || again.Password != "a brand new password" {
 		t.Errorf("reread: %+v", again)
+	}
+	// The store keeps whole seconds.
+	if want := int((LongLife - time.Hour) / time.Second); fresh.MaxAge < want-1 || fresh.MaxAge > want {
+		t.Errorf("MaxAge = %d, want %d: what is left of the session", fresh.MaxAge, want)
+	}
+	if _, err := m.FromRequest(request(c)); !errors.Is(err, ErrKeyChanged) {
+		t.Errorf("old cookie: got %v, want ErrKeyChanged", err)
 	}
 	if o, _ := m.FromRequest(request(other)); o == nil || o.Password != password {
 		t.Errorf("other session: %+v", o)
 	}
-	// Another session's cookie cannot reseal this one.
-	if err := m.Reseal(ctx, request(other), s, "x"); !errors.Is(err, ErrNoSession) {
-		t.Errorf("other cookie: %v", err)
-	}
 	m.End(ctx, s)
-	if err := m.Reseal(ctx, request(c), s, "y"); !errors.Is(err, ErrNoSession) {
+	if _, err := m.Reseal(ctx, s, "y"); !errors.Is(err, ErrNoSession) {
 		t.Errorf("ended: %v", err)
 	}
 }

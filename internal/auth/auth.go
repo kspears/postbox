@@ -183,6 +183,8 @@ func (a *Authenticator) CheckedElsewhere(ctx context.Context, clientIP netip.Add
 		return err
 	}
 	if wrong {
+		// mailctl logs only the address; this is the trace of where the guess came from.
+		log.Printf("check password: wrong password for %s from %s", account, ip)
 		return a.fail(ctx, account, ip)
 	}
 	if err := a.store.ClearFailures(context.WithoutCancel(ctx), account, ip); err != nil {

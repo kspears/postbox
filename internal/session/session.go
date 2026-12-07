@@ -13,6 +13,7 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -39,6 +40,12 @@ const (
 // forged. The browser should show the sign-in screen.
 var ErrNoSession = errors.New("no session")
 
+// ErrKeyChanged is the ErrNoSession of a cookie whose session still exists under another key:
+// a copy kept from before the password was changed in that session (Reseal). The browser holds
+// the new cookie by now, so a request that carried the old one must not clear it or end the
+// session.
+var ErrKeyChanged = fmt.Errorf("%w: the session's key has changed", ErrNoSession)
+
 // Session is a signed-in account with its password unsealed.
 type Session struct {
 	ID             string
@@ -47,6 +54,8 @@ type Session struct {
 	Method         string
 	confirmedUntil time.Time
 	confirmHash    []byte
+	expiresAt      time.Time
+	long           bool
 }
 
 // ConfirmLife is how long signing in, or entering the password again, lets a browser tab change
@@ -147,36 +156,40 @@ func (m *Manager) FromRequest(r *http.Request) (*Session, error) {
 	}
 	password, err := open(key, idText, row.Account, row.Sealed)
 	if err != nil {
-		// The id is right but the key is not: a forged or corrupted cookie.
-		return nil, ErrNoSession
+		// The id is right but the key is not: a cookie from before Reseal, or a forged one.
+		return nil, ErrKeyChanged
 	}
 	return &Session{
 		ID: idText, Account: row.Account, Password: password, Method: row.Method,
 		confirmedUntil: row.ConfirmedUntil, confirmHash: row.ConfirmHash,
+		expiresAt: row.ExpiresAt, long: row.ExpiresAt.Sub(row.CreatedAt) > ShortLife,
 	}, nil
 }
 
-// Reseal stores password as the password of s, the session r carries, after the person changed
-// it in this session, so the session stays signed in. A session ended meanwhile is
-// ErrNoSession.
-func (m *Manager) Reseal(ctx context.Context, r *http.Request, s *Session, password string) error {
-	idText, key, err := m.cookieKey(r)
-	if err != nil || idText != s.ID {
-		return ErrNoSession
-	}
+// Reseal stores password as the password of s after the person changed it in this session, so
+// the session stays signed in, and returns the cookie that carries it from now on. The password
+// is sealed under a new key, so a copy of the old cookie, a stolen one included, no longer
+// opens the session. A session ended meanwhile is ErrNoSession.
+func (m *Manager) Reseal(ctx context.Context, s *Session, password string) (*http.Cookie, error) {
+	key := make([]byte, 32)
+	rand.Read(key)
 	sealed, err := seal(key, s.ID, s.Account, password)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	err = m.store.UpdateSessionSealed(ctx, s.ID, sealed)
 	if errors.Is(err, store.ErrNotFound) {
-		return ErrNoSession
+		return nil, ErrNoSession
 	}
 	if err != nil {
-		return err
+		return nil, err
 	}
 	s.Password = password
-	return nil
+	c := m.newCookie(s.ID + "." + base64.RawURLEncoding.EncodeToString(key))
+	if s.long {
+		c.MaxAge = int(s.expiresAt.Sub(m.clock.Now()) / time.Second)
+	}
+	return c, nil
 }
 
 // Confirmed reports whether a request of s carrying token may change passkeys and "Require

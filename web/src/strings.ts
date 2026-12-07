@@ -84,6 +84,8 @@ export const strings = {
     create: 'Create',
     copy: 'Copy',
     copyNow: 'Copy it now. It is shown only this once.',
+    copied: 'Copied.',
+    copyFailed: 'Could not copy. Select the password and copy it.',
     done: 'Done',
     appPasswordSecret: 'App password',
     colName: 'Name',

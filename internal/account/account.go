@@ -67,7 +67,12 @@ type Client struct {
 
 // New returns a Client for the API at base, such as http://admin:8081.
 func New(base, key string) *Client {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	// The key and the account password go straight to mailctl, never through a proxy that the
+	// environment names.
+	transport.Proxy = nil
 	return &Client{base: base, key: key, http: &http.Client{
+		Transport: transport,
 		// The body carries the account password; it must never be sent on to another address.
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}}
@@ -101,6 +106,9 @@ func (c *Client) Create(ctx context.Context, cr Credentials, name string, canSen
 		Secret string `json:"secret"`
 	}
 	err := c.call(ctx, changeTimeout, "/v1/app-passwords/create", in, &out)
+	if err == nil && (out.Secret == "" || out.ID == "") {
+		err = fmt.Errorf("%w: /v1/app-passwords/create answered with no password", ErrUnavailable)
+	}
 	return out.AppPassword, out.Secret, err
 }
 
@@ -163,7 +171,9 @@ func (c *Client) call(ctx context.Context, timeout time.Duration, path string, i
 		Error string `json:"error"`
 	}
 	json.Unmarshal(data, &e)
-	if known, ok := codes[e.Error]; ok {
+	// mailctl answers a path it does not know with not_found too; only revoke can mean an app
+	// password.
+	if known, ok := codes[e.Error]; ok && (known != ErrNotFound || path == "/v1/app-passwords/revoke") {
 		return known
 	}
 	return fmt.Errorf("%w: %s answered %d %q", ErrUnavailable, path, resp.StatusCode, e.Error)

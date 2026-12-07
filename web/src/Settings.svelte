@@ -225,6 +225,7 @@
   let createWorking = $state(false);
   // The password just made. Held only here, only until "Done"; never stored anywhere else.
   let shown = $state<{ name: string; secret: string } | null>(null);
+  let copied = $state<'copied' | 'failed' | null>(null);
   let revoking = $state<AppPassword | null>(null);
 
   // Every failure of an app-password call that is not the caller's own to explain.
@@ -272,6 +273,7 @@
     if (result.ok) {
       appList = [result.value.appPassword, ...appList];
       shown = { name: result.value.appPassword.name, secret: result.value.secret };
+      copied = null;
       creating = false;
       return;
     }
@@ -298,7 +300,13 @@
 
   async function copySecret(): Promise<void> {
     if (!shown) return;
-    await navigator.clipboard.writeText(shown.secret).catch(() => undefined);
+    try {
+      // navigator.clipboard is missing outside a secure context, such as plain-http development.
+      await navigator.clipboard.writeText(shown.secret);
+      copied = 'copied';
+    } catch {
+      copied = 'failed';
+    }
   }
 
   function finishShown(): void {
@@ -520,6 +528,11 @@
           <div class="secret-box">
             <code class="secret" aria-label={strings.settings.appPasswordSecret}>{shown.secret}</code>
             <p class="note">{strings.settings.copyNow}</p>
+            {#if copied}
+              <p class="note" role="status">
+                {copied === 'copied' ? strings.settings.copied : strings.settings.copyFailed}
+              </p>
+            {/if}
             <div class="buttons">
               <button type="button" onclick={copySecret}>{strings.settings.copy}</button>
               <button type="button" class="primary" onclick={finishShown}>{strings.settings.done}</button>

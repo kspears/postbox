@@ -133,6 +133,8 @@ test('app passwords criterion 4: duplicate names and the limit of 10', async ({ 
 });
 
 test('app passwords criteria 15 and 16: changing the password keeps this session and ends the others', async ({ page, browser }) => {
+  // Waits out a live-update ping.
+  test.setTimeout(120_000);
   const account = 'pwchanger@example.test';
   const app = await accountAPI('/v1/app-passwords/create', { address: account, password: seedPassword(), name: 'Phone' });
   const appSecret = app.body.secret as string;
@@ -144,6 +146,10 @@ test('app passwords criteria 15 and 16: changing the password keeps this session
 
   await signIn(page, account, seedPassword());
   await expectInbox(page);
+  // A second tab of the same session, open through the change.
+  const tab = await page.context().newPage();
+  await tab.goto('/');
+  await expectInbox(tab);
   const settings = await openSettings(page);
   const form = changeForm(settings);
   const changed = `changed-${Date.now()}`;
@@ -155,12 +161,22 @@ test('app passwords criteria 15 and 16: changing the password keeps this session
   await expect(form.getByLabel('Current password')).toHaveValue('');
   await closeSettings(page);
 
-  // This session still reads mail, and hears of new mail without a reload.
-  await page.reload();
-  await expectInbox(page);
+  // Both tabs hear of new mail without a reload. Their live-update streams move to the new
+  // cookie at the next ping, every 25 seconds.
   const subject = `After the change ${Date.now()}`;
   await deliver(account, subject, 'Still here.');
-  await expect(page.getByRole('region', { name: 'Conversations' }).getByRole('listitem').filter({ hasText: subject })).toBeVisible({ timeout: 20_000 });
+  for (const p of [page, tab]) {
+    await expect(p.getByRole('region', { name: 'Conversations' }).getByRole('listitem').filter({ hasText: subject })).toBeVisible({ timeout: 20_000 });
+  }
+  const later = `Later ${Date.now()}`;
+  await page.waitForTimeout(30_000);
+  await deliver(account, later, 'Still listening.');
+  for (const p of [page, tab]) {
+    await expect(p.getByRole('region', { name: 'Conversations' }).getByRole('listitem').filter({ hasText: later })).toBeVisible({ timeout: 20_000 });
+  }
+  await tab.reload();
+  await expectInbox(tab);
+  await tab.close();
 
   // The mail server takes the new password, not the old one; the app password still works.
   await expect.poll(() => imap(account, [], changed), { intervals: [1100, 500], timeout: 15_000 }).toMatch(loggedIn);
@@ -169,8 +185,7 @@ test('app passwords criteria 15 and 16: changing the password keeps this session
   expect(await smtpAuth(account, changed)).toBe('235');
   expect(await imap(account, [], appSecret)).toMatch(loggedIn);
 
-  // The other browser is signed out at its next action.
-  await otherPage.reload();
+  // The other browser is signed out at its next action: here, loading the new mail.
   await expectSignInScreen(otherPage);
   await expect(otherPage.getByText('Your password has changed. Sign in again.')).toBeVisible();
   await other.close();
