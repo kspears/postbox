@@ -165,6 +165,11 @@ docker compose stop admin
 # --no-deps, or compose starts admin again as one of Postbox's dependencies.
 docker compose run --rm --no-deps -T e2e --project account-down
 docker compose start admin
+# The next step's tests call the account API.
+for _ in $(seq 50); do
+	docker compose exec -T admin mailctl domain list >/dev/null 2>&1 && break
+	sleep 0.2
+done
 
 step "criterion 7: session lifetimes (moves the clock, so last)"
 docker compose run --rm -T e2e --project clock

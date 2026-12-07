@@ -193,7 +193,7 @@ func (a *apiHandler) changePassword(w http.ResponseWriter, r *http.Request, s *s
 	ctx := context.WithoutCancel(r.Context())
 
 	var revoked int
-	err := a.Auth.CheckedElsewhere(ctx, a.clientIP(r), s.Account, func() (bool, error) {
+	err := a.Auth.CheckedElsewhere(ctx, a.clientIP(r), "change password", s.Account, func() (bool, error) {
 		var err error
 		revoked, err = a.AccountAPI.ChangePassword(ctx, account.Credentials{Address: s.Account, Password: req.Current}, req.New, req.RevokeAppPasswords)
 		if errors.Is(err, account.ErrWrongPassword) {

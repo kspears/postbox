@@ -16,8 +16,8 @@ import (
 // that fails. It reports whether fn ran without error.
 //
 // The mail server refusing the session's password means it was changed elsewhere: the session
-// ends and the browser is told why, unless it was changed in this very session meanwhile. Any other failure to reach the server leaves the session
-// alone.
+// ends and the browser is told why, unless it was changed in this very session meanwhile. Any
+// other failure to reach the server leaves the session alone.
 func (a *apiHandler) withMail(w http.ResponseWriter, r *http.Request, s *session.Session, fn func(*mail.Conn) error) bool {
 	return a.answerMailError(w, r, s, a.Mail.Do(r.Context(), a.account(r, s), fn))
 }

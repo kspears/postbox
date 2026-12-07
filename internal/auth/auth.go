@@ -144,7 +144,7 @@ func (a *Authenticator) PasswordSignIn(ctx context.Context, clientIP netip.Addr,
 // action that needs it entered again. No mail server is asked; a wrong password counts against
 // the throttle like a failed sign-in.
 func (a *Authenticator) ConfirmPassword(ctx context.Context, clientIP netip.Addr, account, typed, actual string) error {
-	return a.CheckedElsewhere(ctx, clientIP, account, func() (bool, error) {
+	return a.CheckedElsewhere(ctx, clientIP, "confirm password", account, func() (bool, error) {
 		// Hashed first, so the comparison takes as long whatever the lengths.
 		t, want := sha256.Sum256([]byte(typed)), sha256.Sum256([]byte(actual))
 		return subtle.ConstantTimeCompare(t[:], want[:]) != 1, nil
@@ -155,8 +155,8 @@ func (a *Authenticator) ConfirmPassword(ctx context.Context, clientIP netip.Addr
 // server (the account API), under the same per-IP lock and limits as a sign-in: a blocked
 // address is refused with ErrThrottled before check runs, and check reporting the password
 // wrong counts as a failed attempt and returns ErrWrongPassword. Any error of check's own is
-// returned as it is and counts for nothing.
-func (a *Authenticator) CheckedElsewhere(ctx context.Context, clientIP netip.Addr, account string, check func() (wrong bool, err error)) error {
+// returned as it is and counts for nothing. what names the check in the log.
+func (a *Authenticator) CheckedElsewhere(ctx context.Context, clientIP netip.Addr, what, account string, check func() (wrong bool, err error)) error {
 	ip := throttleKey(clientIP)
 	unlock := a.inFlight.lock(ip)
 	defer unlock()
@@ -170,11 +170,11 @@ func (a *Authenticator) CheckedElsewhere(ctx context.Context, clientIP netip.Add
 	if wrong {
 		// The mail server never sees these guesses, so the log is the operator's only trace of
 		// where they came from.
-		log.Printf("check password: wrong password for %s from %s", account, ip)
+		log.Printf("%s: wrong password for %s from %s", what, account, ip)
 		return a.fail(ctx, account, ip)
 	}
 	if err := a.store.ClearFailures(context.WithoutCancel(ctx), account, ip); err != nil {
-		log.Printf("check password: clear failures: %v", err)
+		log.Printf("%s: clear failures: %v", what, err)
 	}
 	return nil
 }

@@ -202,12 +202,12 @@ func TestCheckedElsewhere(t *testing.T) {
 	ctx := context.Background()
 	wrong := func() (bool, error) { return true, nil }
 	for range 5 {
-		if err := a.CheckedElsewhere(ctx, client, "a@example.test", wrong); !errors.Is(err, ErrWrongPassword) {
+		if err := a.CheckedElsewhere(ctx, client, "test", "a@example.test", wrong); !errors.Is(err, ErrWrongPassword) {
 			t.Fatalf("got %v", err)
 		}
 	}
 	ran := false
-	err := a.CheckedElsewhere(ctx, client, "a@example.test", func() (bool, error) { ran = true; return false, nil })
+	err := a.CheckedElsewhere(ctx, client, "test", "a@example.test", func() (bool, error) { ran = true; return false, nil })
 	if !errors.Is(err, ErrThrottled) || ran {
 		t.Errorf("blocked: got %v, check ran %v", err, ran)
 	}
@@ -221,10 +221,10 @@ func TestCheckedElsewhere(t *testing.T) {
 
 	other := netip.MustParseAddr("203.0.113.6")
 	boom := errors.New("boom")
-	if err := a.CheckedElsewhere(ctx, other, "b@example.test", func() (bool, error) { return false, boom }); err != boom {
+	if err := a.CheckedElsewhere(ctx, other, "test", "b@example.test", func() (bool, error) { return false, boom }); err != boom {
 		t.Errorf("own error: got %v", err)
 	}
-	if err := a.CheckedElsewhere(ctx, other, "b@example.test", func() (bool, error) { return false, nil }); err != nil {
+	if err := a.CheckedElsewhere(ctx, other, "test", "b@example.test", func() (bool, error) { return false, nil }); err != nil {
 		t.Errorf("right: got %v", err)
 	}
 }
