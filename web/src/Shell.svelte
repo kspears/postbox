@@ -308,7 +308,13 @@
     const mine = generation;
     const started = Date.now();
     const result = await fetchConversations(route.folder);
-    if (mine !== generation || !result.ok) return;
+    if (!result.ok) {
+      // A background refresh keeps quiet about a failed load, but not about a sign-out: the
+      // session ends with this answer, and the next request could only say "signed out".
+      if (result.error === 'password_changed' || result.error === 'signed_out') handle(result.error);
+      return;
+    }
+    if (mine !== generation) return;
     const page = result.value.conversations;
     const last = page.at(-1);
     if (result.value.next === undefined || !last) {
