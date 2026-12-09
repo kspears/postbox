@@ -171,7 +171,7 @@ for _ in $(seq 50); do
 	sleep 0.2
 done
 
-step "mail MCP server: sign-in and list_folders (mail-mcp criteria 1 to 6)"
+step "mail MCP server: sign-in and the read tools (mail-mcp criteria 1 to 9, 11 and 25)"
 # App passwords from mailctl, kept in variables and passed to the tests in the environment;
 # never printed. The password is the last line of mailctl's output.
 app_password() {
@@ -182,7 +182,18 @@ MCP_THROTTLE_PW=$(app_password mcpthrottle@example.test stack --delete)
 MCP_SHARED_PW1=$(app_password mcpshared@example.test one --delete)
 MCP_SHARED_PW2=$(app_password mcpshared@example.test two)
 MCP_FOLDERS_PW=$(app_password mcpfolders@example.test stack --delete)
-export MCP_FORM_PW MCP_THROTTLE_PW MCP_SHARED_PW1 MCP_SHARED_PW2 MCP_FOLDERS_PW
+# The read tools work without "Can delete mail".
+MCP_READ_PW=$(app_password mcpread@example.test stack)
+MCP_PAGING_PW=$(app_password mcppaging@example.test stack)
+export MCP_FORM_PW MCP_THROTTLE_PW MCP_SHARED_PW1 MCP_SHARED_PW2 MCP_FOLDERS_PW MCP_READ_PW MCP_PAGING_PW
+# 60 one-message conversations for criterion 11, as for Postbox's paging test.
+docker compose exec -T dovecot sh -c '
+	i=1
+	while [ $i -le 60 ]; do
+		printf "From: Pager %d <pager%d@example.org>\r\nTo: mcppaging@example.test\r\nSubject: MCP paging %02d\r\nMessage-ID: <mcppaging-%d@example.org>\r\n\r\nMessage %d.\r\n" $i $i $i $i $i |
+			doveadm save -u mcppaging@example.test -m INBOX || exit 1
+		i=$((i + 1))
+	done'
 # A folder with the server's name, which list_folders must leave out, and two Inbox
 # messages, one of them read.
 docker compose exec -T dovecot doveadm mailbox create -u mcpfolders@example.test Claude
@@ -193,6 +204,7 @@ done
 docker compose exec -T dovecot doveadm flags add -u mcpfolders@example.test '\Seen' mailbox INBOX uid 1
 docker compose run --rm -T -e MCP_URL=http://postbox-mcp:8080 \
 	-e MCP_FORM_PW -e MCP_THROTTLE_PW -e MCP_SHARED_PW1 -e MCP_SHARED_PW2 -e MCP_FOLDERS_PW \
+	-e MCP_READ_PW -e MCP_PAGING_PW \
 	go go test -count=1 -tags stacktest ./internal/mailmcp/mcpstack/
 # Criteria 1 and 4: nothing for mcpform reached dovecot. Criterion 3: five refused logins for
 # mcpthrottle did, and the blocked sixth did not.
@@ -202,6 +214,14 @@ n=$(grep 'imap-login' <<<"$dovecot_log" | grep -c 'user=<mcpform@example.test>' 
 n=$(grep 'imap-login' <<<"$dovecot_log" | grep 'user=<mcpthrottle@example.test>' | grep -vc 'Logged in' || true)
 [ "$n" = 5 ] || fail "dovecot saw $n refused logins for mcpthrottle, want 5"
 echo "dovecot: no login for mcpform, 5 refused for mcpthrottle"
+# Criterion 25: the server's log holds no subject, sender or app password it handled.
+mcp_log=$(docker compose logs --no-color postbox-mcp)
+for secret in "Quarterly figures enclosed" "Garden plans" "MCP paging" hidden-sender@example.org \
+	word-sender@example.org pager1@example.org "$MCP_FORM_PW" "$MCP_THROTTLE_PW" "$MCP_SHARED_PW1" \
+	"$MCP_SHARED_PW2" "$MCP_FOLDERS_PW" "$MCP_READ_PW" "$MCP_PAGING_PW"; do
+	grep -qF -- "$secret" <<<"$mcp_log" && fail "the postbox-mcp log holds a seeded value or an app password"
+done
+echo "postbox-mcp log: no subjects, senders or app passwords"
 
 step "criterion 7: session lifetimes (moves the clock, so last)"
 docker compose run --rm -T e2e --project clock

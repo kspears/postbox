@@ -27,6 +27,26 @@ func newMCPServer(h *Handler) *mcp.Server {
 		Description: "List the mailbox's folders with their role (inbox, archive, trash, drafts, sent, junk or none) and their unread and total counts.",
 		Annotations: readOnly,
 	}, tool(h, "list_folders", h.listFolders))
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "list_conversations",
+		Description: "List up to 50 conversations in a folder, newest first. Pass the returned next value as before for the following page. kept_uids are messages move will refuse.",
+		Annotations: readOnly,
+	}, tool(h, "list_conversations", h.listConversations))
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "search",
+		Description: "Find up to 50 messages matching every word of query, newest first, each as a conversation of that message alone with its folder. From Junk or Trash it searches that folder only; otherwise every folder but those two. Pass next as offset for more.",
+		Annotations: readOnly,
+	}, tool(h, "search", h.search))
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "read_conversation",
+		Description: "Read a conversation by folder and id, the owner's replies in Sent included, or one message by folder and uid, with offset to read on after a truncated body. Never marks mail read.",
+		Annotations: readOnly,
+	}, tool(h, "read_conversation", h.readConversation))
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "set_flags",
+		Description: "Mark messages read or unread, flagged or unflagged. Not logged.",
+		Annotations: &mcp.ToolAnnotations{IdempotentHint: true, DestructiveHint: new(false)},
+	}, tool(h, "set_flags", h.setFlags))
 	return s
 }
 
@@ -47,11 +67,19 @@ func tool[In any](h *Handler, name string, body func(context.Context, *session, 
 			return errorResult(text), nil, nil
 		}
 		h.logf(sess.caller, sess.mailbox, name, "ok")
+		w, mail := out.(wrapped)
+		if mail {
+			out = w.v
+		}
 		data, err := json.Marshal(out)
 		if err != nil {
 			return nil, nil, err
 		}
-		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(data)}}}, nil, nil
+		text := string(data)
+		if mail {
+			text = wrap(text)
+		}
+		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: text}}}, nil, nil
 	}
 }
 

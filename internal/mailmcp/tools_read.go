@@ -2,10 +2,32 @@ package mailmcp
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strconv"
 	"strings"
+	"time"
+
+	"github.com/emersion/go-imap/v2"
 
 	pbmail "github.com/kspears/postbox/internal/mail"
 )
+
+// The server's keywords (spec, "Tags").
+const (
+	kwMoved        imap.Flag = "$MailMCPMoved"
+	kwKept         imap.Flag = "$MailMCPKept"
+	kwLog          imap.Flag = "$MailMCPLog"
+	kwSummary      imap.Flag = "$MailMCPSummary"
+	kwInstructions imap.Flag = "$MailMCPInstructions"
+)
+
+// msgOwnFolder answers a request for the server's folder or one of its own messages.
+const msgOwnFolder = "That folder belongs to the server. Use activity or get_instructions."
+
+// maxUIDs is how many messages one call may name.
+const maxUIDs = 50
 
 type folderOut struct {
 	Name   string `json:"name"`
@@ -49,4 +71,349 @@ func (h *Handler) ownFolder(name string) bool {
 		}
 	}
 	return false
+}
+
+// convOut is a conversation in a result (spec, "Tools").
+type convOut struct {
+	Folder        string          `json:"folder,omitempty"`
+	ID            imap.UID        `json:"id"`
+	UIDs          []imap.UID      `json:"uids"`
+	Subject       string          `json:"subject"`
+	Participants  []pbmail.Person `json:"participants"`
+	Snippet       string          `json:"snippet"`
+	Date          string          `json:"date"`
+	Count         int             `json:"count"`
+	Unread        bool            `json:"unread"`
+	Flagged       bool            `json:"flagged"`
+	Attachments   bool            `json:"attachments"`
+	Replied       bool            `json:"replied"`
+	KeptUIDs      []imap.UID      `json:"kept_uids"`
+	ServerMessage string          `json:"server_message,omitempty"`
+}
+
+func rfc3339(t time.Time) string { return t.UTC().Format(time.RFC3339) }
+
+// isKept reports whether move will refuse a message (spec, "Kept messages").
+func isKept(folder string, flags []imap.Flag) bool {
+	return slices.Contains(flags, kwKept) || slices.Contains(flags, kwMoved) && strings.EqualFold(folder, "INBOX")
+}
+
+// conversationOut builds a conversation for a result. answered holds the Message-IDs a message
+// in Sent answers.
+func conversationOut(folder string, c pbmail.Conversation, answered map[string]bool) convOut {
+	out := convOut{
+		ID: c.ID, UIDs: c.UIDs, Subject: c.Subject, Participants: c.Participants, Snippet: c.Snippet,
+		Date: rfc3339(c.Date), Count: c.Count, Unread: c.Unread, Flagged: c.Flagged,
+		Attachments: c.Attachments, KeptUIDs: []imap.UID{},
+	}
+	for _, uid := range c.UIDs {
+		flags := c.Flags[uid]
+		if slices.Contains(flags, imap.FlagAnswered) {
+			out.Replied = true
+		}
+		if isKept(folder, flags) {
+			out.KeptUIDs = append(out.KeptUIDs, uid)
+		}
+		if slices.Contains(flags, kwSummary) {
+			out.ServerMessage = "summary"
+		}
+	}
+	for _, id := range c.MessageIDs {
+		if answered[id] {
+			out.Replied = true
+		}
+	}
+	return out
+}
+
+// answeredIn finds which of convs' messages a message in Sent answers. In Sent itself it finds
+// none: the owner's own mail is not a reply to itself.
+func answeredIn(c *pbmail.Conn, folder string, convs []pbmail.Conversation) (map[string]bool, error) {
+	sent, err := c.SentFolder()
+	if err != nil || sent == "" || sent == folder {
+		return map[string]bool{}, err
+	}
+	var ids []string
+	for _, conv := range convs {
+		ids = append(ids, conv.MessageIDs...)
+	}
+	return c.AnsweredIn(sent, ids)
+}
+
+type listArgs struct {
+	Folder string `json:"folder" jsonschema:"the folder's full name, as list_folders gives it"`
+	Before string `json:"before,omitempty" jsonschema:"the next cursor from the previous page; leave out for the first page"`
+}
+
+func (h *Handler) listConversations(ctx context.Context, s *session, in listArgs) (any, error) {
+	if h.ownFolder(in.Folder) {
+		return nil, userError(msgOwnFolder)
+	}
+	before, err := parseCursor(in.Before)
+	if err != nil {
+		return nil, err
+	}
+	var out struct {
+		Conversations []convOut `json:"conversations"`
+		Next          string    `json:"next,omitempty"`
+	}
+	err = h.pool.Do(ctx, s.account(), func(c *pbmail.Conn) error {
+		convs, next, err := c.ConversationsBefore(in.Folder, before)
+		if err != nil {
+			return folderError(err, in.Folder)
+		}
+		answered, err := answeredIn(c, in.Folder, convs)
+		if err != nil {
+			return err
+		}
+		out.Conversations = make([]convOut, 0, len(convs))
+		for _, conv := range convs {
+			out.Conversations = append(out.Conversations, conversationOut(in.Folder, conv, answered))
+		}
+		if next != nil {
+			out.Next = fmt.Sprintf("%d.%d", next.Date.Unix(), next.UID)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return wrapped{out}, nil
+}
+
+func parseCursor(v string) (*pbmail.Cursor, error) {
+	if v == "" {
+		return nil, nil
+	}
+	bad := userError("That cursor is not one this server gave. Use the next value from the previous page.")
+	secs, uid, ok := strings.Cut(v, ".")
+	if !ok {
+		return nil, bad
+	}
+	s, err1 := strconv.ParseInt(secs, 10, 64)
+	u, err2 := strconv.ParseUint(uid, 10, 32)
+	if err1 != nil || err2 != nil {
+		return nil, bad
+	}
+	return &pbmail.Cursor{Date: time.Unix(s, 0), UID: imap.UID(u)}, nil
+}
+
+// folderError turns the server's refusal to open a folder into text for the caller.
+func folderError(err error, folder string) error {
+	if pbmail.IsMissingFolder(err) {
+		return userError(fmt.Sprintf("No folder named %s.", folder))
+	}
+	return err
+}
+
+type searchArgs struct {
+	Query  string `json:"query" jsonschema:"words to find; every word must match"`
+	In     string `json:"in,omitempty" jsonschema:"the folder to search from; default the Inbox. Junk or Trash search only that folder; any other searches every folder but Junk and Trash"`
+	Offset int    `json:"offset,omitempty" jsonschema:"the next value from the previous page"`
+}
+
+func (h *Handler) search(ctx context.Context, s *session, in searchArgs) (any, error) {
+	from := in.In
+	if from == "" {
+		from = "INBOX"
+	}
+	if h.ownFolder(from) {
+		return nil, userError(msgOwnFolder)
+	}
+	res, err := h.pool.SearchExcluding(ctx, s.account(), from, in.Query, in.Offset, h.ownFolder)
+	if err != nil {
+		return nil, err
+	}
+	var out struct {
+		Messages []convOut `json:"messages"`
+		Next     int       `json:"next,omitempty"`
+	}
+	out.Next = res.Next
+	out.Messages = make([]convOut, 0, len(res.Messages))
+	err = h.pool.Do(ctx, s.account(), func(c *pbmail.Conn) error {
+		convs := make([]pbmail.Conversation, len(res.Messages))
+		for i, f := range res.Messages {
+			convs[i] = f.Conversation
+		}
+		answered, err := answeredIn(c, "", convs)
+		if err != nil {
+			return err
+		}
+		for _, f := range res.Messages {
+			o := conversationOut(f.Folder, f.Conversation, answered)
+			o.Folder = f.Folder
+			out.Messages = append(out.Messages, o)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return wrapped{out}, nil
+}
+
+type readArgs struct {
+	Folder string   `json:"folder" jsonschema:"the folder's full name"`
+	ID     imap.UID `json:"id,omitempty" jsonschema:"the conversation's id, to read the whole conversation"`
+	UID    imap.UID `json:"uid,omitempty" jsonschema:"one message's uid, to read that message alone"`
+	Offset int      `json:"offset,omitempty" jsonschema:"with uid: the character to start the body at, to read on after a truncated body"`
+}
+
+type attachmentOut struct {
+	Name string `json:"name"`
+	Type string `json:"type"`
+	Size uint32 `json:"size"`
+}
+
+type messageOut struct {
+	Folder         string          `json:"folder"`
+	UID            imap.UID        `json:"uid"`
+	From           []pbmail.Person `json:"from"`
+	To             []pbmail.Person `json:"to"`
+	Cc             []pbmail.Person `json:"cc"`
+	Date           string          `json:"date"`
+	Subject        string          `json:"subject"`
+	Unread         bool            `json:"unread"`
+	Flagged        bool            `json:"flagged"`
+	Kept           bool            `json:"kept"`
+	CanUnsubscribe bool            `json:"can_unsubscribe"`
+	Attachments    []attachmentOut `json:"attachments"`
+	Body           string          `json:"body"`
+	Truncated      bool            `json:"truncated,omitempty"`
+	BodyOmitted    bool            `json:"body_omitted,omitempty"`
+}
+
+func (h *Handler) readConversation(ctx context.Context, s *session, in readArgs) (any, error) {
+	if h.ownFolder(in.Folder) {
+		return nil, userError(msgOwnFolder)
+	}
+	if (in.ID == 0) == (in.UID == 0) {
+		return nil, userError("Give either id, for a conversation, or uid, for one message.")
+	}
+	var out struct {
+		Messages []messageOut `json:"messages"`
+	}
+	err := h.pool.Do(ctx, s.account(), func(c *pbmail.Conn) error {
+		var msgs []pbmail.Message
+		var err error
+		if in.ID != 0 {
+			var sent string
+			if sent, err = c.SentFolder(); err != nil {
+				return err
+			}
+			msgs, err = c.Conversation(in.Folder, in.ID, sent)
+		} else {
+			msgs, err = c.Messages(in.Folder, []imap.UID{in.UID})
+		}
+		if errors.Is(err, pbmail.ErrNotFound) || err == nil && len(msgs) == 0 {
+			return userError(fmt.Sprintf("Nothing with that id or uid in %s.", in.Folder))
+		}
+		if err != nil {
+			return folderError(err, in.Folder)
+		}
+		out.Messages = make([]messageOut, len(msgs))
+		total := 0
+		// Bodies newest first, until the total is spent.
+		for i := len(msgs) - 1; i >= 0; i-- {
+			m := msgs[i]
+			o := messageOut{
+				Folder: m.Folder, UID: m.UID, From: m.From, To: m.To, Cc: m.Cc,
+				Date: rfc3339(m.Date), Subject: m.Subject, Unread: m.Unread, Flagged: m.Flagged,
+				Kept: isKept(m.Folder, m.Flags), Attachments: []attachmentOut{},
+			}
+			for _, a := range m.Attachments {
+				o.Attachments = append(o.Attachments, attachmentOut{Name: a.Name, Type: a.Type, Size: a.Size})
+			}
+			if total >= totalLimit {
+				o.BodyOmitted = true
+			} else if m.HasBody {
+				source, html, err := c.BodySource(m.Folder, m.UID)
+				if err != nil && !errors.Is(err, pbmail.ErrNotFound) {
+					return err
+				}
+				o.Body, o.Truncated = cut(bodyText(source, html), in.Offset, min(bodyLimit, totalLimit-total))
+				total += len([]rune(o.Body))
+			}
+			out.Messages[i] = o
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return wrapped{out}, nil
+}
+
+type flagArgs struct {
+	Folder  string     `json:"folder" jsonschema:"the folder's full name"`
+	UIDs    []imap.UID `json:"uids" jsonschema:"the messages, at most 50"`
+	Read    *bool      `json:"read,omitempty" jsonschema:"true marks them read, false unread"`
+	Flagged *bool      `json:"flagged,omitempty" jsonschema:"true flags them, false unflags them"`
+}
+
+func (h *Handler) setFlags(ctx context.Context, s *session, in flagArgs) (any, error) {
+	if h.ownFolder(in.Folder) {
+		return nil, userError(msgOwnFolder)
+	}
+	if len(in.UIDs) == 0 || len(in.UIDs) > maxUIDs {
+		return nil, userError("Give between 1 and 50 uids.")
+	}
+	if in.Read == nil && in.Flagged == nil {
+		return nil, userError("Give read, flagged or both.")
+	}
+	type change struct {
+		flag imap.Flag
+		on   bool
+	}
+	var changes []change
+	if in.Read != nil {
+		changes = append(changes, change{imap.FlagSeen, *in.Read})
+	}
+	if in.Flagged != nil {
+		changes = append(changes, change{imap.FlagFlagged, *in.Flagged})
+	}
+	var out struct {
+		Changed int        `json:"changed"`
+		Skipped []imap.UID `json:"skipped,omitempty"`
+		Note    string     `json:"note,omitempty"`
+	}
+	err := h.pool.Do(ctx, s.account(), func(c *pbmail.Conn) error {
+		msgs, err := c.Messages(in.Folder, in.UIDs)
+		if err != nil {
+			return folderError(err, in.Folder)
+		}
+		changed := map[imap.UID]bool{}
+		for _, ch := range changes {
+			var uids []imap.UID
+			for _, m := range msgs {
+				if slices.Contains(m.Flags, kwSummary) {
+					continue
+				}
+				if slices.Contains(m.Flags, ch.flag) != ch.on {
+					uids = append(uids, m.UID)
+					changed[m.UID] = true
+				}
+			}
+			if len(uids) == 0 {
+				continue
+			}
+			if err := c.SetFlag(in.Folder, uids, ch.flag, ch.on); err != nil {
+				return err
+			}
+		}
+		out.Changed = len(changed)
+		for _, m := range msgs {
+			if slices.Contains(m.Flags, kwSummary) {
+				out.Skipped = append(out.Skipped, m.UID)
+			}
+		}
+		if len(out.Skipped) > 0 {
+			out.Note = msgOwnFolder
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
 }

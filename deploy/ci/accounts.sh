@@ -16,7 +16,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 : "${SEED_PASSWORD:?the password of the seeded accounts; deploy/ci/test.sh and dev.sh set it}"
 
-accounts="alice bob reader organiser writer bench paging changer hostile collector signer searcher keys keyholder plainkey halfprf badprf remover rotator guarded lasting confirmer appkeeper applimit appconfirm pwchanger pwrevoker pwforms mcpform mcpwrong mcpthrottle mcpshared mcpfolders"
+accounts="alice bob reader organiser writer bench paging changer hostile collector signer searcher keys keyholder plainkey halfprf badprf remover rotator guarded lasting confirmer appkeeper applimit appconfirm pwchanger pwrevoker pwforms mcpform mcpwrong mcpthrottle mcpshared mcpfolders mcpread mcppaging"
 
 mailctl() { docker compose exec -T admin mailctl "$@"; }
 

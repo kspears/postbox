@@ -31,6 +31,10 @@ type Conversation struct {
 	Unread       bool       `json:"unread"`
 	Flagged      bool       `json:"flagged"`
 	Attachments  bool       `json:"attachments"`
+	// Flags holds each message's flags and keywords, and MessageIDs their Message-IDs (without
+	// angle brackets), for the mail MCP server. Postbox's own API does not send them.
+	Flags      map[imap.UID][]imap.Flag `json:"-"`
+	MessageIDs []string                 `json:"-"`
 }
 
 // Page is one page of conversations. Next is the cursor for the page after it, or 0 at the end.
@@ -198,9 +202,13 @@ func (c *Conn) summarise(threads [][]imap.UID) ([]Conversation, error) {
 			}
 			return cmp.Compare(a.UID, b.UID)
 		})
-		conv := Conversation{ID: slices.Min(t), Count: len(found), Participants: []Person{}}
+		conv := Conversation{ID: slices.Min(t), Count: len(found), Participants: []Person{}, Flags: map[imap.UID][]imap.Flag{}}
 		for _, m := range found {
 			conv.UIDs = append(conv.UIDs, m.UID)
+			conv.Flags[m.UID] = m.Flags
+			if m.Envelope != nil && m.Envelope.MessageID != "" {
+				conv.MessageIDs = append(conv.MessageIDs, m.Envelope.MessageID)
+			}
 			if !slices.Contains(m.Flags, imap.FlagSeen) {
 				conv.Unread = true
 			}

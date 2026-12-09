@@ -49,7 +49,9 @@ type Message struct {
 	Flagged     bool         `json:"flagged"`
 	HasBody     bool         `json:"hasBody"`
 	Attachments []Attachment `json:"attachments"`
-	messageID   string
+	// Flags holds the message's flags and keywords, for the mail MCP server.
+	Flags     []imap.Flag `json:"-"`
+	messageID string
 }
 
 // layout is what a message's structure says to show.
@@ -210,6 +212,7 @@ func (c *Conn) messages(folder string, uids []imap.UID) ([]Message, error) {
 			Flagged:     slices.Contains(b.Flags, imap.FlagFlagged),
 			HasBody:     l.bodyPart != nil,
 			Attachments: l.attachments,
+			Flags:       b.Flags,
 			From:        []Person{}, To: []Person{}, Cc: []Person{},
 		}
 		if e := b.Envelope; e != nil {

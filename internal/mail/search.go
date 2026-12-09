@@ -38,6 +38,12 @@ type hit struct {
 // starting at offset. From inside Junk or Trash it searches that folder only; elsewhere it
 // searches every folder but those two and their subfolders (spec, "Search scope").
 func (p *Pool) Search(ctx context.Context, acct Account, from, query string, offset int) (*Results, error) {
+	return p.SearchExcluding(ctx, acct, from, query, offset, nil)
+}
+
+// SearchExcluding is Search leaving out every folder for which exclude reports true. A nil
+// exclude leaves out none.
+func (p *Pool) SearchExcluding(ctx context.Context, acct Account, from, query string, offset int, exclude func(folder string) bool) (*Results, error) {
 	criteria := searchCriteria(query)
 	out := &Results{Messages: []Found{}}
 	if criteria == nil {
@@ -51,6 +57,9 @@ func (p *Pool) Search(ctx context.Context, acct Account, from, query string, off
 	})
 	if err != nil {
 		return nil, err
+	}
+	if exclude != nil {
+		folders = slices.DeleteFunc(folders, exclude)
 	}
 
 	// Each folder's newest offset+PageSize matches are enough to make the merged page.
