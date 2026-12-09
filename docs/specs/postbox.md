@@ -421,7 +421,8 @@ Reading:
 ## Constraints
 
 - One Go binary with the frontend embedded. One container image. No runtime dependency other
-  than the mail server.
+  than the mail server. The image also holds a second program, `postbox-mcp`, the mail MCP
+  server (`docs/specs/mail-mcp.md`), run as a container of its own.
 - Frontend: a single-page app in Svelte and TypeScript.
 - Plain HTTP on `POSTBOX_LISTEN`; TLS is the reverse proxy's job. Cookies are `Secure`,
   `HttpOnly`, and `SameSite=Lax` or stricter.

@@ -171,6 +171,38 @@ for _ in $(seq 50); do
 	sleep 0.2
 done
 
+step "mail MCP server: sign-in and list_folders (mail-mcp criteria 1 to 6)"
+# App passwords from mailctl, kept in variables and passed to the tests in the environment;
+# never printed. The password is the last line of mailctl's output.
+app_password() {
+	docker compose exec -T admin mailctl app-password add "$1" --name "$2" ${3:+"$3"} | tail -n 1
+}
+MCP_FORM_PW=$(app_password mcpform@example.test stack --delete)
+MCP_THROTTLE_PW=$(app_password mcpthrottle@example.test stack --delete)
+MCP_SHARED_PW1=$(app_password mcpshared@example.test one --delete)
+MCP_SHARED_PW2=$(app_password mcpshared@example.test two)
+MCP_FOLDERS_PW=$(app_password mcpfolders@example.test stack --delete)
+export MCP_FORM_PW MCP_THROTTLE_PW MCP_SHARED_PW1 MCP_SHARED_PW2 MCP_FOLDERS_PW
+# A folder with the server's name, which list_folders must leave out, and two Inbox
+# messages, one of them read.
+docker compose exec -T dovecot doveadm mailbox create -u mcpfolders@example.test Claude
+for n in 1 2; do
+	printf "From: a@example.org\r\nTo: mcpfolders@example.test\r\nSubject: Folder test %d\r\nMessage-ID: <mcpfolders-%d@example.org>\r\n\r\nBody.\r\n" $n $n |
+		docker compose exec -T dovecot doveadm save -u mcpfolders@example.test -m INBOX
+done
+docker compose exec -T dovecot doveadm flags add -u mcpfolders@example.test '\Seen' mailbox INBOX uid 1
+docker compose run --rm -T -e MCP_URL=http://postbox-mcp:8080 \
+	-e MCP_FORM_PW -e MCP_THROTTLE_PW -e MCP_SHARED_PW1 -e MCP_SHARED_PW2 -e MCP_FOLDERS_PW \
+	go go test -count=1 -tags stacktest ./internal/mailmcp/mcpstack/
+# Criteria 1 and 4: nothing for mcpform reached dovecot. Criterion 3: five refused logins for
+# mcpthrottle did, and the blocked sixth did not.
+dovecot_log=$(docker compose logs --no-color dovecot)
+n=$(grep 'imap-login' <<<"$dovecot_log" | grep -c 'user=<mcpform@example.test>' || true)
+[ "$n" = 0 ] || fail "dovecot saw $n logins for mcpform, want none"
+n=$(grep 'imap-login' <<<"$dovecot_log" | grep 'user=<mcpthrottle@example.test>' | grep -vc 'Logged in' || true)
+[ "$n" = 5 ] || fail "dovecot saw $n refused logins for mcpthrottle, want 5"
+echo "dovecot: no login for mcpform, 5 refused for mcpthrottle"
+
 step "criterion 7: session lifetimes (moves the clock, so last)"
 docker compose run --rm -T e2e --project clock
 
