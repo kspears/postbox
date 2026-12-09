@@ -31,7 +31,9 @@ export const strings = {
   account: {
     menu: 'Account',
     signOut: 'Sign out',
+    signOutQuestion: 'Sign out of Postbox?',
     signOutEverywhere: 'Sign out everywhere',
+    everywhereNote: 'Also ends your sessions on every other browser and device.',
     signOutFailed: "Couldn't sign out. Try again.",
     settings: 'Settings',
   },
@@ -64,8 +66,9 @@ export const strings = {
     // A passkey without PRF output: its stored password is locked by POSTBOX_PASSKEY_KEY.
     passkeyServerLock: "Protected by the server's key, not the passkey",
     removePasskey: (date: string) => `Remove the passkey added ${date}`,
-    finishPasskey: 'Use the new passkey once more to finish adding it.',
-    finish: 'Finish',
+    finishHeading: 'One more step',
+    finishPasskey: 'Your passkey was created. Use it once more so Postbox can finish setting it up.',
+    finish: 'Use passkey',
     passkeyUnsupported: "This passkey can't be used with Postbox. Try a different passkey provider.",
     passkeyFailed: "Couldn't add the passkey. Try again.",
     requirePasskey: 'Require passkey',

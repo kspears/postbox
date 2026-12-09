@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { expectInbox, foldersOf, fromIP, imap, seedPassword, signIn, subjectsIn } from '../helpers';
+import { expectInbox, foldersOf, fromIP, imap, seedPassword, signIn, signOut, subjectsIn } from '../helpers';
 
 const organiser = 'organiser@example.test';
 test.use(fromIP('203.0.113.110'));
@@ -188,8 +188,7 @@ test('criterion 18: folders are created, renamed, deleted and reordered from the
   await expect.poll(async () => { const l = await labels(); return l.indexOf('Zebra') < l.indexOf('Alpha'); }).toBe(true);
 
   // The order is Postbox's own and outlasts signing out and in again.
-  await page.getByRole('button', { name: /^Account/ }).click();
-  await page.getByRole('menuitem', { name: 'Sign out', exact: true }).click();
+  await signOut(page);
   await signIn(page, organiser, seedPassword());
   await expectInbox(page);
   await expect.poll(async () => { const l = await labels(); return l.indexOf('Zebra') < l.indexOf('Alpha'); }).toBe(true);

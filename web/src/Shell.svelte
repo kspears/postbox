@@ -53,6 +53,10 @@
   const { account, onSignedOut }: Props = $props();
 
   let menuOpen = $state(false);
+  // The sign-out dialog: open, whether to end every session, and how the last try went.
+  let signingOut = $state(false);
+  let everywhere = $state(false);
+  let leaving = $state(false);
   let signOutFailed = $state(false);
   // Why the folder list and the conversation list last failed to load, each cleared by its own
   // next success, so one succeeding does not hide the other still failing.
@@ -756,10 +760,12 @@
 
   // The sign-in screen appears only once the server confirms: showing it after a failed
   // "Sign out everywhere" would let someone believe a stolen session had ended.
-  async function leave(everywhere: boolean): Promise<void> {
-    menuOpen = false;
+  async function leave(): Promise<void> {
+    leaving = true;
     signOutFailed = false;
-    if (await signOut(everywhere)) {
+    const ok = await signOut(everywhere);
+    leaving = false;
+    if (ok) {
       onSignedOut();
       return;
     }
@@ -830,8 +836,16 @@
               settingsOpen = true;
             }}>{strings.account.settings}</button
           >
-          <button type="button" role="menuitem" onclick={() => leave(false)}>{strings.account.signOut}</button>
-          <button type="button" role="menuitem" onclick={() => leave(true)}>{strings.account.signOutEverywhere}</button>
+          <button
+            type="button"
+            role="menuitem"
+            onclick={() => {
+              menuOpen = false;
+              everywhere = false;
+              signOutFailed = false;
+              signingOut = true;
+            }}>{strings.account.signOut}</button
+          >
         </div>
       {/if}
     </div>
@@ -841,9 +855,6 @@
     <p class="error-banner banner" role="alert">
       {failure === 'unreachable' ? strings.unreachableBanner : strings.failedBanner}
     </p>
-  {/if}
-  {#if signOutFailed}
-    <p class="error-banner banner" role="alert">{strings.account.signOutFailed}</p>
   {/if}
   {#each pageNotices as n (n.id)}
     <div class="error-banner banner page-notice" role="alert">
@@ -1006,6 +1017,24 @@
 
 {#if notice}
   <UndoNotice {notice} onDone={() => (notice = null)} />
+{/if}
+
+{#if signingOut}
+  <Dialog label={strings.account.signOut} onClose={() => (signingOut = false)}>
+    <h2 class="dialog-title">{strings.account.signOutQuestion}</h2>
+    <label class="everywhere">
+      <input type="checkbox" bind:checked={everywhere} />
+      <span>
+        {strings.account.signOutEverywhere}
+        <small>{strings.account.everywhereNote}</small>
+      </span>
+    </label>
+    {#if signOutFailed}<p class="error-banner" role="alert">{strings.account.signOutFailed}</p>{/if}
+    <div class="buttons">
+      <button type="button" onclick={() => (signingOut = false)}>{strings.actions.cancel}</button>
+      <button type="button" class="danger" disabled={leaving} onclick={leave}>{strings.account.signOut}</button>
+    </div>
+  </Dialog>
 {/if}
 
 {#if asking?.kind === 'moveTo'}
@@ -1315,6 +1344,29 @@
   .picker button:hover,
   .top-level:hover {
     background: var(--hover);
+  }
+
+  .everywhere {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.5rem;
+    margin-bottom: 1rem;
+    cursor: pointer;
+  }
+
+  .everywhere input {
+    margin-top: 0.2rem;
+  }
+
+  .everywhere small {
+    display: block;
+    margin-top: 0.15rem;
+    font-size: 0.85rem;
+    color: var(--text-muted);
+  }
+
+  .everywhere + .error-banner {
+    margin: 0 0 1rem;
   }
 
   .buttons {

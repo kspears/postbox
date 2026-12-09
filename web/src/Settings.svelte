@@ -466,12 +466,7 @@
       </ul>
       {#if passkeyProblem}<p class="error-banner" role="alert">{passkeyProblem}</p>{/if}
       {#if waiting?.where === 'passkeys'}{@render confirmForm()}{/if}
-      {#if unfinished}
-        <p class="note">{strings.settings.finishPasskey}</p>
-        <button type="button" class="add" disabled={working} onclick={finishPasskey}>{strings.settings.finish}</button>
-      {:else}
-        <button type="button" class="add" disabled={working} onclick={addPasskey} bind:this={addButton}>{strings.settings.addPasskey}</button>
-      {/if}
+      <button type="button" class="add" disabled={working} onclick={addPasskey} bind:this={addButton}>{strings.settings.addPasskey}</button>
       <label class="require">
         <input
           type="checkbox"
@@ -632,6 +627,17 @@
     </form>
   {/if}
 </dialog>
+
+{#if unfinished}
+  <Dialog label={strings.settings.finishHeading} onClose={() => (unfinished = null)}>
+    <h2 class="dialog-title">{strings.settings.finishHeading}</h2>
+    <p>{strings.settings.finishPasskey}</p>
+    <div class="buttons">
+      <button type="button" class="primary" disabled={working} onclick={finishPasskey}>{strings.settings.finish}</button>
+      <button type="button" onclick={() => (unfinished = null)}>{strings.settings.cancel}</button>
+    </div>
+  </Dialog>
+{/if}
 
 {#if revoking}
   <Dialog label={strings.settings.revokeLabel(revoking.name)} onClose={() => (revoking = null)}>
@@ -860,5 +866,10 @@
 
   .error-banner {
     margin-top: 0.75rem;
+  }
+
+  .dialog-title {
+    margin: 0 0 0.5rem;
+    font-size: 1.1rem;
   }
 </style>
