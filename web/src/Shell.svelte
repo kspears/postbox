@@ -1018,10 +1018,10 @@
 
 {#if signingOut}
   {@const choice = signingOut}
-  <Dialog label={strings.account.signOut} busy={leaving} onClose={() => (signingOut = null)}>
+  <Dialog label={strings.account.signOutQuestion} busy={leaving} onClose={() => (signingOut = null)}>
     <h2 class="dialog-title">{strings.account.signOutQuestion}</h2>
     <label class="everywhere">
-      <input type="checkbox" bind:checked={signingOut.everywhere} />
+      <input type="checkbox" bind:checked={choice.everywhere} />
       <span>
         {strings.account.signOutEverywhere}
         <small>{strings.account.everywhereNote}</small>
@@ -1029,8 +1029,19 @@
     </label>
     {#if signOutFailed}<p class="error-banner" role="alert">{strings.account.signOutFailed}</p>{/if}
     <div class="buttons">
-      <button type="button" disabled={leaving} onclick={() => (signingOut = null)}>{strings.actions.cancel}</button>
-      <button type="button" class="danger" disabled={leaving} onclick={() => leave(choice.everywhere)}>{strings.account.signOut}</button>
+      <button
+        type="button"
+        disabled={leaving}
+        onclick={() => {
+          signingOut = null;
+          signOutFailed = false;
+        }}>{strings.actions.cancel}</button
+      >
+      <!-- Focused first, so Space or Enter confirms rather than ticking the checkbox. -->
+      <!-- svelte-ignore a11y_autofocus -->
+      <button type="button" class="danger" autofocus disabled={leaving} onclick={() => leave(choice.everywhere)}
+        >{strings.account.signOut}</button
+      >
     </div>
   </Dialog>
 {/if}

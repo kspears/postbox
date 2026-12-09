@@ -273,7 +273,7 @@ export async function setMailPassword(account: string, password: string, current
 export async function signOut(page: Page, everywhere = false): Promise<void> {
   await page.getByRole('button', { name: /^Account:/ }).click();
   await page.getByRole('menuitem', { name: 'Sign out', exact: true }).click();
-  const confirm = page.getByRole('dialog', { name: 'Sign out' });
+  const confirm = page.getByRole('dialog', { name: 'Sign out of Postbox?' });
   if (everywhere) await confirm.getByRole('checkbox', { name: /^Sign out everywhere/ }).check();
   await confirm.getByRole('button', { name: 'Sign out', exact: true }).click();
   await expectSignInScreen(page);

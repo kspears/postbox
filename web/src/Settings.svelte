@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from 'svelte';
   import {
     appPasswords as fetchAppPasswords,
     cancelled,
@@ -148,6 +149,10 @@
       // Some providers say they have PRF and then give no usable output (1Password's extension,
       // FS-5593). Saved without it, the server's key locks the password instead.
       await keep(used);
+      // The dialog closed while "Add a passkey" was disabled, so the focus went nowhere.
+      working = false;
+      await tick();
+      addButton?.focus();
     } finally {
       working = false;
     }
