@@ -763,13 +763,13 @@ Live, by hand, after the deploy:
 
 ## Open questions
 
-1. **The connector dialog** (Kevin, before any building). Anthropic's documentation says the
-   screen after "Continue" offers an API key sent as `Authorization: Bearer` on every plan.
-   Not yet seen on Kevin's account: that screen, whether the address field takes `@` in a
-   path, and whether a cloud scheduled task can use the connector. If the API key choice is
-   missing, the documented fallback is "No sign-in" with an `authorization` request header.
-   If none of that works, the OAuth sign-in page moves into phase one and this spec is
-   revised.
+1. **The connector dialog** (Kevin, before any building). Seen on Kevin's account on
+   2026-12-09: the screen after "Continue" has a "Sign-in method" menu listing "OAuth", "API
+   key" and "No sign-in", and "Add extra header" offers a fixed list of header names
+   (`x-api-key`, `x-auth-token` and others like them), not a free one. Not yet seen: the API
+   key's "Send as" choice of `Authorization: Bearer`, whether the address field takes `@` in a
+   path, and whether a cloud scheduled task can use the connector. If the first two fail, the
+   OAuth sign-in page moves into phase one and this spec is revised.
 2. **Dovecot's delay after failed logins** (implementer). Confirm whether dovecot 2.4 slows
    later logins from an address after failures from it. If it does, the service's address
    goes in `login_trusted_networks` so that one caller's failures do not slow everyone's
