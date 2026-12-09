@@ -770,10 +770,19 @@ Live, by hand, after the deploy:
    key's "Send as" choice of `Authorization: Bearer`, whether the address field takes `@` in a
    path, and whether a cloud scheduled task can use the connector. If the first two fail, the
    OAuth sign-in page moves into phase one and this spec is revised.
-2. **Dovecot's delay after failed logins** (implementer). Confirm whether dovecot 2.4 slows
-   later logins from an address after failures from it. If it does, the service's address
-   goes in `login_trusted_networks` so that one caller's failures do not slow everyone's
-   sign-in.
+2. **Dovecot's delay after failed logins** (Kevin). Measured on 2026-12-09 against dovecot
+   2.4.5 with production's two settings (`auth_failure_delay` at its default,
+   `login_trusted_networks` holding one address): each refused login from an address with a
+   new wrong password waits longer than the last, about 2, 6, 10, then 17 seconds; the next
+   correct login from that address waits about 15 seconds, and the one after it is
+   immediate. Logins from the address in `login_trusted_networks` were delayed exactly the
+   same, so that setting does not help, and iac leaves it alone. Every sign-in through this
+   server comes from its one address, so someone sending wrong app passwords slows the next
+   new sign-in for everyone by up to 15 seconds. Pooled connections are not affected. The
+   server's throttle caps the wrong attempts at 5 per mailbox and 20 per caller in 15
+   minutes, which bounds but does not stop this. Choices: accept it as a stated limit
+   (recommended for phase one), or give the server's logins dovecot's `nodelay` treatment,
+   which is a change to the mail server's brute-force protection.
 3. **What a cloud scheduled task can be limited to** (Kevin, when creating the task). Confirm
    that a task can run with the two mail connectors and no web access.
 
