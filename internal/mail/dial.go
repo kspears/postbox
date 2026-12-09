@@ -2,9 +2,9 @@
 package mail
 
 import (
-	"crypto/sha256"
 	"bufio"
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
