@@ -3,6 +3,7 @@ package mail
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -37,6 +38,11 @@ const maxAge = 10 * time.Minute
 type Pool struct {
 	server *Server
 	now    func() time.Time
+	// pairs keys connections by account and password together, for a program whose callers
+	// each hold a password of their own for the same account (see NewPairPool). program is
+	// then the name it logs in with.
+	pairs   bool
+	program string
 
 	mu       sync.Mutex
 	accounts map[string]*accountConns
@@ -47,6 +53,7 @@ type accountConns struct {
 	streams  chan struct{} // one token per download in progress
 	password [32]byte      // SHA-256 of the password the idle connections logged in with
 	idle     []idleConn
+	users    int // requests holding or waiting for this entry; a pair pool drops it at 0
 }
 
 type idleConn struct {
@@ -63,14 +70,41 @@ func NewPool(ctx context.Context, server *Server, now func() time.Time) *Pool {
 	return p
 }
 
+// NewPairPool returns a Pool that keeps each account and password pair's connections apart: a
+// request with one password never closes, waits for or reuses another password's connections,
+// and each pair has its own connection limits. Its logins name program and send no client
+// address (LoginAs). A pair's entry is dropped once it has no connections and no requests, so
+// wrong passwords leave nothing behind.
+func NewPairPool(ctx context.Context, server *Server, now func() time.Time, program string) *Pool {
+	p := &Pool{server: server, now: now, pairs: true, program: program, accounts: map[string]*accountConns{}}
+	go p.closeIdle(ctx)
+	return p
+}
+
 // Conn is a connection lent out by Do.
 type Conn struct {
 	*imapclient.Client
 	pool     *Pool
-	account  string
+	key      string // the pool entry it belongs to
 	password [32]byte
 	created  time.Time
 	broken   bool
+}
+
+// key names the pool entry for account and the password with this SHA-256.
+func (p *Pool) key(account string, password [32]byte) string {
+	if !p.pairs {
+		return account
+	}
+	return account + "\x00" + hex.EncodeToString(password[:])
+}
+
+// login logs in the way this pool's kind of program does.
+func (p *Pool) login(ctx context.Context, clientIP netip.Addr, account, password string) (*imapclient.Client, error) {
+	if p.pairs {
+		return p.server.LoginAs(ctx, p.program, account, password)
+	}
+	return p.server.Login(ctx, clientIP, account, password)
 }
 
 // get lends out a logged-in connection for account. It waits while the account's connections
@@ -78,33 +112,45 @@ type Conn struct {
 // ErrUnreachable.
 func (p *Pool) get(ctx context.Context, clientIP netip.Addr, account, password string) (*Conn, error) {
 	sum := sha256.Sum256([]byte(password))
-	a := p.account(account)
+	key := p.key(account, sum)
+	a := p.acquire(key)
 	select {
 	case a.slots <- struct{}{}:
 	case <-ctx.Done():
+		p.release(a)
 		return nil, ctx.Err()
 	}
 
 	if ic, ok := p.takeIdle(a, sum); ok {
-		return &Conn{Client: ic.c, pool: p, account: account, password: sum, created: ic.created}, nil
+		return &Conn{Client: ic.c, pool: p, key: key, password: sum, created: ic.created}, nil
 	}
-	c, err := p.server.Login(ctx, clientIP, account, password)
+	c, err := p.login(ctx, clientIP, account, password)
 	if err != nil {
 		<-a.slots
+		p.release(a)
 		return nil, err
 	}
-	return &Conn{Client: c, pool: p, account: account, password: sum, created: p.now()}, nil
+	return &Conn{Client: c, pool: p, key: key, password: sum, created: p.now()}, nil
 }
 
-func (p *Pool) account(name string) *accountConns {
+// acquire returns the entry for key, made if missing, counting one more request on it.
+func (p *Pool) acquire(key string) *accountConns {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	a := p.accounts[name]
+	a := p.accounts[key]
 	if a == nil {
 		a = &accountConns{slots: make(chan struct{}, commandConns), streams: make(chan struct{}, streamConns)}
-		p.accounts[name] = a
+		p.accounts[key] = a
 	}
+	a.users++
 	return a
+}
+
+// release counts one request fewer on a.
+func (p *Pool) release(a *accountConns) {
+	p.mu.Lock()
+	a.users--
+	p.mu.Unlock()
 }
 
 // takeIdle returns an idle connection that logged in with the same password, or nil. A request
@@ -139,7 +185,7 @@ func (p *Pool) takeIdle(a *accountConns, password [32]byte) (idleConn, bool) {
 
 func (p *Pool) put(c *Conn) {
 	p.mu.Lock()
-	a := p.accounts[c.account]
+	a := p.accounts[c.key]
 	keep := !c.broken && a.password == c.password
 	if keep {
 		select {
@@ -156,6 +202,7 @@ func (p *Pool) put(c *Conn) {
 		c.Client.Close()
 	}
 	<-a.slots
+	p.release(a)
 }
 
 func (p *Pool) closeIdle(ctx context.Context) {
@@ -168,23 +215,32 @@ func (p *Pool) closeIdle(ctx context.Context) {
 			return
 		case <-ticker.C:
 		}
-		var stale []*imapclient.Client
-		p.mu.Lock()
-		for _, a := range p.accounts {
-			kept := a.idle[:0]
-			for _, ic := range a.idle {
-				if p.now().Sub(ic.since) > idleTimeout {
-					stale = append(stale, ic.c)
-				} else {
-					kept = append(kept, ic)
-				}
+		p.sweep()
+	}
+}
+
+// sweep logs out connections unused for idleTimeout and, in a pair pool, drops entries nothing
+// uses any more.
+func (p *Pool) sweep() {
+	var stale []*imapclient.Client
+	p.mu.Lock()
+	for key, a := range p.accounts {
+		kept := a.idle[:0]
+		for _, ic := range a.idle {
+			if p.now().Sub(ic.since) > idleTimeout {
+				stale = append(stale, ic.c)
+			} else {
+				kept = append(kept, ic)
 			}
-			a.idle = kept
 		}
-		p.mu.Unlock()
-		for _, c := range stale {
-			p.server.Logout(c)
+		a.idle = kept
+		if p.pairs && a.users == 0 && len(a.idle) == 0 {
+			delete(p.accounts, key)
 		}
+	}
+	p.mu.Unlock()
+	for _, c := range stale {
+		p.server.Logout(c)
 	}
 }
 
@@ -251,7 +307,8 @@ func (p *Pool) Do(ctx context.Context, acct Account, fn func(*Conn) error) error
 // download on a slow link. It ends with ctx. Waiting for one of the account's stream slots is
 // limited to commandTimeout.
 func (p *Pool) Stream(ctx context.Context, acct Account, fn func(*Conn) error) error {
-	a := p.account(acct.Name)
+	a := p.acquire(p.key(acct.Name, sha256.Sum256([]byte(acct.Password))))
+	defer p.release(a)
 	wait, cancel := context.WithTimeout(ctx, commandTimeout)
 	defer cancel()
 	select {
@@ -265,7 +322,7 @@ func (p *Pool) Stream(ctx context.Context, acct Account, fn func(*Conn) error) e
 	defer func() { <-a.streams }()
 
 	login, cancelLogin := context.WithTimeout(ctx, commandTimeout)
-	c, err := p.server.Login(login, acct.ClientIP, acct.Name, acct.Password)
+	c, err := p.login(login, acct.ClientIP, acct.Name, acct.Password)
 	cancelLogin()
 	if err != nil {
 		return err
@@ -273,7 +330,7 @@ func (p *Pool) Stream(ctx context.Context, acct Account, fn func(*Conn) error) e
 	defer c.Close()
 	stop := context.AfterFunc(ctx, func() { c.Close() })
 	defer stop()
-	err = fn(&Conn{Client: c, pool: p, account: acct.Name})
+	err = fn(&Conn{Client: c, pool: p})
 	var status *imap.Error
 	switch {
 	case err == nil, ctx.Err() != nil, errors.As(err, &status):
