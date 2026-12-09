@@ -2,6 +2,7 @@
 package mail
 
 import (
+	"crypto/sha256"
 	"bufio"
 	"context"
 	"crypto/tls"
@@ -65,11 +66,24 @@ func (s *Server) Login(ctx context.Context, clientIP netip.Addr, account, passwo
 	return s.login(ctx, clientIP, account, password, nil)
 }
 
-// LoginAs opens an IMAP connection for program and logs in, telling the server nothing about
-// who asked. It is for a program whose callers' addresses the server must not act on: the
-// mail jails would ban them on every port. The error is ErrRefused or wraps ErrUnreachable.
+// LoginAs opens an IMAP connection for program and logs in, giving the server
+// AccountAddress(account) as the client's address instead of the caller's. It is for a program
+// whose callers' addresses the server must not act on: the mail jails would ban them on every
+// port. Dovecot charges its delay after refused logins to that address, so one mailbox's wrong
+// passwords slow only that mailbox's sign-ins. The error is ErrRefused or wraps ErrUnreachable.
 func (s *Server) LoginAs(ctx context.Context, program, account, password string) (*imapclient.Client, error) {
-	return s.loginAs(ctx, program, netip.Addr{}, account, password, nil)
+	return s.loginAs(ctx, program, AccountAddress(account), account, password, nil)
+}
+
+// AccountAddress is a made-up address standing for account: the first address of a /64 in
+// fd00::/8, a private range nothing on the mail server connects from, picked by a hash of the
+// account name. Banning it blocks nobody.
+func AccountAddress(account string) netip.Addr {
+	sum := sha256.Sum256([]byte(account))
+	var a [16]byte
+	a[0] = 0xfd
+	copy(a[1:8], sum[:7])
+	return netip.AddrFrom16(a)
 }
 
 // login is Login with a handler for the server's unsolicited news (new mail, changed flags),

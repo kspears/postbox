@@ -199,7 +199,13 @@ Throttling, held in memory, counting only logins the mail server refused:
 
 The caller's address is not passed to the mail server. Callers from claude.ai and cloud
 scheduled tasks share Anthropic's addresses, and the mail jails would ban those on every port
-for every user. The server's throttle is the only limit on sign-in attempts made through it.
+for every user. Instead the server sends, with `ID`, a made-up address for the mailbox: the
+first address of a /64 in `fd00::/8` picked by a hash of the mailbox address. iac lists the
+server's own address in dovecot's `login_trusted_networks`, which is what makes dovecot use the
+sent address. Dovecot charges its delay after refused logins to that address (open question 2),
+so wrong passwords for one mailbox slow only new sign-ins to that mailbox, and a ban by the
+mail jails on it blocks nobody. Dovecot's log shows the made-up address; the server's own log
+line has the real caller.
 The figures are Postbox's; the code is new, because Postbox's throttle is stored in
 `postbox.db` and bound to its browser sign-in.
 
@@ -770,19 +776,12 @@ Live, by hand, after the deploy:
    key's "Send as" choice of `Authorization: Bearer`, whether the address field takes `@` in a
    path, and whether a cloud scheduled task can use the connector. If the first two fail, the
    OAuth sign-in page moves into phase one and this spec is revised.
-2. **Dovecot's delay after failed logins** (Kevin). Measured on 2026-12-09 against dovecot
-   2.4.5 with production's two settings (`auth_failure_delay` at its default,
-   `login_trusted_networks` holding one address): each refused login from an address with a
-   new wrong password waits longer than the last, about 2, 6, 10, then 17 seconds; the next
-   correct login from that address waits about 15 seconds, and the one after it is
-   immediate. Logins from the address in `login_trusted_networks` were delayed exactly the
-   same, so that setting does not help, and iac leaves it alone. Every sign-in through this
-   server comes from its one address, so someone sending wrong app passwords slows the next
-   new sign-in for everyone by up to 15 seconds. Pooled connections are not affected. The
-   server's throttle caps the wrong attempts at 5 per mailbox and 20 per caller in 15
-   minutes, which bounds but does not stop this. Choices: accept it as a stated limit
-   (recommended for phase one), or give the server's logins dovecot's `nodelay` treatment,
-   which is a change to the mail server's brute-force protection.
+2. **Dovecot's delay after failed logins.** Settled 2026-12-09 by measurement against dovecot
+   2.4.5 with production's settings. Refused logins with new wrong passwords wait about 2, 6, 10,
+   then 17 seconds, and the next correct login from the same address waits about 15. The delay
+   is charged to the address dovecot believes: from an address in `login_trusted_networks`
+   that is the one sent with `ID`, so a correct login naming another address is immediate.
+   Hence the made-up address per mailbox under "Sign-in" (Kevin's choice).
 3. **What a cloud scheduled task can be limited to** (Kevin, when creating the task). Confirm
    that a task can run with the two mail connectors and no web access.
 
@@ -794,7 +793,7 @@ Live, by hand, after the deploy:
 |---|---|
 | `cmd/postbox-mcp/` | New. |
 | `internal/mcp/` (name is the implementer's) | New: tools, sign-in and throttle, configuration, the log, the summary, unsubscribe. |
-| `internal/mail/` | Extended: read and set keywords and report them in listings; fetch the unsubscribe, signature and authentication headers; report whether a folder accepts `\Deleted` and keywords; report where a moved message went; a pool keyed by address and password; a login that sends no caller address and its own program name; `replied`; paging that survives moves. Postbox's behaviour is unchanged. |
+| `internal/mail/` | Extended: read and set keywords and report them in listings; fetch the unsubscribe, signature and authentication headers; report whether a folder accepts `\Deleted` and keywords; report where a moved message went; a pool keyed by address and password; a login that sends its own program name and a made-up address per mailbox in place of the caller's; `replied`; paging that survives moves. Postbox's behaviour is unchanged. |
 | `internal/compose/` | Used as is (`Parse`, `Respond`, `Build`, `HTMLToText`), with hidden-text removal added where it is needed. |
 | `internal/auth/`, `internal/store/`, `internal/config/`, `internal/api/` | Left alone. |
 | `Dockerfile` | Builds and ships the second program. |

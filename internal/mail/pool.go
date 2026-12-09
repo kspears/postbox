@@ -72,8 +72,8 @@ func NewPool(ctx context.Context, server *Server, now func() time.Time) *Pool {
 
 // NewPairPool returns a Pool that keeps each account and password pair's connections apart: a
 // request with one password never closes, waits for or reuses another password's connections,
-// and each pair has its own connection limits. Its logins name program and send no client
-// address (LoginAs). A pair's entry is dropped once it has no connections and no requests, so
+// and each pair has its own connection limits. Its logins name program and send the account's
+// made-up address in place of the caller's (LoginAs). A pair's entry is dropped once it has no connections and no requests, so
 // wrong passwords leave nothing behind.
 func NewPairPool(ctx context.Context, server *Server, now func() time.Time, program string) *Pool {
 	p := &Pool{server: server, now: now, pairs: true, program: program, accounts: map[string]*accountConns{}}

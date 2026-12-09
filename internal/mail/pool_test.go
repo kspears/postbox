@@ -264,13 +264,14 @@ func TestPairPoolCapsConnectionsPerPair(t *testing.T) {
 	}
 }
 
-func TestPairPoolSendsNoClientAddress(t *testing.T) {
+func TestPairPoolSendsTheAccountAddress(t *testing.T) {
 	p, _, _, lines := pairServer(t, "one")
 	err := p.Do(context.Background(), Account{ClientIP: ip, Name: "a@example.test", Password: "one"}, func(*Conn) error { return nil })
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := lines(); len(got) == 0 || got[0] != `pbid ID ("name" "postbox-mcp")` {
+	want := `pbid ID ("name" "postbox-mcp" "x-originating-ip" "` + AccountAddress("a@example.test").String() + `")`
+	if got := lines(); len(got) == 0 || got[0] != want {
 		t.Errorf("server saw %q", got)
 	}
 }
