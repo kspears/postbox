@@ -486,7 +486,7 @@
     if (event.key === 'Escape') menuOpen = false;
     // Option is part of typing # on some keyboards.
     if (event.defaultPrevented || event.ctrlKey || event.metaKey || (event.altKey && event.key !== '#')) return;
-    if (composing || menuOpen || showFolders) return;
+    if (composing || menuOpen || showFolders || signingOut) return;
     const target = event.target as HTMLElement | null;
     const typing =
       'dialog, textarea, select, [contenteditable]:not([contenteditable="false"]), ' +
@@ -856,6 +856,9 @@
       {failure === 'unreachable' ? strings.unreachableBanner : strings.failedBanner}
     </p>
   {/if}
+  {#if signOutFailed && !signingOut}
+    <p class="error-banner banner" role="alert">{strings.account.signOutFailed}</p>
+  {/if}
   {#each pageNotices as n (n.id)}
     <div class="error-banner banner page-notice" role="alert">
       <span>{noticeText(n)}</span>
@@ -1031,7 +1034,7 @@
     </label>
     {#if signOutFailed}<p class="error-banner" role="alert">{strings.account.signOutFailed}</p>{/if}
     <div class="buttons">
-      <button type="button" onclick={() => (signingOut = false)}>{strings.actions.cancel}</button>
+      <button type="button" disabled={leaving} onclick={() => (signingOut = false)}>{strings.actions.cancel}</button>
       <button type="button" class="danger" disabled={leaving} onclick={leave}>{strings.account.signOut}</button>
     </div>
   </Dialog>

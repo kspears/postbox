@@ -133,11 +133,13 @@
   }
 
   async function finishPasskey(): Promise<void> {
-    if (!unfinished) return;
+    const pending = unfinished;
+    if (!pending) return;
     working = true;
     try {
-      const used = await unlockNewPasskey(unfinished).catch(() => null);
-      if (used === cancelled) return;
+      const used = await unlockNewPasskey(pending).catch(() => null);
+      // Dismissed while the prompt was open: the passkey stays unsaved.
+      if (used === cancelled || unfinished !== pending) return;
       unfinished = null;
       if (used === null) {
         passkeyProblem = strings.settings.passkeyFailed;
@@ -634,7 +636,7 @@
     <p>{strings.settings.finishPasskey}</p>
     <div class="buttons">
       <button type="button" class="primary" disabled={working} onclick={finishPasskey}>{strings.settings.finish}</button>
-      <button type="button" onclick={() => (unfinished = null)}>{strings.settings.cancel}</button>
+      <button type="button" disabled={working} onclick={() => (unfinished = null)}>{strings.settings.cancel}</button>
     </div>
   </Dialog>
 {/if}

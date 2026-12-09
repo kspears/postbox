@@ -67,7 +67,7 @@ export const strings = {
     passkeyServerLock: "Protected by the server's key, not the passkey",
     removePasskey: (date: string) => `Remove the passkey added ${date}`,
     finishHeading: 'One more step',
-    finishPasskey: 'Your passkey was created. Use it once more so Postbox can finish setting it up.',
+    finishPasskey: 'Use your new passkey once more so Postbox can finish adding it.',
     finish: 'Use passkey',
     passkeyUnsupported: "This passkey can't be used with Postbox. Try a different passkey provider.",
     passkeyFailed: "Couldn't add the passkey. Try again.",
