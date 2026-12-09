@@ -6,6 +6,7 @@ import {
   alice,
   expectInbox,
   expectSignInScreen,
+  finishAddingPasskey,
   fromIP,
   openSettings,
   seedPassword,
@@ -97,8 +98,5 @@ test('ten minutes after sign-in, changing passkeys asks this tab for the passwor
   await expect(add).toBeFocused();
   await add.click();
   const listed = settings.getByRole('listitem').filter({ hasText: /^Added / });
-  const finish = settings.getByRole('button', { name: 'Finish' });
-  await expect(listed.or(finish)).toBeVisible();
-  if (await finish.isVisible()) await finish.click();
-  await expect(listed).toHaveCount(1);
+  await finishAddingPasskey(page, listed, 1);
 });

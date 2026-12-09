@@ -53,6 +53,8 @@
   const { account, onSignedOut }: Props = $props();
 
   let menuOpen = $state(false);
+  let signingOut = $state<{ everywhere: boolean } | null>(null);
+  let leaving = $state(false);
   let signOutFailed = $state(false);
   // Why the folder list and the conversation list last failed to load, each cleared by its own
   // next success, so one succeeding does not hide the other still failing.
@@ -482,10 +484,11 @@
     if (event.key === 'Escape') menuOpen = false;
     // Option is part of typing # on some keyboards.
     if (event.defaultPrevented || event.ctrlKey || event.metaKey || (event.altKey && event.key !== '#')) return;
-    if (composing || menuOpen || showFolders) return;
+    // Any open dialog, Settings included, whether or not it holds the focus.
+    if (composing || menuOpen || showFolders || document.querySelector('dialog[open]')) return;
     const target = event.target as HTMLElement | null;
     const typing =
-      'dialog, textarea, select, [contenteditable]:not([contenteditable="false"]), ' +
+      'textarea, select, [contenteditable]:not([contenteditable="false"]), ' +
       'input:not([type="checkbox"], [type="radio"], [type="button"], [type="submit"], [type="reset"])';
     if (target?.closest(typing)) return;
     const role = currentFolder?.role;
@@ -757,12 +760,10 @@
   // The sign-in screen appears only once the server confirms: showing it after a failed
   // "Sign out everywhere" would let someone believe a stolen session had ended.
   async function leave(everywhere: boolean): Promise<void> {
-    menuOpen = false;
+    leaving = true;
     signOutFailed = false;
-    if (await signOut(everywhere)) {
-      onSignedOut();
-      return;
-    }
+    if (await signOut(everywhere)) return onSignedOut();
+    leaving = false;
     signOutFailed = true;
   }
 
@@ -830,8 +831,15 @@
               settingsOpen = true;
             }}>{strings.account.settings}</button
           >
-          <button type="button" role="menuitem" onclick={() => leave(false)}>{strings.account.signOut}</button>
-          <button type="button" role="menuitem" onclick={() => leave(true)}>{strings.account.signOutEverywhere}</button>
+          <button
+            type="button"
+            role="menuitem"
+            onclick={() => {
+              menuOpen = false;
+              signOutFailed = false;
+              signingOut = { everywhere: false };
+            }}>{strings.account.signOut}</button
+          >
         </div>
       {/if}
     </div>
@@ -842,7 +850,7 @@
       {failure === 'unreachable' ? strings.unreachableBanner : strings.failedBanner}
     </p>
   {/if}
-  {#if signOutFailed}
+  {#if signOutFailed && !signingOut}
     <p class="error-banner banner" role="alert">{strings.account.signOutFailed}</p>
   {/if}
   {#each pageNotices as n (n.id)}
@@ -1006,6 +1014,36 @@
 
 {#if notice}
   <UndoNotice {notice} onDone={() => (notice = null)} />
+{/if}
+
+{#if signingOut}
+  {@const choice = signingOut}
+  <Dialog label={strings.account.signOutQuestion} busy={leaving} onClose={() => (signingOut = null)}>
+    <h2 class="dialog-title">{strings.account.signOutQuestion}</h2>
+    <label class="everywhere">
+      <input type="checkbox" bind:checked={choice.everywhere} />
+      <span>
+        {strings.account.signOutEverywhere}
+        <small>{strings.account.everywhereNote}</small>
+      </span>
+    </label>
+    {#if signOutFailed}<p class="error-banner" role="alert">{strings.account.signOutFailed}</p>{/if}
+    <div class="buttons">
+      <button
+        type="button"
+        disabled={leaving}
+        onclick={() => {
+          signingOut = null;
+          signOutFailed = false;
+        }}>{strings.actions.cancel}</button
+      >
+      <!-- Focused first, so Space or Enter confirms rather than ticking the checkbox. -->
+      <!-- svelte-ignore a11y_autofocus -->
+      <button type="button" class="danger" autofocus disabled={leaving} onclick={() => leave(choice.everywhere)}
+        >{strings.account.signOut}</button
+      >
+    </div>
+  </Dialog>
 {/if}
 
 {#if asking?.kind === 'moveTo'}
@@ -1287,11 +1325,6 @@
     cursor: pointer;
   }
 
-  .dialog-title {
-    margin: 0 0 0.75rem;
-    font-size: 1.1rem;
-  }
-
   .picker {
     list-style: none;
     margin: 0 0 1rem;
@@ -1315,6 +1348,29 @@
   .picker button:hover,
   .top-level:hover {
     background: var(--hover);
+  }
+
+  .everywhere {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.5rem;
+    margin-bottom: 1rem;
+    cursor: pointer;
+  }
+
+  .everywhere + .error-banner {
+    margin-bottom: 1rem;
+  }
+
+  .everywhere input {
+    margin-top: 0.2rem;
+  }
+
+  .everywhere small {
+    display: block;
+    margin-top: 0.15rem;
+    font-size: 0.85rem;
+    color: var(--text-muted);
   }
 
   .buttons {

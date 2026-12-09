@@ -72,8 +72,10 @@ an operator who deploys the container and runs its CLI.
 2. Postbox checks the email and password by logging in to the configured IMAP server. There is
    no separate Postbox account and nothing to provision.
 3. On success the user lands in the Inbox.
-4. The account menu has "Sign out" (this browser) and "Sign out everywhere" (every session of
-   the account).
+4. The account menu has "Sign out", which asks for confirmation. The confirmation has a
+   "Sign out everywhere" checkbox: unchecked ends this browser's session, checked ends every
+   session of the account. The box starts unchecked each time, and the sign-in screen appears
+   only once the server confirms; a failure is shown instead.
 
 ### Passkeys
 
@@ -482,8 +484,8 @@ Signing in:
    the login screen. Given a password session without "Keep me signed in", its cookie has no
    expiry date, and when the test clock advances 24 hours the next request shows the login
    screen. Given a session, when Postbox restarts, then the user is still signed in.
-8. Given two sessions for one account, when "Sign out everywhere" is pressed in one, then the
-   next request in the other shows the login screen.
+8. Given two sessions for one account, when one signs out with "Sign out everywhere" checked,
+   then the next request in the other shows the login screen.
 
 Reading:
 
@@ -674,7 +676,7 @@ performance panel, median of five tries.
 | What `r` replies to | The latest message of the open conversation that is in the open folder, so the person's own reply in Sent is not answered | Replying to one's own sent copy would address the wrong people | agent default |
 | When shortcuts are inactive | While typing in any field or the composer's body, and while a composer, dialog or menu is open | A key in an open composer is text; a dialog has its own keys | agent default |
 | `e` and `#` with conversations ticked | They act on the ticked conversations; with none ticked, on the open one | As the action bar does | agent default |
-| Passkey enrolment when creation gives no PRF output | Settings shows "Use the new passkey once more to finish adding it." with a "Finish" button, which asks the passkey for its PRF output | Some browsers allow one passkey prompt per click | agent default |
+| Passkey enrolment when creation gives no PRF output | A "One more step" dialog asks the user to use the new passkey again, with a "Use passkey" button that asks the passkey for its PRF output; cancelling leaves it unsaved in Postbox, though the authenticator may keep the credential | Some browsers allow one passkey prompt per click | agent default |
 | Turning "Require passkey" on | Ends the account's other password sessions; the session that turned it on stays | Signing the person out in the middle of Settings would surprise them, and they have just shown they hold the account | agent default |
 | A passkey that does not verify, is not registered, or took longer than two minutes | "That passkey didn't work. Try again." | The spec quotes no text for it | agent default |
 | Passkey wording in Settings | Each passkey is listed as "Added <date>"; its Remove button is named "Remove the passkey added <date>"; a failed enrolment for any other reason says "Couldn't add the passkey. Try again." | The spec quotes no text for these | agent default |

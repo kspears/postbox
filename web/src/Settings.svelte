@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from 'svelte';
   import {
     appPasswords as fetchAppPasswords,
     cancelled,
@@ -133,11 +134,13 @@
   }
 
   async function finishPasskey(): Promise<void> {
-    if (!unfinished) return;
+    const pending = unfinished;
+    if (!pending) return;
     working = true;
     try {
-      const used = await unlockNewPasskey(unfinished).catch(() => null);
-      if (used === cancelled) return;
+      const used = await unlockNewPasskey(pending).catch(() => null);
+      // Dismissed while the prompt was open (a second Escape can still close it): stays unsaved.
+      if (used === cancelled || unfinished !== pending) return;
       unfinished = null;
       if (used === null) {
         passkeyProblem = strings.settings.passkeyFailed;
@@ -146,6 +149,10 @@
       // Some providers say they have PRF and then give no usable output (1Password's extension,
       // FS-5593). Saved without it, the server's key locks the password instead.
       await keep(used);
+      // The dialog closed while "Add a passkey" was disabled, so the focus went nowhere.
+      working = false;
+      await tick();
+      addButton?.focus();
     } finally {
       working = false;
     }
@@ -466,12 +473,7 @@
       </ul>
       {#if passkeyProblem}<p class="error-banner" role="alert">{passkeyProblem}</p>{/if}
       {#if waiting?.where === 'passkeys'}{@render confirmForm()}{/if}
-      {#if unfinished}
-        <p class="note">{strings.settings.finishPasskey}</p>
-        <button type="button" class="add" disabled={working} onclick={finishPasskey}>{strings.settings.finish}</button>
-      {:else}
-        <button type="button" class="add" disabled={working} onclick={addPasskey} bind:this={addButton}>{strings.settings.addPasskey}</button>
-      {/if}
+      <button type="button" class="add" disabled={working} onclick={addPasskey} bind:this={addButton}>{strings.settings.addPasskey}</button>
       <label class="require">
         <input
           type="checkbox"
@@ -633,6 +635,17 @@
   {/if}
 </dialog>
 
+{#if unfinished}
+  <Dialog label={strings.settings.finishHeading} busy={working} onClose={() => (unfinished = null)}>
+    <h2 class="dialog-title">{strings.settings.finishHeading}</h2>
+    <p>{strings.settings.finishPasskey}</p>
+    <div class="buttons">
+      <button type="button" class="primary" disabled={working} onclick={finishPasskey}>{strings.settings.usePasskey}</button>
+      <button type="button" disabled={working} onclick={() => (unfinished = null)}>{strings.settings.cancel}</button>
+    </div>
+  </Dialog>
+{/if}
+
 {#if revoking}
   <Dialog label={strings.settings.revokeLabel(revoking.name)} onClose={() => (revoking = null)}>
     <p>{strings.settings.revokeQuestion(revoking.name)}</p>
@@ -688,7 +701,7 @@
     align-items: center;
   }
 
-  h2 {
+  header h2 {
     flex: 1;
     margin: 0;
     font-size: 1.15rem;

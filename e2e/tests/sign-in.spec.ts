@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { alice, bob, expectInbox, expectSignInScreen, failSignIn, fromIP, seedPassword, signIn } from '../helpers';
+import { alice, bob, expectInbox, expectSignInScreen, failSignIn, fromIP, seedPassword, signIn, signOut } from '../helpers';
 
 test.describe('criterion 1: signing in', () => {
   test.use(fromIP('203.0.113.10'));
@@ -72,9 +72,7 @@ test.describe('signing out', () => {
     await signIn(b, alice, seedPassword());
     await Promise.all([expectInbox(a), expectInbox(b)]);
 
-    await a.getByRole('button', { name: /^Account/ }).click();
-    await a.getByRole('menuitem', { name: 'Sign out', exact: true }).click();
-    await expectSignInScreen(a);
+    await signOut(a);
     await a.reload();
     await expectSignInScreen(a);
 
@@ -91,9 +89,7 @@ test.describe('signing out', () => {
     await signIn(other, bob, seedPassword());
     await Promise.all([expectInbox(a), expectInbox(b), expectInbox(other)]);
 
-    await a.getByRole('button', { name: /^Account/ }).click();
-    await a.getByRole('menuitem', { name: 'Sign out everywhere' }).click();
-    await expectSignInScreen(a);
+    await signOut(a, true);
 
     await b.reload();
     await expectSignInScreen(b);

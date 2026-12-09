@@ -231,11 +231,17 @@ export async function addPasskey(page: Page): Promise<Locator> {
   const listed = settings.getByRole('listitem').filter({ hasText: /^Added / });
   const before = await listed.count();
   await settings.getByRole('button', { name: 'Add a passkey' }).click();
-  const finish = settings.getByRole('button', { name: 'Finish' });
-  await expect(listed.nth(before).or(finish)).toBeVisible();
-  if (await finish.isVisible()) await finish.click();
-  await expect(listed).toHaveCount(before + 1);
+  await finishAddingPasskey(page, listed, before + 1);
   return settings;
+}
+
+/** Waits for a passkey being added to be listed as the count-th, using it a second time if
+ * Postbox asks. */
+export async function finishAddingPasskey(page: Page, listed: Locator, count: number): Promise<void> {
+  const finish = page.getByRole('dialog', { name: 'One more step' }).getByRole('button', { name: 'Use passkey' });
+  await expect(listed.nth(count - 1).or(finish)).toBeVisible();
+  if (await finish.isVisible()) await finish.click();
+  await expect(listed).toHaveCount(count);
 }
 
 /** Calls mailctl's account API as Postbox does, with the shared key, and returns its status
@@ -263,8 +269,12 @@ export async function setMailPassword(account: string, password: string, current
   await expect.poll(() => imap(account, [], password), { intervals: [1100, 500], timeout: 15_000 }).toMatch(/^t0 OK/m);
 }
 
-export async function signOut(page: Page): Promise<void> {
+/** Signs out from the account menu, of this browser only unless everywhere is set. */
+export async function signOut(page: Page, everywhere = false): Promise<void> {
   await page.getByRole('button', { name: /^Account:/ }).click();
   await page.getByRole('menuitem', { name: 'Sign out', exact: true }).click();
+  const confirm = page.getByRole('dialog', { name: 'Sign out of Postbox?' });
+  if (everywhere) await confirm.getByRole('checkbox', { name: /^Sign out everywhere/ }).check();
+  await confirm.getByRole('button', { name: 'Sign out', exact: true }).click();
   await expectSignInScreen(page);
 }
