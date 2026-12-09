@@ -53,9 +53,7 @@
   const { account, onSignedOut }: Props = $props();
 
   let menuOpen = $state(false);
-  // The sign-out dialog: open, whether to end every session, and how the last try went.
-  let signingOut = $state(false);
-  let everywhere = $state(false);
+  let signingOut = $state<{ everywhere: boolean } | null>(null);
   let leaving = $state(false);
   let signOutFailed = $state(false);
   // Why the folder list and the conversation list last failed to load, each cleared by its own
@@ -486,10 +484,11 @@
     if (event.key === 'Escape') menuOpen = false;
     // Option is part of typing # on some keyboards.
     if (event.defaultPrevented || event.ctrlKey || event.metaKey || (event.altKey && event.key !== '#')) return;
-    if (composing || menuOpen || showFolders || signingOut) return;
+    // Any open dialog, Settings included, whether or not it holds the focus.
+    if (composing || menuOpen || showFolders || document.querySelector('dialog[open]')) return;
     const target = event.target as HTMLElement | null;
     const typing =
-      'dialog, textarea, select, [contenteditable]:not([contenteditable="false"]), ' +
+      'textarea, select, [contenteditable]:not([contenteditable="false"]), ' +
       'input:not([type="checkbox"], [type="radio"], [type="button"], [type="submit"], [type="reset"])';
     if (target?.closest(typing)) return;
     const role = currentFolder?.role;
@@ -760,15 +759,11 @@
 
   // The sign-in screen appears only once the server confirms: showing it after a failed
   // "Sign out everywhere" would let someone believe a stolen session had ended.
-  async function leave(): Promise<void> {
+  async function leave(everywhere: boolean): Promise<void> {
     leaving = true;
     signOutFailed = false;
-    const ok = await signOut(everywhere);
+    if (await signOut(everywhere)) return onSignedOut();
     leaving = false;
-    if (ok) {
-      onSignedOut();
-      return;
-    }
     signOutFailed = true;
   }
 
@@ -841,9 +836,8 @@
             role="menuitem"
             onclick={() => {
               menuOpen = false;
-              everywhere = false;
               signOutFailed = false;
-              signingOut = true;
+              signingOut = { everywhere: false };
             }}>{strings.account.signOut}</button
           >
         </div>
@@ -1023,10 +1017,11 @@
 {/if}
 
 {#if signingOut}
-  <Dialog label={strings.account.signOut} onClose={() => (signingOut = false)}>
+  {@const choice = signingOut}
+  <Dialog label={strings.account.signOut} busy={leaving} onClose={() => (signingOut = null)}>
     <h2 class="dialog-title">{strings.account.signOutQuestion}</h2>
     <label class="everywhere">
-      <input type="checkbox" bind:checked={everywhere} />
+      <input type="checkbox" bind:checked={signingOut.everywhere} />
       <span>
         {strings.account.signOutEverywhere}
         <small>{strings.account.everywhereNote}</small>
@@ -1034,8 +1029,8 @@
     </label>
     {#if signOutFailed}<p class="error-banner" role="alert">{strings.account.signOutFailed}</p>{/if}
     <div class="buttons">
-      <button type="button" disabled={leaving} onclick={() => (signingOut = false)}>{strings.actions.cancel}</button>
-      <button type="button" class="danger" disabled={leaving} onclick={leave}>{strings.account.signOut}</button>
+      <button type="button" disabled={leaving} onclick={() => (signingOut = null)}>{strings.actions.cancel}</button>
+      <button type="button" class="danger" disabled={leaving} onclick={() => leave(choice.everywhere)}>{strings.account.signOut}</button>
     </div>
   </Dialog>
 {/if}
@@ -1319,11 +1314,6 @@
     cursor: pointer;
   }
 
-  .dialog-title {
-    margin: 0 0 0.75rem;
-    font-size: 1.1rem;
-  }
-
   .picker {
     list-style: none;
     margin: 0 0 1rem;
@@ -1357,6 +1347,10 @@
     cursor: pointer;
   }
 
+  .everywhere + .error-banner {
+    margin-bottom: 1rem;
+  }
+
   .everywhere input {
     margin-top: 0.2rem;
   }
@@ -1366,10 +1360,6 @@
     margin-top: 0.15rem;
     font-size: 0.85rem;
     color: var(--text-muted);
-  }
-
-  .everywhere + .error-banner {
-    margin: 0 0 1rem;
   }
 
   .buttons {

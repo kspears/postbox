@@ -37,6 +37,12 @@ input {
   color: var(--text-muted);
 }
 
+/* The heading of a small modal dialog (Dialog.svelte). */
+.dialog-title {
+  margin: 0 0 0.75rem;
+  font-size: 1.1rem;
+}
+
 /* A message about something that went wrong, shown in place of the content it concerns. */
 .error-banner {
   margin: 0;

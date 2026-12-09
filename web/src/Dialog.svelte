@@ -3,10 +3,12 @@
 
   interface Props {
     label: string;
+    // While set, Escape leaves the dialog open: a request it started is still running.
+    busy?: boolean;
     onClose: () => void;
     children: Snippet;
   }
-  const { label, onClose, children }: Props = $props();
+  const { label, busy = false, onClose, children }: Props = $props();
 
   let dialog = $state<HTMLDialogElement>();
 
@@ -17,7 +19,7 @@
   });
 </script>
 
-<dialog bind:this={dialog} aria-label={label} onclose={onClose}>
+<dialog bind:this={dialog} aria-label={label} oncancel={(e) => busy && e.preventDefault()} onclose={onClose}>
   {@render children()}
 </dialog>
 

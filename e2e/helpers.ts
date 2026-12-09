@@ -231,11 +231,17 @@ export async function addPasskey(page: Page): Promise<Locator> {
   const listed = settings.getByRole('listitem').filter({ hasText: /^Added / });
   const before = await listed.count();
   await settings.getByRole('button', { name: 'Add a passkey' }).click();
-  const finish = page.getByRole('dialog', { name: 'One more step' }).getByRole('button', { name: 'Use passkey' });
-  await expect(listed.nth(before).or(finish)).toBeVisible();
-  if (await finish.isVisible()) await finish.click();
-  await expect(listed).toHaveCount(before + 1);
+  await finishAddingPasskey(page, listed, before + 1);
   return settings;
+}
+
+/** Waits for a passkey being added to be listed as the count-th, using it a second time if
+ * Postbox asks. */
+export async function finishAddingPasskey(page: Page, listed: Locator, count: number): Promise<void> {
+  const finish = page.getByRole('dialog', { name: 'One more step' }).getByRole('button', { name: 'Use passkey' });
+  await expect(listed.nth(count - 1).or(finish)).toBeVisible();
+  if (await finish.isVisible()) await finish.click();
+  await expect(listed).toHaveCount(count);
 }
 
 /** Calls mailctl's account API as Postbox does, with the shared key, and returns its status

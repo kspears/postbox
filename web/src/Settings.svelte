@@ -138,7 +138,7 @@
     working = true;
     try {
       const used = await unlockNewPasskey(pending).catch(() => null);
-      // Dismissed while the prompt was open: the passkey stays unsaved.
+      // Dismissed while the prompt was open (a second Escape can still close it): stays unsaved.
       if (used === cancelled || unfinished !== pending) return;
       unfinished = null;
       if (used === null) {
@@ -631,11 +631,11 @@
 </dialog>
 
 {#if unfinished}
-  <Dialog label={strings.settings.finishHeading} onClose={() => (unfinished = null)}>
+  <Dialog label={strings.settings.finishHeading} busy={working} onClose={() => (unfinished = null)}>
     <h2 class="dialog-title">{strings.settings.finishHeading}</h2>
     <p>{strings.settings.finishPasskey}</p>
     <div class="buttons">
-      <button type="button" class="primary" disabled={working} onclick={finishPasskey}>{strings.settings.finish}</button>
+      <button type="button" class="primary" disabled={working} onclick={finishPasskey}>{strings.settings.usePasskey}</button>
       <button type="button" disabled={working} onclick={() => (unfinished = null)}>{strings.settings.cancel}</button>
     </div>
   </Dialog>
@@ -696,7 +696,7 @@
     align-items: center;
   }
 
-  h2 {
+  header h2 {
     flex: 1;
     margin: 0;
     font-size: 1.15rem;
@@ -868,10 +868,5 @@
 
   .error-banner {
     margin-top: 0.75rem;
-  }
-
-  .dialog-title {
-    margin: 0 0 0.5rem;
-    font-size: 1.1rem;
   }
 </style>
