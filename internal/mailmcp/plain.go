@@ -2,13 +2,14 @@ package mailmcp
 
 import (
 	"bytes"
-	"crypto/rand"
 	"fmt"
 	"mime"
 	"mime/quotedprintable"
 	"net/mail"
 	"strings"
 	"time"
+
+	"github.com/kspears/postbox/internal/compose"
 )
 
 // plainMessage builds one of the server's own messages: one plain-text part, quoted-printable
@@ -20,7 +21,7 @@ func plainMessage(mailbox, fromName, subject, body string, date time.Time) []byt
 	fmt.Fprintf(&b, "From: %s\r\n", from)
 	fmt.Fprintf(&b, "To: %s\r\n", (&mail.Address{Address: mailbox}).String())
 	fmt.Fprintf(&b, "Subject: %s\r\n", mime.QEncoding.Encode("utf-8", subject))
-	fmt.Fprintf(&b, "Message-ID: <%s@postbox-mcp>\r\n", rand.Text())
+	fmt.Fprintf(&b, "Message-ID: <%s>\r\n", compose.NewMessageID(mailbox))
 	b.WriteString("MIME-Version: 1.0\r\n")
 	b.WriteString("Content-Type: text/plain; charset=utf-8\r\n")
 	b.WriteString("Content-Transfer-Encoding: quoted-printable\r\n\r\n")

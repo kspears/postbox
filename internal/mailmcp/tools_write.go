@@ -103,12 +103,9 @@ func (h *Handler) move(ctx context.Context, s *session, in moveArgs) (any, error
 		return nil, userError("Give between 1 and 50 uids.")
 	}
 	in.UIDs = unique(in.UIDs)
-	in.Reason = strings.TrimSpace(in.Reason)
-	if in.Reason == "" || strings.ContainsAny(in.Reason, "\r\n") || utf8.RuneCountInString(in.Reason) > maxReason {
-		return nil, userError(msgBadReason)
-	}
-	if hasLink(in.Reason) {
-		return nil, userError(msgReasonHasLink)
+	var err error
+	if in.Reason, err = checkReason(in.Reason); err != nil {
+		return nil, err
 	}
 	return h.logged(ctx, s, func(ctx context.Context) (any, error) { return h.doMove(ctx, s, in) })
 }
@@ -120,7 +117,7 @@ func (h *Handler) doMove(ctx context.Context, s *session, in moveArgs) (any, err
 	var pending []entry
 	var movable []imap.UID
 	err := h.pool.Do(ctx, s.account(), func(c *pbmail.Conn) error {
-		folders, err := c.Folders()
+		folders, _, err := c.FolderTree()
 		if err != nil {
 			return err
 		}
@@ -162,10 +159,7 @@ func (h *Handler) doMove(ctx context.Context, s *session, in moveArgs) (any, err
 			case slices.Contains(m.Flags, kwSummary):
 				results[uid] = moveOut{UID: uid, Result: "failed", Reason: msgOwnFolder}
 			case movedBack(in.Folder, m.Flags):
-				e := newEntry(now, actMovedBack)
-				e.State, e.FromFolder, e.FromUID = stateDone, in.Folder, uid
-				e.describe(m)
-				back = append(back, e)
+				back = append(back, movedBackEntry(now, in.Folder, m))
 				backUIDs = append(backUIDs, uid)
 				results[uid] = moveOut{UID: uid, Result: "kept"}
 			case isKept(in.Folder, m.Flags):
@@ -180,19 +174,11 @@ func (h *Handler) doMove(ctx context.Context, s *session, in moveArgs) (any, err
 			}
 		}
 		if len(movable) > 0 {
-			log, err := h.readLog(c, dayStart(now), dayStart(now).Add(24*time.Hour))
-			if err != nil {
-				return err
-			}
-			junk := 0
+			junk, junkName := 0, roleFolder(folders, pbmail.RoleJunk)
 			if junkMove {
-				junk = len(movable)
+				junk, junkName = len(movable), dest // dest may have been created just now
 			}
-			junkName := roleFolder(folders, pbmail.RoleJunk)
-			if junkMove {
-				junkName = dest // it may have been created just now
-			}
-			if err := countDay(log, junkName).check(h.cfg.DailyLimit, len(movable), junk, 0); err != nil {
+			if err := h.limitCheck(c, now, junkName, len(movable), junk, 0); err != nil {
 				return err
 			}
 		}
@@ -265,9 +251,8 @@ func movedBack(folder string, flags []imap.Flag) bool {
 // destination resolves a move's to: a role, or an existing folder's full name. It also reports
 // whether the destination is the Junk folder, which has a daily limit of its own.
 func destination(c *pbmail.Conn, folders []pbmail.Folder, to string) (string, bool, error) {
-	roles := map[string]pbmail.Role{"trash": pbmail.RoleTrash, "junk": pbmail.RoleJunk, "archive": pbmail.RoleArchive}
 	junk := roleFolder(folders, pbmail.RoleJunk)
-	if role, ok := roles[strings.ToLower(to)]; ok {
+	if role := pbmail.Role(strings.ToLower(to)); slices.Contains([]pbmail.Role{pbmail.RoleTrash, pbmail.RoleJunk, pbmail.RoleArchive}, role) {
 		if name := roleFolder(folders, role); name != "" {
 			return name, role == pbmail.RoleJunk, nil
 		}
@@ -319,12 +304,9 @@ func (h *Handler) restore(ctx context.Context, s *session, in restoreArgs) (any,
 		return nil, userError("Give at most 50 entries.")
 	}
 	in.Entries = unique(in.Entries)
-	var since time.Time
-	if in.Since != "" {
-		var err error
-		if since, err = time.Parse(time.RFC3339, in.Since); err != nil {
-			return nil, userError(msgBadTime)
-		}
+	since, err := parseTime(in.Since, time.Time{})
+	if err != nil {
+		return nil, err
 	}
 	return h.logged(ctx, s, func(ctx context.Context) (any, error) { return h.doRestore(ctx, s, in.Entries, since) })
 }
@@ -346,7 +328,7 @@ func (h *Handler) doRestore(ctx context.Context, s *session, ids []string, since
 	var folders []pbmail.Folder
 	err := h.pool.Do(ctx, s.account(), func(c *pbmail.Conn) error {
 		var err error
-		if folders, err = c.Folders(); err != nil {
+		if folders, _, err = c.FolderTree(); err != nil {
 			return err
 		}
 		if len(ids) == 0 {
@@ -493,6 +475,31 @@ func (h *Handler) doRestore(ctx context.Context, s *session, ids []string, since
 
 const msgBadTime = "Give times in RFC 3339, such as 2026-12-09T08:00:00Z."
 
+// parseTime reads an optional RFC 3339 argument, def when it is empty.
+func parseTime(v string, def time.Time) (time.Time, error) {
+	if v == "" {
+		return def, nil
+	}
+	t, err := time.Parse(time.RFC3339, v)
+	if err != nil {
+		return time.Time{}, userError(msgBadTime)
+	}
+	return t, nil
+}
+
+// checkReason trims a reason Claude gives and refuses one that is empty, longer than one line
+// or 200 characters, or holds a web address.
+func checkReason(v string) (string, error) {
+	v = strings.TrimSpace(v)
+	switch {
+	case v == "" || strings.ContainsAny(v, "\r\n") || utf8.RuneCountInString(v) > maxReason:
+		return "", userError(msgBadReason)
+	case hasLink(v):
+		return "", userError(msgReasonHasLink)
+	}
+	return v, nil
+}
+
 type activityArgs struct {
 	Since string `json:"since,omitempty" jsonschema:"an RFC 3339 time; default the start of yesterday, UTC"`
 	Until string `json:"until,omitempty" jsonschema:"an RFC 3339 time; default now"`
@@ -500,22 +507,16 @@ type activityArgs struct {
 
 func (h *Handler) activity(ctx context.Context, s *session, in activityArgs) (any, error) {
 	now := h.now()
-	since, until := dayStart(now).AddDate(0, 0, -1), now.Add(time.Second)
-	for _, t := range []struct {
-		in  string
-		out *time.Time
-	}{{in.Since, &since}, {in.Until, &until}} {
-		if t.in == "" {
-			continue
-		}
-		v, err := time.Parse(time.RFC3339, t.in)
-		if err != nil {
-			return nil, userError(msgBadTime)
-		}
-		*t.out = v
+	since, err := parseTime(in.Since, dayStart(now).AddDate(0, 0, -1))
+	if err != nil {
+		return nil, err
+	}
+	until, err := parseTime(in.Until, now.Add(time.Second))
+	if err != nil {
+		return nil, err
 	}
 	var log []entry
-	err := h.pool.Do(ctx, s.account(), func(c *pbmail.Conn) (err error) {
+	err = h.pool.Do(ctx, s.account(), func(c *pbmail.Conn) (err error) {
 		log, err = h.readLog(c, since, until)
 		return err
 	})

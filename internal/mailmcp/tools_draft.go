@@ -96,7 +96,7 @@ func (h *Handler) saveDraft(ctx context.Context, s *session, in draftArgs) (any,
 			if msg, err = compose.Build(d, now, nil); err != nil {
 				return err
 			}
-			if err := h.limitCheck(c, now, 1, 0, 0); err != nil {
+			if err := h.limitCheck(c, now, "", 1, 0, 0); err != nil {
 				return err
 			}
 			e.Subject = d.Subject
@@ -116,10 +116,7 @@ func (h *Handler) saveDraft(ctx context.Context, s *session, in draftArgs) (any,
 			return err
 		})
 		e.ToFolder, e.ToUID = folder, uid
-		e.State = stateDone
-		if err != nil {
-			e.State, e.Reason = stateFailed, failure(err)
-		}
+		e.settle(err)
 		h.finishLog(ctx, s, []entry{e})
 		if err != nil {
 			return nil, err
@@ -149,12 +146,14 @@ func recipients(people []compose.Person) string {
 }
 
 // limitCheck refuses an action past today's limits, reading today's log.
-func (h *Handler) limitCheck(c *pbmail.Conn, now time.Time, n, junk, folders int) error {
+// limitCheck refuses a call that would pass today's limits; see dayCount.check. junkName is the
+// Junk folder, needed only by a call that moves mail.
+func (h *Handler) limitCheck(c *pbmail.Conn, now time.Time, junkName string, n, junk, folders int) error {
 	log, err := h.readLog(c, dayStart(now), dayStart(now).Add(24*time.Hour))
 	if err != nil {
 		return err
 	}
-	return countDay(log, "").check(h.cfg.DailyLimit, n, junk, folders)
+	return countDay(log, junkName).check(h.cfg.DailyLimit, n, junk, folders)
 }
 
 type createFolderArgs struct {
@@ -164,13 +163,14 @@ type createFolderArgs struct {
 
 func (h *Handler) createFolder(ctx context.Context, s *session, in createFolderArgs) (any, error) {
 	in.Name = strings.TrimSpace(in.Name)
-	in.Reason = strings.TrimSpace(in.Reason)
+	var err error
+	if in.Reason, err = checkReason(in.Reason); err != nil {
+		return nil, err
+	}
 	switch {
 	case in.Name == "" || strings.ContainsAny(in.Name, "\r\n"):
 		return nil, userError("Give the folder a name.")
-	case in.Reason == "" || strings.ContainsAny(in.Reason, "\r\n") || utf8.RuneCountInString(in.Reason) > maxReason:
-		return nil, userError(msgBadReason)
-	case hasLink(in.Name) || hasLink(in.Reason):
+	case hasLink(in.Name):
 		return nil, userError(msgReasonHasLink)
 	case h.ownFolder(in.Name):
 		return nil, userError(msgOwnFolder)
@@ -182,21 +182,17 @@ func (h *Handler) createFolder(ctx context.Context, s *session, in createFolderA
 		e := newEntry(now, actFolderCreated)
 		e.ToFolder, e.Reason = in.Name, in.Reason
 		err := h.pool.Do(ctx, s.account(), func(c *pbmail.Conn) error {
-			delim, err := c.Delimiter()
+			folders, delim, err := c.FolderTree()
 			if err != nil {
 				return err
 			}
 			if strings.Contains(in.Name, delim) {
 				return userError(msgNested)
 			}
-			folders, err := c.Folders()
-			if err != nil {
-				return err
-			}
 			if slices.ContainsFunc(folders, func(f pbmail.Folder) bool { return strings.EqualFold(f.Name, in.Name) }) {
 				return userError(fmt.Sprintf("A folder named %s exists.", in.Name))
 			}
-			if err := h.limitCheck(c, now, 1, 0, 1); err != nil {
+			if err := h.limitCheck(c, now, "", 1, 0, 1); err != nil {
 				return err
 			}
 			if err := h.appendLog(c, s, []entry{e}); err != nil {
@@ -211,10 +207,7 @@ func (h *Handler) createFolder(ctx context.Context, s *session, in createFolderA
 			_, err := c.CreateFolder("", in.Name)
 			return err
 		})
-		e.State = stateDone
-		if err != nil {
-			e.State, e.Reason = stateFailed, failure(err)
-		}
+		e.settle(err)
 		h.finishLog(ctx, s, []entry{e})
 		if errors.Is(err, pbmail.ErrFolderExists) {
 			return nil, userError(fmt.Sprintf("A folder named %s exists.", in.Name))
@@ -228,17 +221,14 @@ func (h *Handler) createFolder(ctx context.Context, s *session, in createFolderA
 
 // instructions finds the cleanup instructions: of the messages carrying the keyword in the
 // server's folder, the one with the latest internal date. uid is 0 when there are none.
-func (h *Handler) instructions(c *pbmail.Conn) (uid imap.UID, text string, saved time.Time, all []imap.UID, err error) {
-	all, err = c.WithFlag(h.cfg.Folder, kwInstructions, time.Time{}, time.Time{})
-	if pbmail.IsMissingFolder(err) || err == nil && len(all) == 0 {
-		return 0, "", time.Time{}, nil, nil
-	}
-	if err != nil {
-		return 0, "", time.Time{}, nil, err
+func (h *Handler) instructions(c *pbmail.Conn) (uid imap.UID, text string, saved time.Time, err error) {
+	all, err := h.instructionUIDs(c)
+	if err != nil || len(all) == 0 {
+		return 0, "", time.Time{}, err
 	}
 	dates, err := c.Dated(h.cfg.Folder, all)
 	if err != nil {
-		return 0, "", time.Time{}, nil, err
+		return 0, "", time.Time{}, err
 	}
 	for u, d := range dates {
 		if uid == 0 || d.After(saved) || d.Equal(saved) && u > uid {
@@ -247,15 +237,24 @@ func (h *Handler) instructions(c *pbmail.Conn) (uid imap.UID, text string, saved
 	}
 	texts, err := c.Texts(h.cfg.Folder, []imap.UID{uid})
 	if err != nil {
-		return 0, "", time.Time{}, nil, err
+		return 0, "", time.Time{}, err
 	}
-	return uid, strings.TrimRight(plainText(texts[uid]), "\n"), saved, all, nil
+	return uid, strings.TrimRight(plainText(texts[uid]), "\n"), saved, nil
+}
+
+// instructionUIDs lists every instructions message in the server's folder.
+func (h *Handler) instructionUIDs(c *pbmail.Conn) ([]imap.UID, error) {
+	all, err := c.WithFlag(h.cfg.Folder, kwInstructions, time.Time{}, time.Time{})
+	if pbmail.IsMissingFolder(err) {
+		return nil, nil
+	}
+	return all, err
 }
 
 func (h *Handler) getInstructions(ctx context.Context, s *session, _ noArgs) (any, error) {
 	var text, changed string
 	err := h.pool.Do(ctx, s.account(), func(c *pbmail.Conn) error {
-		uid, t, saved, _, err := h.instructions(c)
+		uid, t, saved, err := h.instructions(c)
 		if uid != 0 {
 			text, changed = t, rfc3339(saved)
 		}
@@ -283,10 +282,10 @@ func (h *Handler) updateInstructions(ctx context.Context, s *session, in instruc
 		started, saved := false, false
 		err := h.pool.Do(ctx, s.account(), func(c *pbmail.Conn) error {
 			var err error
-			if _, _, _, earlier, err = h.instructions(c); err != nil {
+			if earlier, err = h.instructionUIDs(c); err != nil {
 				return err
 			}
-			if err := h.limitCheck(c, now, 1, 0, 0); err != nil {
+			if err := h.limitCheck(c, now, "", 1, 0, 0); err != nil {
 				return err
 			}
 			if err := h.appendLog(c, s, []entry{e}); err != nil {
@@ -316,12 +315,12 @@ func (h *Handler) updateInstructions(ctx context.Context, s *session, in instruc
 		if !started {
 			return nil, err
 		}
-		e.State = stateDone
-		if err != nil && !saved {
-			e.State, e.Reason = stateFailed, failure(err)
+		if saved {
+			err = nil // the text is in force; see above
 		}
+		e.settle(err)
 		h.finishLog(ctx, s, []entry{e})
-		if e.State == stateFailed {
+		if err != nil {
 			return nil, err
 		}
 		return map[string]any{"changed": rfc3339(now)}, nil

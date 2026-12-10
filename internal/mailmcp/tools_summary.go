@@ -55,7 +55,7 @@ func (h *Handler) doSummary(ctx context.Context, s *session, note string) (any, 
 	started := false
 	filed := newEntry(now, actSummaryFiled)
 	err := h.pool.Do(ctx, s.account(), func(c *pbmail.Conn) error {
-		folders, err := c.Folders()
+		folders, _, err := c.FolderTree()
 		if err != nil {
 			return err
 		}
@@ -96,10 +96,7 @@ func (h *Handler) doSummary(ctx context.Context, s *session, note string) (any, 
 		return nil, err
 	}
 	if started {
-		filed.State = stateDone
-		if err != nil {
-			filed.State, filed.Reason = stateFailed, failure(err)
-		}
+		filed.settle(err)
 		h.finishLog(ctx, s, []entry{filed})
 		if err != nil {
 			return nil, err
@@ -175,10 +172,7 @@ func (h *Handler) scanMovedBack(c *pbmail.Conn, now time.Time) ([]entry, []imap.
 		if !movedBack("INBOX", m.Flags) {
 			continue
 		}
-		e := newEntry(now, actMovedBack)
-		e.State, e.FromFolder, e.FromUID = stateDone, "INBOX", m.UID
-		e.describe(m)
-		back = append(back, e)
+		back = append(back, movedBackEntry(now, "INBOX", m))
 		backUIDs = append(backUIDs, m.UID)
 	}
 	return back, backUIDs, nil
@@ -196,7 +190,7 @@ func (h *Handler) tidy(c *pbmail.Conn, now time.Time, latest imap.UID, trash str
 		// Nothing was filed: the newest summary stays in the Inbox.
 		latest = slices.Max(earlier)
 	}
-	earlier = deleteUID(earlier, latest)
+	earlier = slices.DeleteFunc(earlier, func(u imap.UID) bool { return u == latest })
 	if len(earlier) > 0 {
 		if err := c.EnsureFolder(h.cfg.Folder); err != nil {
 			return err
@@ -218,10 +212,10 @@ func (h *Handler) tidy(c *pbmail.Conn, now time.Time, latest imap.UID, trash str
 		if pbmail.IsMissingFolder(err) {
 			return nil
 		}
-		if err != nil || len(uids) == 0 {
-			if err != nil {
-				return err
-			}
+		if err != nil {
+			return err
+		}
+		if len(uids) == 0 {
 			continue
 		}
 		dates, err := c.Dated(h.cfg.Folder, uids)

@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"bytes"
 	"errors"
-	"io"
 	"net/textproto"
 	"slices"
 	"time"
@@ -76,20 +75,9 @@ func (c *Conn) FileSent(msg []byte) error {
 }
 
 func (c *Conn) appendMessage(folder string, msg []byte, flags []imap.Flag) (imap.UID, error) {
-	cmd := c.Append(folder, int64(len(msg)), &imap.AppendOptions{Flags: flags, Time: time.Now()})
-	if _, err := io.Copy(cmd, bytes.NewReader(msg)); err != nil {
-		cmd.Close()
-		return 0, err
-	}
-	if err := cmd.Close(); err != nil {
-		return 0, err
-	}
-	data, err := cmd.Wait()
-	if err != nil {
-		return 0, err
-	}
-	if data.UID != 0 {
-		return data.UID, nil
+	uid, _, err := c.AppendMessage(folder, msg, flags, time.Now())
+	if err != nil || uid != 0 {
+		return uid, err
 	}
 	// Without UIDPLUS the server does not say where the message went; find it by Message-ID.
 	return c.findByMessageID(folder, msg)

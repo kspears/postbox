@@ -231,7 +231,7 @@ func (u *unsubscriber) send(ctx context.Context, target *url.URL) string {
 				}
 				var last error
 				for _, a := range addrs {
-					c, err := dialer.DialContext(ctx, "tcp", netip.AddrPortFrom(a.Unmap(), mustPort(port)).String())
+					c, err := dialer.DialContext(ctx, "tcp", net.JoinHostPort(a.Unmap().String(), port))
 					if err == nil {
 						return c, nil
 					}
@@ -260,10 +260,4 @@ func (u *unsubscriber) send(ctx context.Context, target *url.URL) string {
 		return ""
 	}
 	return fmt.Sprintf("sender answered %d", resp.StatusCode)
-}
-
-func mustPort(p string) uint16 {
-	var n uint16
-	fmt.Sscan(p, &n)
-	return n
 }

@@ -102,10 +102,9 @@ func (c *Conn) EnsureFolder(name string) error {
 	return c.Client.Subscribe(name).Wait()
 }
 
-// Delimiter is the mail server's folder hierarchy delimiter.
-func (c *Conn) Delimiter() (string, error) {
-	_, delim, err := c.folderTree()
-	return delim, err
+// FolderTree lists the folders, without their counts, and the hierarchy delimiter.
+func (c *Conn) FolderTree() ([]Folder, string, error) {
+	return c.folderTree()
 }
 
 // Dated returns the internal date of each of uids in folder. A UID that is gone is left out.

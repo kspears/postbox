@@ -105,12 +105,18 @@ func (h *Handler) appendLog(c *pbmail.Conn, s *session, entries []entry) error {
 		b.Write(line)
 		b.WriteByte('\n')
 	}
+	now := h.now()
+	msg := plainMessage(s.mailbox, "Mail cleanup", "Activity log: "+now.UTC().Format(time.DateOnly), b.String(), now)
+	flags := []imap.Flag{kwLog, imap.FlagSeen}
+	_, _, err := c.AppendMessage(h.cfg.Folder, msg, flags, now)
+	if !pbmail.IsMissingFolder(err) {
+		return err
+	}
+	// The first logged call for a mailbox makes the server's folder.
 	if err := c.EnsureFolder(h.cfg.Folder); err != nil {
 		return err
 	}
-	now := h.now()
-	msg := plainMessage(s.mailbox, "Mail cleanup", "Activity log: "+now.UTC().Format(time.DateOnly), b.String(), now)
-	_, _, err := c.AppendMessage(h.cfg.Folder, msg, []imap.Flag{kwLog, imap.FlagSeen}, now)
+	_, _, err = c.AppendMessage(h.cfg.Folder, msg, flags, now)
 	return err
 }
 
@@ -162,4 +168,20 @@ func parseLog(bodies [][]byte, from, to time.Time) []entry {
 		}
 	}
 	return out
+}
+
+// settle sets an entry's final state from the outcome of its action.
+func (e *entry) settle(err error) {
+	e.State = stateDone
+	if err != nil {
+		e.State, e.Reason = stateFailed, failure(err)
+	}
+}
+
+// movedBackEntry is the log entry for a message the owner moved back to folder.
+func movedBackEntry(now time.Time, folder string, m pbmail.Message) entry {
+	e := newEntry(now, actMovedBack)
+	e.State, e.FromFolder, e.FromUID = stateDone, folder, m.UID
+	e.describe(m)
+	return e
 }

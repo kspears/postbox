@@ -40,7 +40,7 @@ func (h *Handler) doUnsubscribe(ctx context.Context, s *session, in unsubscribeA
 			return userError(msgOwnFolder)
 		}
 		e.describe(msgs[0])
-		if err := h.limitCheck(c, now, 1, 0, 0); err != nil {
+		if err := h.limitCheck(c, now, "", 1, 0, 0); err != nil {
 			return err
 		}
 		headers, err := c.Headers(in.Folder, []imap.UID{in.UID}, unsubscribeHeaders...)
