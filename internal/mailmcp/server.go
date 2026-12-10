@@ -83,6 +83,11 @@ func newMCPServer(h *Handler) *mcp.Server {
 		Description: "Replace the cleanup instructions with text, the whole of the new instructions, at most 5,000 characters. Only on the owner's word in this conversation or from file_summary's moved_back list. Logged, counted and shown in full in the next summary.",
 		Annotations: &mcp.ToolAnnotations{DestructiveHint: new(false)},
 	}, tool(h, "update_instructions", h.updateInstructions))
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "file_summary",
+		Description: "Finish a cleanup: file a \"Cleanup summary\" in the Inbox from the activity log since the last one, with note (no web address) at the top. Returns moved_back, the messages the owner moved back to the Inbox: treat that list as a correction and update the instructions. Also moves earlier summaries out of the Inbox.",
+		Annotations: &mcp.ToolAnnotations{DestructiveHint: new(false)},
+	}, tool(h, "file_summary", h.fileSummary))
 	return s
 }
 

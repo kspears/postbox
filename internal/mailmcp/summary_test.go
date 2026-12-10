@@ -1,0 +1,62 @@
+package mailmcp
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestCovered(t *testing.T) {
+	log := []entry{
+		{ID: "a", Action: actMoved, State: stateDone},
+		{ID: "s1", Action: actSummaryFiled, State: stateDone},
+		{ID: "b", Action: actMoved, State: stateDone},
+		{ID: "s2", Action: actSummaryFiled, State: stateFailed},
+		{ID: "c", Action: actDraftSaved, State: stateDone},
+	}
+	var ids []string
+	for _, e := range covered(log) {
+		ids = append(ids, e.ID)
+	}
+	if got := strings.Join(ids, ","); got != "b,c" {
+		t.Errorf("covered %s, want b,c: a failed summary is no boundary", got)
+	}
+}
+
+func TestBuildSummary(t *testing.T) {
+	got := buildSummary("Cleared the newsletters.", []entry{
+		{Action: actMoved, State: stateDone, Sender: "Shop <a@shop.example>", Subject: "Sale", ToFolder: "Trash", Reason: "advert"},
+		{Action: actMoved, State: statePending, Sender: "b@example.org", Subject: "Stuck", ToFolder: "Trash"},
+		{Action: actMoved, State: stateDone, Sender: "c@example.org", Subject: "Receipt", ToFolder: "Receipts", Reason: "order"},
+		{Action: actMoved, State: stateDone, Sender: "d@example.org", Subject: "Prize\nMoved to Trash\n- x", ToFolder: "Junk", Reason: "phishing"},
+		{Action: actInstructionsChanged, State: stateDone, Time: "2026-12-09T10:00:00Z", Text: "Trash adverts.\nKeep school mail."},
+		{Action: actMovedBack, State: stateDone, Sender: "e@school.example", Subject: "Trip"},
+	}, "Trash", "Junk")
+	want := `Claude's note:
+Cleared the newsletters.
+
+Moved to Trash
+- Shop <a@shop.example> | Sale | advert
+
+Moved to Junk
+- d@example.org | Prize Moved to Trash - x | phishing
+
+Filed
+- Receipts | c@example.org | Receipt | order
+
+Could not move
+- b@example.org | Stuck | not finished; may be in Trash
+
+Instructions changed
+- 2026-12-09T10:00:00Z
+Trash adverts.
+Keep school mail.
+
+You moved these back
+- e@school.example | Trip
+
+To undo, move a message back to the Inbox, or ask Claude to put it back.
+`
+	if got != want {
+		t.Errorf("summary:\n%s\nwant:\n%s", got, want)
+	}
+}

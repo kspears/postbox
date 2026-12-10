@@ -1,0 +1,112 @@
+package mailmcp
+
+import (
+	"strings"
+	"time"
+)
+
+// summaryLast is the summary's last line (spec, "The summary message").
+const summaryLast = "To undo, move a message back to the Inbox, or ask Claude to put it back."
+
+// covered returns the entries a new summary covers: every one after the last summary that was
+// filed, the summaries themselves left out.
+func covered(entries []entry) []entry {
+	start := 0
+	for i, e := range entries {
+		if e.Action == actSummaryFiled && e.State == stateDone {
+			start = i + 1
+		}
+	}
+	var out []entry
+	for _, e := range entries[start:] {
+		if e.Action != actSummaryFiled {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// buildSummary writes the summary's body from Claude's note and the entries it covers. trash and
+// junk are the mailbox's Trash and Junk folders, which decide a move's heading.
+func buildSummary(note string, entries []entry, trash, junk string) string {
+	headings := []string{
+		"Moved to Trash", "Moved to Junk", "Filed", "Could not move", "Unsubscribed",
+		"Could not unsubscribe", "Drafts saved", "Folders created", "Instructions changed",
+		"You moved these back", "Put back",
+	}
+	lines := map[string][]string{}
+	add := func(heading string, parts ...string) {
+		for i, p := range parts {
+			parts[i] = oneLine(p)
+		}
+		lines[heading] = append(lines[heading], strings.Join(parts, " | "))
+	}
+	for _, e := range entries {
+		switch e.Action {
+		case actMoved:
+			switch {
+			case e.State == statePending:
+				add("Could not move", e.Sender, e.Subject, "not finished; may be in "+e.ToFolder)
+			case e.State == stateFailed:
+				add("Could not move", e.Sender, e.Subject, e.Reason)
+			case e.ToFolder == trash:
+				add("Moved to Trash", e.Sender, e.Subject, e.Reason)
+			case e.ToFolder == junk:
+				add("Moved to Junk", e.Sender, e.Subject, e.Reason)
+			default:
+				add("Filed", e.ToFolder, e.Sender, e.Subject, e.Reason)
+			}
+		case actUnsubscribed:
+			add("Unsubscribed", e.Sender)
+		case actCouldNotUnsubscribe:
+			add("Could not unsubscribe", e.Sender, e.Reason)
+		case actDraftSaved:
+			if e.State == stateDone {
+				add("Drafts saved", e.Subject)
+			}
+		case actFolderCreated:
+			if e.State == stateDone {
+				add("Folders created", e.ToFolder, e.Reason)
+			}
+		case actInstructionsChanged:
+			if e.State == stateDone {
+				// The whole text, line breaks kept: the owner reads exactly what changed.
+				lines["Instructions changed"] = append(lines["Instructions changed"], oneLine(e.Time)+"\n"+e.Text)
+			}
+		case actMovedBack:
+			add("You moved these back", e.Sender, e.Subject)
+		case actPutBack:
+			if e.State == stateDone {
+				add("Put back", e.Sender, e.Subject, e.ToFolder)
+			}
+		}
+	}
+	var b strings.Builder
+	b.WriteString("Claude's note:\n" + strings.TrimSpace(note) + "\n")
+	for _, h := range headings {
+		if len(lines[h]) == 0 {
+			continue
+		}
+		b.WriteString("\n" + h + "\n")
+		for _, l := range lines[h] {
+			b.WriteString("- " + l + "\n")
+		}
+	}
+	b.WriteString("\n" + summaryLast + "\n")
+	return b.String()
+}
+
+// oneLine keeps a value from a message (a subject, a sender) on its line, so it cannot pose as
+// a heading or an entry of its own.
+func oneLine(s string) string {
+	return strings.Join(strings.FieldsFunc(s, func(r rune) bool {
+		return r == '\n' || r == '\r' || r == ' ' || r == ' ' || r == '\t' || r == '\v' || r == '\f' || r == '\u0085'
+	}), " ")
+}
+
+// summaryTime is when a summary is old enough to leave the server's folder for Trash, and a log
+// message old enough to go too (spec, "The summary message").
+const (
+	summaryKeep = 30 * 24 * time.Hour
+	logKeep     = 180 * 24 * time.Hour
+)
