@@ -104,6 +104,26 @@ func run(t target, folder string) error {
 		_, err := c.Fetch(pageUIDs, listFetch).Collect()
 		return err
 	})
+	// The mail MCP server's listing pages by arrival time, so it reads every message's.
+	var all imap.SeqSet
+	all.AddRange(1, 0)
+	measure("MCP: arrival time of every message", func() error {
+		_, err := c.Fetch(all, &imap.FetchOptions{UID: true, InternalDate: true}).Collect()
+		return err
+	})
+	measure("MCP: open the folder: thread + times + page", func() error {
+		if _, err := c.UIDThread(threadRefs).Wait(); err != nil {
+			return err
+		}
+		if _, err := c.Fetch(all, &imap.FetchOptions{UID: true, InternalDate: true}).Collect(); err != nil {
+			return err
+		}
+		_, err := c.Fetch(pageUIDs, listFetch).Collect()
+		return err
+	})
+	if failure != nil {
+		return failure
+	}
 	measure("fallback: UID THREAD REFERENCES", func() error {
 		_, err := c.UIDThread(threadFallback).Wait()
 		return err
@@ -162,6 +182,44 @@ func run(t target, folder string) error {
 		return failure
 	}
 	fmt.Printf("  -> %d replies\n", found)
+
+	// The MCP server's replied: In-Reply-To searches of Sent for the first page's Message-IDs,
+	// twenty to a search.
+	pageMsgs, err := c.Fetch(pageUIDs, &imap.FetchOptions{UID: true, Envelope: true}).Collect()
+	if err != nil {
+		return err
+	}
+	var ids []string
+	for _, m := range pageMsgs {
+		if m.Envelope != nil && m.Envelope.MessageID != "" {
+			ids = append(ids, m.Envelope.MessageID)
+		}
+	}
+	answered := 0
+	measure(fmt.Sprintf("MCP: replied for the first page (%d ids)", len(ids)), func() error {
+		answered = 0
+		for batch := range slices.Chunk(ids, 20) {
+			var criteria *imap.SearchCriteria
+			for _, id := range batch {
+				one := imap.SearchCriteria{Header: []imap.SearchCriteriaHeaderField{{Key: "In-Reply-To", Value: "<" + id + ">"}}}
+				if criteria == nil {
+					criteria = &one
+					continue
+				}
+				criteria = &imap.SearchCriteria{Or: [][2]imap.SearchCriteria{{*criteria, one}}}
+			}
+			data, err := sent.UIDSearch(criteria, nil).Wait()
+			if err != nil {
+				return err
+			}
+			answered += len(data.AllUIDs())
+		}
+		return nil
+	})
+	if failure != nil {
+		return failure
+	}
+	fmt.Printf("  -> %d replies in Sent\n", answered)
 	if word == "" {
 		return errors.New("found no word to search for in the opened conversation")
 	}

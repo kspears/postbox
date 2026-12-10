@@ -112,6 +112,55 @@ docker compose exec postbox postbox passkeys clear person@example.com
 It prints `Cleared <n> passkeys for <address>. Require passkey is off.`, ends that account's
 passkey sessions, and needs only `POSTBOX_STATE`.
 
+## Mail MCP server
+
+The image also holds `postbox-mcp`, an MCP server that lets Claude read one mailbox per
+connector, signed in with an app password. Its specification is
+[docs/specs/mail-mcp.md](docs/specs/mail-mcp.md).
+
+This release reads only. Its tools are `list_folders`, `list_conversations`, `search`,
+`read_conversation` and `set_flags`, which marks mail read or flagged. Moving, drafting, the
+activity log and the cleanup summary come in the next release.
+
+### Connect a mailbox
+
+1. In Postbox Settings, create an app password named for the connector. Tick "Can delete mail"
+   now, so the connector keeps working when the tools that move mail arrive. Leave "Can send
+   mail" unticked: the server has no send tool, and nothing is gained by the permission.
+2. In claude.ai, add a custom connector. Its address is `https://mailmcp.thespears.com/mcp/`
+   followed by the mailbox's email address, for example
+   `https://mailmcp.thespears.com/mcp/kevin@example.com`. On the screen after "Continue",
+   choose the API key sign-in, paste the app password as the key, and have it sent as
+   `Authorization: Bearer`.
+3. A second mailbox is a second connector, with its own address and app password.
+4. claude.ai does not let a connector's sign-in be edited. To change the app password, remove
+   the connector and add it again.
+
+Add the connector in claude.ai, which makes it available in Claude Code and the desktop app
+through the account. Do not put the app password in a local configuration file: an agent that
+can read the file holds the password, and with "Can delete mail" the password can do more
+against the mail server directly than this server allows. On a Team or Enterprise plan a
+connector's key is shared by the whole organization, so this sign-in suits personal plans.
+
+The server runs with these settings, beside `POSTBOX_IMAP_ADDR`, `POSTBOX_LISTEN`,
+`POSTBOX_CLIENT_IP_HEADER`, `POSTBOX_TRUSTED_PROXY` and `POSTBOX_CA_FILE`, which mean what they
+mean for Postbox:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `POSTBOX_MCP_DAILY_LIMIT` | `200` | Counted actions allowed per mailbox per UTC day. |
+| `POSTBOX_MCP_FOLDER` | `Claude` | The server's own folder in each mailbox. |
+| `POSTBOX_MCP_OWN_NAME` | none | The mail server's public host name, which unsubscribe requests never go to. |
+
+Run it with `--entrypoint postbox-mcp` and no command. The mail server must list the server's
+address in dovecot's `login_trusted_networks`: the server sends a made-up address per mailbox
+in place of the caller's, so one mailbox's wrong passwords slow only that mailbox's sign-ins.
+
+Body text sent to Claude leaves out what Postbox's rendering hides from a person: the `hidden`
+attribute, and `display:none`, `visibility:hidden` or a zero font size set in a style attribute
+or by a style sheet rule whose selector is a plain tag, class or id. Text hidden by a more
+complex selector is sent.
+
 ## Development
 
 Needs Go, Node, pnpm, [just](https://just.systems) and Docker.
