@@ -47,6 +47,13 @@ func TestVisibleTextHides(t *testing.T) {
 		{`<p class="a">x</p>`, `@media screen{.a{display:none}}`},
 		{`<p class="a">x</p>`, `.a{display:block}.a{display:none}`},
 		{`<p class="a" style="display:block">x</p>`, `.a{display:none!important}`},
+		{`<p class="a">x</p>`, `@media screen and (min-width:1px){.a{display:none}}`},
+		{`<p class="a">x</p>`, `@media only screen and (min-width: 40em) and (max-width:1200px){.a{display:none}}`},
+		{`<p class="a">x</p>`, `@media (min-device-width:601px){.a{display:none}}`},
+		{`<p style="opacity:0">x</p>`, ""},
+		{`<p class="r">x</p>`, `.r{display:none}@media (min-width:99999px){.r{display:block}}`},
+		{`<div style="opacity:5%"><p style="opacity:1">x</p></div>`, ""},
+		{`<p class="a">x</p>`, `.a{opacity:.05}`},
 	} {
 		if got := VisibleText(c.html, c.css); strings.Contains(got, "x") {
 			t.Errorf("%s with %q: kept %q", c.html, c.css, got)
@@ -59,6 +66,10 @@ func TestVisibleTextKeeps(t *testing.T) {
 		{`<p class="c">x</p>`, `@media print{.c{display:none}}`},
 		{`<p style="font-size:-5px">x</p>`, ""},
 		{`<p class="d">x</p>`, `@media (max-width:600px){.d{display:none}}`},
+		{`<p class="d">x</p>`, `@media screen and (orientation:portrait){.d{display:none}}`},
+		{`<p class="d">x</p>`, `@media not screen{.d{display:none}}`},
+		{`<p class="d">x</p>`, `.d{opacity:0}@media (min-width:600px){.d{opacity:1}}`},
+		{`<p style="opacity:0.5">x</p>`, ""},
 		{`<p class="a">x</p>`, `.a{display:none}.a{display:block}`},
 		{`<p class="b" style="display:block">x</p>`, `.b{display:none}`},
 		{`<p style="display:none;display:block">x</p>`, ""},

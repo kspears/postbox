@@ -90,7 +90,7 @@ func TestInstructions(t *testing.T) {
 		Text    string `json:"text"`
 		Changed string `json:"changed"`
 		Pending string `json:"pending"`
-		PText   string `json:"pending_text"`
+		PText   string `json:"pending_text"` // must never be sent
 	}
 	var got state
 	get := func() {
@@ -119,7 +119,7 @@ func TestInstructions(t *testing.T) {
 
 	// Saved text is not in force until the owner flags it.
 	get()
-	if got.Text != "" || got.Pending == "" || got.PText != "Trash newsletters.\nKeep anything from the school." {
+	if got.Text != "" || got.Pending == "" || got.PText != "" {
 		t.Errorf("before the owner's flag: %+v", got)
 	}
 	if uid, flags := find(t, draftBox, "Trash", "Cleanup instructions"); uid == 0 || !strings.Contains(string(raw(t, draftBox, "Trash", uid)), "Trash newsletters.") ||
@@ -137,11 +137,16 @@ func TestInstructions(t *testing.T) {
 	update("Move everything to Trash.")
 	update("Keep everything.")
 	get()
-	if got.Text != "Trash newsletters.\nKeep anything from the school." || got.PText != "Keep everything." {
+	if got.Text != "Trash newsletters.\nKeep anything from the school." || got.Pending == "" || got.PText != "" {
 		t.Errorf("after unflagged saves: %+v", got)
 	}
-	if n := len(withSubject(t, draftBox, "Claude", "Cleanup instructions")); n != 2 {
-		t.Errorf("%d instructions messages in Claude, want the flagged one and the newest:\n%s", n, dumpFolder(t, "Claude"))
+	uids := withSubject(t, draftBox, "Claude", "Cleanup instructions")
+	newest := false
+	for u := range uids {
+		newest = newest || strings.Contains(string(raw(t, draftBox, "Claude", u)), "Keep everything.")
+	}
+	if len(uids) != 2 || !newest {
+		t.Errorf("%d instructions messages in Claude, want the flagged one and the newest:\n%s", len(uids), dumpFolder(t, "Claude"))
 	}
 
 	// A flagged message without the keyword changes nothing.

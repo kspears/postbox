@@ -232,10 +232,13 @@ address in dovecot's `login_trusted_networks`: the server sends a made-up addres
 in place of the caller's, so one mailbox's wrong passwords slow only that mailbox's sign-ins.
 
 Body text sent to Claude leaves out what Postbox's rendering hides from a person: the `hidden`
-attribute, and `display:none`, `visibility:hidden` or a zero font size set in a style attribute
-or by a style sheet rule whose selector is a plain tag, class or id, outside `@media` or under
-an `@media` that includes `screen` or `all`. Text hidden by a more complex selector or another
-media query is sent. A conversation's `snippet` is the one Postbox shows in its list, which can include text
+attribute, and `display:none`, `visibility:hidden`, a zero font size or an opacity under 0.1
+set in a style attribute or by a style sheet rule whose selector is a plain tag, class or id.
+Media queries are read as a 1024-pixel-wide screen would read them. Text is still sent when it
+is hidden another way: by a compound or descendant selector (`div.x`, `.a .b`), white on
+white, a zero height with hidden overflow, positioning off screen, or a media condition other
+than width. The untrusted-content wrapper, not this filter, is what keeps such text from being
+taken as instructions. A conversation's `snippet` is the one Postbox shows in its list, which can include text
 the message hides.
 
 ## Development

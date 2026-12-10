@@ -3,7 +3,6 @@ package compose
 import (
 	"io"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -13,14 +12,15 @@ import (
 )
 
 // VisibleText is HTMLToText for a body as Postbox renders it, leaving out the text that
-// rendering hides from a person: an element styled display:none, visibility:hidden or a zero
-// font size, by its style attribute or by a rule in sheet whose selector is a plain tag, class
-// or id. html and sheet are render.HTML's output, so both are already filtered. Text hidden by
+// rendering hides from a person: an element styled display:none, visibility:hidden, a zero
+// font size or an opacity under 0.1, by its style attribute or by a rule in sheet whose
+// selector is a plain tag, class or id. html and sheet are render.HTML's output, so both are already filtered. Text hidden by
 // a more complex selector is kept.
 //
 // The cascade is applied simply: rules in order of specificity, then of appearance, then the
 // style attribute, !important after the rest; visibility and font size are inherited, display
-// is not. Rules inside @media apply only for "screen" and "all", however deep.
+// and opacity are not but hide what is inside. Rules inside @media apply as forScreen says,
+// however deep.
 func VisibleText(html, sheet string) string {
 	root, err := nethtml.Parse(strings.NewReader(html))
 	if err != nil {
@@ -30,11 +30,13 @@ func VisibleText(html, sheet string) string {
 	return treeToText(root)
 }
 
-// The three properties that hide, as indexes.
+// The properties that hide, as indexes.
 const (
 	display = iota
 	visibility
 	fontSize
+	opacity
+	nProps
 )
 
 // decl is a declaration of a property that hides: its index, and its value, lowercased; for a
@@ -53,7 +55,7 @@ type winner struct {
 }
 
 // selectorStyle holds a selector's winners, by property and importance.
-type selectorStyle [3][2]winner
+type selectorStyle [nProps][2]winner
 
 // ruleIndex maps a selector ("p", ".note", "#id") to its winners. Only the last declaration
 // of each property can count, so an element costs one lookup per tag, class and id whatever
@@ -72,7 +74,7 @@ func indexSheet(sheet string) ruleIndex {
 	applies := []bool{true} // for each open block, whether its rules apply
 	var prelude strings.Builder
 	var selectors []string
-	var rule [3][2]*decl
+	var rule [nProps][2]*decl
 	position := 0
 	for {
 		gt, _, data := p.Next()
@@ -95,7 +97,7 @@ func indexSheet(sheet string) ruleIndex {
 			prelude.WriteString(tokenText(p.Values()))
 			selectors = strings.Split(prelude.String(), ",")
 			prelude.Reset()
-			rule = [3][2]*decl{}
+			rule = [nProps][2]*decl{}
 			applies = append(applies, open)
 		case css.DeclarationGrammar:
 			if d, ok := declaration(data, p.Values()); ok {
@@ -115,7 +117,7 @@ func indexSheet(sheet string) ruleIndex {
 }
 
 // file records a rule's declarations under each of its simple selectors.
-func file(idx ruleIndex, selectors []string, rule [3][2]*decl, position int) {
+func file(idx ruleIndex, selectors []string, rule [nProps][2]*decl, position int) {
 	for _, sel := range selectors {
 		sel = strings.TrimSpace(sel)
 		if !simpleSelector.MatchString(sel) {
@@ -145,15 +147,51 @@ func file(idx ruleIndex, selectors []string, rule [3][2]*decl, position int) {
 	}
 }
 
-// forScreen reports whether a media query list applies on a screen: one of its queries is
-// "screen", "all" or "only screen".
+// viewport is the window width, in CSS pixels, media queries are read against: a desktop mail
+// reader. Claude is shown what a person at this width sees.
+const viewport = 1024
+
+// widthFeature is a media condition on the window's width, in px, em or rem.
+var widthFeature = regexp.MustCompile(`^\(((?:min-|max-)?(?:device-)?width):([0-9]*\.?[0-9]+)(px|em|rem)\)$`)
+
+// forScreen reports whether a media query list applies on a screen viewport pixels wide: one
+// of its queries has the type screen or all, or none, and only width conditions that hold
+// there. Any other condition counts as false: ignoring it could also apply a rule that shows
+// text no person sees.
 func forScreen(list string) bool {
 	for _, q := range strings.Split(strings.ToLower(list), ",") {
-		if slices.Contains([]string{"screen", "all", "only screen"}, strings.Join(strings.Fields(q), " ")) {
+		if queryHolds(strings.Join(strings.Fields(q), " ")) {
 			return true
 		}
 	}
 	return false
+}
+
+func queryHolds(q string) bool {
+	parts := strings.Split(q, " and ")
+	if t := strings.TrimPrefix(parts[0], "only "); !strings.HasPrefix(t, "(") {
+		if t != "screen" && t != "all" {
+			return false
+		}
+		parts = parts[1:]
+	}
+	for _, cond := range parts {
+		m := widthFeature.FindStringSubmatch(strings.ReplaceAll(cond, " ", ""))
+		if m == nil {
+			return false
+		}
+		v, _ := strconv.ParseFloat(m[2], 64)
+		if m[3] != "px" {
+			v *= 16
+		}
+		switch {
+		case strings.HasPrefix(m[1], "min-") && viewport < v,
+			strings.HasPrefix(m[1], "max-") && viewport > v,
+			!strings.Contains(m[1], "-") && viewport != v:
+			return false
+		}
+	}
+	return true
 }
 
 func tokenText(tokens []css.Token) string {
@@ -184,6 +222,8 @@ func declaration(property []byte, values []css.Token) (d decl, ok bool) {
 	case "font":
 		d.prop, d.value = fontSize, shorthandSize(d.value)
 		return d, d.value != ""
+	case "opacity":
+		d.prop = opacity
 	default:
 		return d, false
 	}
@@ -219,7 +259,7 @@ func boolIndex(b bool) int {
 
 // style is what the cascade gives n for the three properties that hide, by index; empty when
 // nothing sets one.
-func style(n *nethtml.Node, idx ruleIndex) [3]string {
+func style(n *nethtml.Node, idx ruleIndex) [nProps]string {
 	var best selectorStyle
 	consider := func(key string) {
 		st := idx[key]
@@ -247,7 +287,7 @@ func style(n *nethtml.Node, idx ruleIndex) [3]string {
 	if s := attr(n, "style"); s != "" {
 		inline = inlineDecls(s)
 	}
-	var c [3]string
+	var c [nProps]string
 	for imp := range 2 {
 		for prop, w := range best {
 			if w[imp].rank > 0 {
@@ -275,7 +315,7 @@ func prune(n *nethtml.Node, rules ruleIndex, hidden, zero bool) {
 			}
 		case nethtml.ElementNode, nethtml.DocumentNode:
 			st := style(c, rules)
-			if st[display] == "none" {
+			if st[display] == "none" || faint(st[opacity]) {
 				n.RemoveChild(c)
 				break
 			}
@@ -316,6 +356,20 @@ func zeroSize(v string) bool {
 		all = all && f == 0
 	}
 	return all
+}
+
+// faint reports whether an opacity, a number or a percentage, is under 0.1: too faint to read.
+// What is inside cannot be made more opaque, so it hides the whole element.
+func faint(v string) bool {
+	pct := strings.HasSuffix(v, "%")
+	f, err := strconv.ParseFloat(strings.TrimSuffix(v, "%"), 64)
+	if err != nil {
+		return false
+	}
+	if pct {
+		f /= 100
+	}
+	return f < 0.1
 }
 
 // relativeSize reports whether a font size scales the inherited one.

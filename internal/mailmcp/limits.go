@@ -22,15 +22,21 @@ var counted = map[string]bool{
 type dayCount struct{ actions, junk, folders int }
 
 // countDay counts entries, which readLog has limited to one UTC day. A move counts once
-// whatever its state, a pending one included. junk is the Junk folder's name.
+// whatever its state, a pending one included. junk is the Junk folder's name. A message put
+// back into or out of Junk counts toward the Junk limit only: it trains the filter as a move
+// does.
 func countDay(entries []entry, junk string) dayCount {
 	var d dayCount
 	for _, e := range entries {
+		crossesJunk := junk != "" && (e.ToFolder == junk || e.FromFolder == junk)
+		if e.Action == actPutBack && crossesJunk {
+			d.junk++
+		}
 		if !counted[e.Action] {
 			continue
 		}
 		d.actions++
-		if e.Action == actMoved && junk != "" && (e.ToFolder == junk || e.FromFolder == junk) {
+		if e.Action == actMoved && crossesJunk {
 			d.junk++
 		}
 		if e.Action == actFolderCreated {
@@ -40,15 +46,16 @@ func countDay(entries []entry, junk string) dayCount {
 	return d
 }
 
-// check refuses a call that would take n actions, junk of them moves into or out of Junk
-// and folders of them new folders, past a limit. Nothing is done when it refuses. Moves into
+// check refuses a call that would take n actions, junk moves into or out of Junk and folders
+// new folders, past a limit. Nothing is done when it refuses. A call taking no actions, a
+// restore, is held only to the Junk limit. Moves into
 // Junk train the spam filter every mailbox shares as spam, and out of it as ham; out of Junk
 // to Trash trains nothing but counts too, since cleanups work in the Inbox.
 func (d dayCount) check(limit, n, junk, folders int) error {
 	switch {
-	case d.actions >= limit:
+	case n > 0 && d.actions >= limit:
 		return userError(fmt.Sprintf("Daily limit of %d reached for this mailbox. It resets at 00:00 UTC. Putting mail back still works.", limit))
-	case d.actions+n > limit:
+	case n > 0 && d.actions+n > limit:
 		return userError(fmt.Sprintf("Only %d of today's %d actions are left. Nothing was done.", limit-d.actions, limit))
 	case junk > 0 && d.junk+junk > maxJunkMoves:
 		return userError(fmt.Sprintf("Daily limit of %d moves into or out of Junk reached.", maxJunkMoves))

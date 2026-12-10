@@ -107,16 +107,12 @@ func (h *Handler) appendLog(c *pbmail.Conn, s *session, entries []entry) error {
 	}
 	now := h.now()
 	msg := plainMessage(s.mailbox, "Mail cleanup", "Activity log: "+now.UTC().Format(time.DateOnly), b.String(), now)
-	flags := []imap.Flag{kwLog, imap.FlagSeen}
-	_, _, err := c.AppendMessage(h.cfg.Folder, msg, flags, now)
-	if !pbmail.IsMissingFolder(err) {
-		return err
-	}
-	// The first logged call for a mailbox makes the server's folder.
+	// Made first, not on a refused APPEND: a message over 4 KB is a synchronizing literal, and a
+	// refusal before it is sent does not come back as a missing folder.
 	if err := c.EnsureFolder(h.cfg.Folder); err != nil {
 		return err
 	}
-	_, _, err = c.AppendMessage(h.cfg.Folder, msg, flags, now)
+	_, _, err := c.AppendMessage(h.cfg.Folder, msg, []imap.Flag{kwLog, imap.FlagSeen}, now)
 	return err
 }
 

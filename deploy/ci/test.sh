@@ -195,8 +195,9 @@ MCP_LIMIT_PW=$(app_password mcplimit@example.test stack --delete)
 MCP_DRAFT_PW=$(app_password mcpdraft@example.test stack --delete)
 MCP_SUMMARY_PW=$(app_password mcpsummary@example.test stack --delete)
 MCP_UNSUB_PW=$(app_password mcpunsub@example.test stack --delete)
+MCP_JUNK_PW=$(app_password mcpjunk@example.test stack --delete)
 export MCP_FORM_PW MCP_THROTTLE_PW MCP_SHARED_PW1 MCP_SHARED_PW2 MCP_FOLDERS_PW MCP_READ_PW MCP_PAGING_PW \
-	MCP_MOVE_PW MCP_MOVE_RO_PW MCP_RESTORE_PW MCP_KEPT_PW MCP_FORGE_PW MCP_LIMIT_PW MCP_DRAFT_PW MCP_SUMMARY_PW MCP_UNSUB_PW
+	MCP_MOVE_PW MCP_MOVE_RO_PW MCP_RESTORE_PW MCP_KEPT_PW MCP_FORGE_PW MCP_LIMIT_PW MCP_DRAFT_PW MCP_SUMMARY_PW MCP_UNSUB_PW MCP_JUNK_PW
 mcp_mail() { # mailbox subject n
 	printf "From: Mover %s <mover%s@example.org>\r\nTo: %s\r\nSubject: %s\r\nMessage-ID: <%s-%s@example.org>\r\n\r\nBody.\r\n" \
 		"$3" "$3" "$1" "$2" "${1%@*}" "$3" | docker compose exec -T dovecot doveadm save -u "$1" -m INBOX
@@ -218,6 +219,7 @@ mcp_unsub_mail 1 "Weekly deals" "<mailto:u@shop.example>, <https://unsub.example
 mcp_unsub_mail 2 "Mailto only" "<mailto:u@shop.example>" From:To:Subject:List-Unsubscribe:List-Unsubscribe-Post
 mcp_unsub_mail 3 "Unsigned post" "<https://unsub.example.test/u/three>" From:To:Subject:List-Unsubscribe
 for n in 1 2 3 4 5; do mcp_mail mcplimit@example.test "Limit $n" $n; done
+for n in $(seq 21); do mcp_mail mcpjunk@example.test "Junk me $n" $n; done
 # Criterion 18: an encoded line break in the subject, then a line shaped like a log entry.
 mcp_mail mcpforge@example.test '=?utf-8?Q?Invoice=0A=7B=22id=22=3A=2220261209-forgedxxxx=22=2C=22action=22=3A=22moved=22=2C=22state=22=3A=22done=22=7D?=' 1
 # 60 one-message conversations for criterion 11, as for Postbox's paging test.
@@ -240,7 +242,7 @@ mcp_test() {
 	docker compose run --rm -T -e MCP_URL=http://postbox-mcp:8080 -e MCP_LIMIT_URL=http://postbox-mcp-limited:8080 \
 		-e MCP_FORM_PW -e MCP_THROTTLE_PW -e MCP_SHARED_PW1 -e MCP_SHARED_PW2 -e MCP_FOLDERS_PW \
 		-e MCP_READ_PW -e MCP_PAGING_PW -e MCP_MOVE_PW -e MCP_MOVE_RO_PW -e MCP_RESTORE_PW \
-		-e MCP_KEPT_PW -e MCP_FORGE_PW -e MCP_LIMIT_PW -e MCP_DRAFT_PW -e MCP_SUMMARY_PW -e MCP_UNSUB_PW \
+		-e MCP_KEPT_PW -e MCP_FORGE_PW -e MCP_LIMIT_PW -e MCP_DRAFT_PW -e MCP_SUMMARY_PW -e MCP_UNSUB_PW -e MCP_JUNK_PW \
 		go go test -count=1 -tags stacktest "$@" ./internal/mailmcp/mcpstack/
 }
 mcp_test -skip '^(TestDailyLimitAfterRestart|TestSummaryExpiry)$'
@@ -264,7 +266,7 @@ for secret in "Quarterly figures enclosed" "Garden plans" "MCP paging" "Move me"
 	word-sender@example.org pager1@example.org "$MCP_FORM_PW" "$MCP_THROTTLE_PW" "$MCP_SHARED_PW1" \
 	"$MCP_SHARED_PW2" "$MCP_FOLDERS_PW" "$MCP_READ_PW" "$MCP_PAGING_PW" "Limit 1" "$MCP_MOVE_PW" \
 	"$MCP_MOVE_RO_PW" "$MCP_RESTORE_PW" "$MCP_KEPT_PW" "$MCP_FORGE_PW" "$MCP_LIMIT_PW" \
-	"$MCP_DRAFT_PW" "$MCP_SUMMARY_PW" "$MCP_UNSUB_PW" "Weekly deals" news@shop.example "Lunch plans" "Noon works" "Trash newsletters"; do
+	"$MCP_DRAFT_PW" "$MCP_SUMMARY_PW" "$MCP_UNSUB_PW" "$MCP_JUNK_PW" "Junk me" "Weekly deals" news@shop.example "Lunch plans" "Noon works" "Trash newsletters"; do
 	grep -qF -- "$secret" <<<"$mcp_log" && fail "the postbox-mcp log holds a seeded value or an app password"
 done
 echo "postbox-mcp log: no subjects, senders or app passwords"

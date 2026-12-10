@@ -317,3 +317,58 @@ func TestDailyLimitAfterRestart(t *testing.T) {
 		t.Errorf("after 00:00 UTC: %+v", res)
 	}
 }
+
+// The Junk limit counts moves into Junk through move and restore, and unsubscribe refuses Junk.
+func TestJunkLimit(t *testing.T) {
+	const box = "mcpjunk@example.test"
+	cs := connect(t, box, env(t, "MCP_JUNK_PW"), "198.51.100.34")
+	// One connection for all 21: find opens one each, past dovecot's limit per user.
+	bySubject := map[string]imap.UID{}
+	pool, acct := owner(t, box)
+	if err := pool.Do(t.Context(), acct, func(c *pbmail.Conn) error {
+		if _, err := c.Client.Select("INBOX", nil).Wait(); err != nil {
+			return err
+		}
+		var all imap.SeqSet
+		all.AddRange(1, 0)
+		msgs, err := c.Client.Fetch(all, &imap.FetchOptions{UID: true, Envelope: true}).Collect()
+		for _, m := range msgs {
+			bySubject[m.Envelope.Subject] = m.UID
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var uids []imap.UID
+	for n := 1; n <= 21; n++ {
+		uid := bySubject[fmt.Sprintf("Junk me %d", n)]
+		if uid == 0 {
+			t.Fatalf("Junk me %d is not seeded", n)
+		}
+		uids = append(uids, uid)
+	}
+	res := move(t, cs, uids[:20], "junk", "spam")
+	if len(res) != 20 || slices.ContainsFunc(res, func(r moveResult) bool { return r.Result != "moved" }) {
+		t.Fatalf("the first 20: %+v", res)
+	}
+	const limit = "Daily limit of 20 moves into or out of Junk reached."
+	if text, isErr := callText(t, cs, "move", map[string]any{"folder": "INBOX", "uids": uids[20:], "to": "junk", "reason": "spam"}); !isErr || text != limit {
+		t.Errorf("the 21st: %q", text)
+	}
+	if uid, _ := find(t, box, "INBOX", "Junk me 21"); uid == 0 {
+		t.Error("the refused move moved the 21st")
+	}
+	// Putting one back out of Junk trains the filter too, so it is refused at the limit.
+	if text, isErr := callText(t, cs, "restore", map[string]any{"entries": []string{res[0].ID}}); !isErr || text != limit {
+		t.Errorf("restore out of Junk: %q", text)
+	}
+	if text, isErr := callText(t, cs, "restore", map[string]any{"since": time.Now().AddDate(0, 0, -3).Format(time.RFC3339)}); !isErr ||
+		text != "since can go back no further than 00:00 UTC yesterday. Name older moves by their entries." {
+		t.Errorf("restore since three days ago: %q", text)
+	}
+	inJunk, _ := find(t, box, "Junk", "Junk me 1")
+	if text, isErr := callText(t, cs, "unsubscribe", map[string]any{"folder": "Junk", "uid": inJunk}); !isErr ||
+		text != "Mail in Junk is never unsubscribed from: it would tell the sender the address is read." {
+		t.Errorf("unsubscribe in Junk: %q", text)
+	}
+}

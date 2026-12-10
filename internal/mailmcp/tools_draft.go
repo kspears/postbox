@@ -54,6 +54,9 @@ func (h *Handler) saveDraft(ctx context.Context, s *session, in draftArgs) (any,
 		if strings.ContainsAny(in.Subject, "\r\n") {
 			return nil, userError("The subject must be one line.")
 		}
+		if hasLink(in.Subject) {
+			return nil, userError(fmt.Sprintf(msgHasLink, "A new draft's subject")) // the summary shows it
+		}
 		d.Subject = in.Subject
 	} else {
 		if len(in.To) > 0 || len(in.Cc) > 0 || in.Subject != "" {
@@ -288,18 +291,14 @@ func (h *Handler) getInstructions(ctx context.Context, s *session, _ noArgs) (an
 		if st, err = h.locateInstructions(c); err != nil {
 			return err
 		}
-		var uids []imap.UID
-		for _, v := range []instructionsVersion{st.inForce, st.pending} {
-			if v.uid != 0 {
-				uids = append(uids, v.uid)
-			}
+		if st.inForce.uid == 0 {
+			return nil
 		}
-		texts, err := c.Texts(h.cfg.Folder, uids)
+		texts, err := c.Texts(h.cfg.Folder, []imap.UID{st.inForce.uid})
 		if err != nil {
 			return err
 		}
 		st.inForce.text = strings.TrimRight(plainText(texts[st.inForce.uid]), "\n")
-		st.pending.text = strings.TrimRight(plainText(texts[st.pending.uid]), "\n")
 		return nil
 	})
 	if err != nil {
@@ -309,9 +308,10 @@ func (h *Handler) getInstructions(ctx context.Context, s *session, _ noArgs) (an
 	if st.inForce.uid != 0 {
 		out["changed"] = rfc3339(st.inForce.saved)
 	}
+	// Only the time: unflagged text may have been prompted by a message, so it never reaches
+	// Claude as the server's own words. The owner reads it in the summary.
 	if st.pending.uid != 0 {
 		out["pending"] = rfc3339(st.pending.saved)
-		out["pending_text"] = st.pending.text
 	}
 	return out, nil
 }

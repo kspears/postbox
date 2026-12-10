@@ -1,6 +1,7 @@
 package mailmcp
 
 import (
+	"regexp"
 	"strings"
 	"time"
 )
@@ -76,10 +77,11 @@ func buildSummary(note string, entries []entry, trash, junk string) string {
 			}
 		case actInstructionsChanged:
 			if e.State != stateFailed {
-				// The whole text, line breaks kept: the owner reads exactly what changed, and
-				// puts it in force by flagging it.
+				// The whole text, each line indented so none can pass for a heading of the
+				// summary's own: the owner reads exactly what changed, and puts it in force by
+				// flagging it.
 				lines["Instructions changed"] = append(lines["Instructions changed"],
-					oneLine(e.Time+unconfirmed(e))+" (replaces any unflagged instructions before it; in force once you flag it)\n"+e.Text)
+					oneLine(e.Time+unconfirmed(e))+" (replaces any unflagged instructions before it; in force once you flag it)\n"+indent(e.Text))
 			}
 		case actMovedBack:
 			add("You moved these back", e.Sender, e.Subject)
@@ -118,6 +120,14 @@ func oneLine(s string) string {
 	return strings.Join(strings.FieldsFunc(s, func(r rune) bool {
 		return r == '\n' || r == '\r' || r == ' ' || r == ' ' || r == '\t' || r == '\v' || r == '\f' || r == '\u0085'
 	}), " ")
+}
+
+// lineBreak is anything a mail app may start a new line at.
+var lineBreak = regexp.MustCompile(`\r\n|[\n\r\v\f\x{85}\x{2028}\x{2029}]`)
+
+// indent puts four spaces before each line of s.
+func indent(s string) string {
+	return "    " + strings.Join(lineBreak.Split(s, -1), "\n    ")
 }
 
 // summaryTime is when a summary is old enough to leave the server's folder for Trash, and a log

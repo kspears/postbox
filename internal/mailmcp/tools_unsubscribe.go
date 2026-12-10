@@ -22,6 +22,8 @@ func (h *Handler) unsubscribe(ctx context.Context, s *session, in unsubscribeArg
 	return h.logged(ctx, s, func(ctx context.Context) (any, error) { return h.doUnsubscribe(ctx, s, in) })
 }
 
+const msgJunkUnsubscribe = "Mail in Junk is never unsubscribed from: it would tell the sender the address is read."
+
 func (h *Handler) doUnsubscribe(ctx context.Context, s *session, in unsubscribeArgs) (any, error) {
 	now := h.now()
 	e := newEntry(now, actUnsubscribed)
@@ -29,6 +31,15 @@ func (h *Handler) doUnsubscribe(ctx context.Context, s *session, in unsubscribeA
 	var target *url.URL
 	reason := ""
 	err := h.pool.Do(ctx, s.account(), func(c *pbmail.Conn) error {
+		folders, _, err := c.FolderTree()
+		if err != nil {
+			return err
+		}
+		if junk := roleFolder(folders, pbmail.RoleJunk); junk != "" && in.Folder == junk {
+			// Any domain can sign its own mail, so a request would only tell a spammer the
+			// address is read.
+			return userError(msgJunkUnsubscribe)
+		}
 		msgs, err := c.Messages(in.Folder, []imap.UID{in.UID})
 		if err != nil {
 			return folderError(err, in.Folder)

@@ -287,7 +287,7 @@ func failure(err error) string {
 
 type restoreArgs struct {
 	Entries []string `json:"entries,omitempty" jsonschema:"ids of moved entries from activity, at most 50"`
-	Since   string   `json:"since,omitempty" jsonschema:"an RFC 3339 time: put back every message moved after it"`
+	Since   string   `json:"since,omitempty" jsonschema:"an RFC 3339 time no earlier than 00:00 UTC yesterday: put back every message moved after it"`
 }
 
 type restoreOut struct {
@@ -308,6 +308,9 @@ func (h *Handler) restore(ctx context.Context, s *session, in restoreArgs) (any,
 	since, err := parseTime(in.Since, time.Time{})
 	if err != nil {
 		return nil, err
+	}
+	if in.Since != "" && since.Before(dayStart(h.now()).AddDate(0, 0, -1)) {
+		return nil, userError(msgRestoreSince)
 	}
 	return h.logged(ctx, s, func(ctx context.Context) (any, error) { return h.doRestore(ctx, s, in.Entries, since) })
 }
@@ -434,8 +437,20 @@ func (h *Handler) doRestore(ctx context.Context, s *session, ids []string, since
 		pending = append(pending, p.log)
 	}
 	if len(pending) > 0 {
-		if err := h.pool.Do(ctx, s.account(), func(c *pbmail.Conn) error { return h.appendLog(c, s, pending) }); err != nil {
-			return nil, userError(msgNoLog)
+		junkName := roleFolder(folders, pbmail.RoleJunk)
+		err := h.pool.Do(ctx, s.account(), func(c *pbmail.Conn) error {
+			if junk := countDay(pending, junkName).junk; junk > 0 {
+				if err := h.limitCheck(c, now, junkName, 0, junk, 0); err != nil {
+					return err
+				}
+			}
+			if err := h.appendLog(c, s, pending); err != nil {
+				return userError(msgNoLog)
+			}
+			return nil
+		})
+		if err != nil {
+			return nil, err
 		}
 	}
 
@@ -479,7 +494,14 @@ func (h *Handler) doRestore(ctx context.Context, s *session, ids []string, since
 	return map[string]any{"results": out}, nil
 }
 
-const msgBadTime = "Give times in RFC 3339, such as 2026-12-09T08:00:00Z."
+const (
+	msgBadTime      = "Give times in RFC 3339, such as 2026-12-09T08:00:00Z."
+	msgRestoreSince = "since can go back no further than 00:00 UTC yesterday. Name older moves by their entries."
+
+	// maxActivityWindow bounds what one activity call reads, all of it in one command's time.
+	maxActivityWindow = 7 * 24 * time.Hour
+	msgActivityWindow = "Ask for at most 7 days of activity at a time."
+)
 
 // parseTime reads an optional RFC 3339 argument, def when it is empty.
 func parseTime(v string, def time.Time) (time.Time, error) {
@@ -520,6 +542,9 @@ func (h *Handler) activity(ctx context.Context, s *session, in activityArgs) (an
 	until, err := parseTime(in.Until, now.Add(time.Second))
 	if err != nil {
 		return nil, err
+	}
+	if until.Sub(since) > maxActivityWindow {
+		return nil, userError(msgActivityWindow)
 	}
 	var log []entry
 	err = h.pool.Do(ctx, s.account(), func(c *pbmail.Conn) (err error) {
