@@ -153,7 +153,7 @@ The summary covers every log entry since the previous "summary filed" entry. Whe
 none, nothing is filed and the tool answers "Nothing changed. No summary filed."
 
 `file_summary` also tidies, whether or not it files: every earlier summary in the Inbox moves
-to the server's folder; every summary in the server's folder filed more than 30 days ago moves
+to the server's folder (when nothing is filed, the newest stays); every summary in the server's folder filed more than 30 days ago moves
 to Trash; every log message more than 180 days old moves to Trash. Age is the message's IMAP
 internal date.
 
@@ -373,7 +373,10 @@ the folder, UID validity and UID the log recorded for where it went, moves it ba
 folder it came from, sets `$MailMCPKept`, and logs "put back". When the folder it came from no
 longer exists the message goes to the Inbox and the answer says so. A message that is no
 longer where the log says is `not_found`; the server does not search for it by `Message-ID`.
-`restore` is never counted against the daily limit.
+`restore` is never counted against the daily limit. A move that failed is `not_found` with "It
+was never moved.", and nothing is marked kept. A call that runs short of time starts no new
+message, answers "Not tried: the call ran out of time." for the rest, and still writes its
+final log lines.
 
 ### The daily limit
 
@@ -396,10 +399,14 @@ longer where the log says is `not_found`; the server does not search for it by `
 - the message has a `List-Unsubscribe-Post` header whose value is `List-Unsubscribe=One-Click`;
 - its `List-Unsubscribe` header holds at least one `https:` address; the first is used;
 - that address has a host name (not an IP address) and port 443;
+- neither header occurs more than once, since a copy prepended to a signed message is not the
+  one the signature covers;
 - the message has a `DKIM-Signature` whose signed header list (`h=`) names both
   `List-Unsubscribe` and `List-Unsubscribe-Post`;
 - the message's topmost `Authentication-Results` header, parsed as RFC 8601 defines it and not
-  searched as text, reports `dkim=pass` for that signature's domain.
+  searched as text, reports `dkim=pass` for that signature's domain, and for its selector and
+  the start of its signature value where the header gives `header.s` and `header.b`; and every
+  signature with the same domain and selector also names both headers.
 
 The server then sends one HTTPS `POST` to the address, with
 `Content-Type: application/x-www-form-urlencoded`, the body `List-Unsubscribe=One-Click`, and
@@ -460,6 +467,7 @@ back as a different entry. Fields:
 | `sender`, `subject`, `message_id` | Of the message. For reading, never for finding it. |
 | `reason` | Claude's reason, or the failure. |
 | `text` | The new instructions, on an `instructions_changed` entry. |
+| `from_uidvalidity` | The source folder's UID validity on a `moved` entry, which `restore` checks before trusting `from_uid` for a move left `pending`. |
 
 - The server writes a `pending` entry before it acts and a second line with the same `id` and
   the final `state` after. The last line for an `id` wins.
@@ -570,7 +578,9 @@ Untrusted mail:
   - an unsubscribe is logged, counted, and has to be undone by hand;
   - marking mail read or unflagged is not logged.
 - Claude's note in a summary is labelled "Claude's note:" and is refused, with "The note
-  cannot contain a web address.", when it contains `http://`, `https://` or `www.`.
+  cannot contain a web address.", when it contains `http://`, `https://` or `www.`. A `move`
+  or `create_folder` reason and a folder name are refused the same way, with "A reason or
+  folder name cannot contain a web address.", since the summary shows them too.
 - The server cannot stop a Claude session's other tools from passing on what it read. The
   README says to give an unattended task the mail connectors only.
 

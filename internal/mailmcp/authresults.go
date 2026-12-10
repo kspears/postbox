@@ -36,9 +36,11 @@ func parseAuthResults(v string) []authResult {
 	return out
 }
 
-// dkimPass reports whether results hold a dkim=pass for the signature with domain d and
-// selector s: its header.d must equal d and, where it gives one, its header.s must equal s.
-func dkimPass(results []authResult, d, s string) bool {
+// dkimPass reports whether results hold a dkim=pass for the signature with domain d, selector
+// s and signature value b: its header.d must equal d and, where it gives them, its header.s
+// must equal s and its header.b must begin b (RFC 6008), so that a pass for one signature is
+// not credited to another with the same domain and selector.
+func dkimPass(results []authResult, d, s, b string) bool {
 	for _, r := range results {
 		if r.method != "dkim" || r.result != "pass" {
 			continue
@@ -48,6 +50,9 @@ func dkimPass(results []authResult, d, s string) bool {
 			continue
 		}
 		if hs, ok := r.props["header.s"]; ok && !strings.EqualFold(hs, s) {
+			continue
+		}
+		if hb, ok := r.props["header.b"]; ok && (hb == "" || !strings.HasPrefix(b, hb)) {
 			continue
 		}
 		return true

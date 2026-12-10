@@ -69,11 +69,11 @@ func (h *Handler) saveDraft(ctx context.Context, s *session, in draftArgs) (any,
 		err := h.pool.Do(ctx, s.account(), func(c *pbmail.Conn) error {
 			if in.ReplyTo != nil {
 				raw, err := c.Raw(in.ReplyTo.Folder, in.ReplyTo.UID)
+				if errors.Is(err, pbmail.ErrNotFound) || err == nil && raw == nil {
+					return userError(fmt.Sprintf("No message %d in %s.", in.ReplyTo.UID, in.ReplyTo.Folder))
+				}
 				if err != nil {
 					return folderError(err, in.ReplyTo.Folder)
-				}
-				if raw == nil {
-					return userError(fmt.Sprintf("No message %d in %s.", in.ReplyTo.UID, in.ReplyTo.Folder))
 				}
 				o, err := compose.Parse(raw, in.ReplyTo.Folder, uint32(in.ReplyTo.UID))
 				if err != nil {
@@ -170,6 +170,8 @@ func (h *Handler) createFolder(ctx context.Context, s *session, in createFolderA
 		return nil, userError("Give the folder a name.")
 	case in.Reason == "" || strings.ContainsAny(in.Reason, "\r\n") || utf8.RuneCountInString(in.Reason) > maxReason:
 		return nil, userError(msgBadReason)
+	case hasLink(in.Name) || hasLink(in.Reason):
+		return nil, userError(msgReasonHasLink)
 	case h.ownFolder(in.Name):
 		return nil, userError(msgOwnFolder)
 	case slices.ContainsFunc(specialNames, func(n string) bool { return strings.EqualFold(n, in.Name) }):
@@ -278,7 +280,7 @@ func (h *Handler) updateInstructions(ctx context.Context, s *session, in instruc
 		e := newEntry(now, actInstructionsChanged)
 		e.Text = in.Text
 		var earlier []imap.UID
-		started := false
+		started, saved := false, false
 		err := h.pool.Do(ctx, s.account(), func(c *pbmail.Conn) error {
 			var err error
 			if _, _, _, earlier, err = h.instructions(c); err != nil {
@@ -297,6 +299,9 @@ func (h *Handler) updateInstructions(ctx context.Context, s *session, in instruc
 			if err != nil {
 				return err
 			}
+			// The new text is in force from here: get_instructions reads the latest. Moving
+			// the earlier ones to Trash is tidying, and the next change retries it.
+			saved = true
 			if len(earlier) > 0 {
 				trash, err := c.RoleFolder(pbmail.RoleTrash)
 				if err != nil {
@@ -312,11 +317,11 @@ func (h *Handler) updateInstructions(ctx context.Context, s *session, in instruc
 			return nil, err
 		}
 		e.State = stateDone
-		if err != nil {
+		if err != nil && !saved {
 			e.State, e.Reason = stateFailed, failure(err)
 		}
 		h.finishLog(ctx, s, []entry{e})
-		if err != nil {
+		if e.State == stateFailed {
 			return nil, err
 		}
 		return map[string]any{"changed": rfc3339(now)}, nil

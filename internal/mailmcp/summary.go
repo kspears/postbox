@@ -57,21 +57,27 @@ func buildSummary(note string, entries []entry, trash, junk string) string {
 				add("Filed", e.ToFolder, e.Sender, e.Subject, e.Reason)
 			}
 		case actUnsubscribed:
-			add("Unsubscribed", e.Sender)
+			if e.State == statePending {
+				add("Could not unsubscribe", e.Sender, "not finished; the request may have been sent")
+			} else {
+				add("Unsubscribed", e.Sender)
+			}
 		case actCouldNotUnsubscribe:
 			add("Could not unsubscribe", e.Sender, e.Reason)
+		// A pending draft, folder or instructions change may have been made before the server
+		// stopped, so it is listed, marked as such, rather than left out.
 		case actDraftSaved:
-			if e.State == stateDone {
-				add("Drafts saved", e.Subject)
+			if e.State != stateFailed {
+				add("Drafts saved", e.Subject+unconfirmed(e))
 			}
 		case actFolderCreated:
-			if e.State == stateDone {
-				add("Folders created", e.ToFolder, e.Reason)
+			if e.State != stateFailed {
+				add("Folders created", e.ToFolder+unconfirmed(e), e.Reason)
 			}
 		case actInstructionsChanged:
-			if e.State == stateDone {
+			if e.State != stateFailed {
 				// The whole text, line breaks kept: the owner reads exactly what changed.
-				lines["Instructions changed"] = append(lines["Instructions changed"], oneLine(e.Time)+"\n"+e.Text)
+				lines["Instructions changed"] = append(lines["Instructions changed"], oneLine(e.Time+unconfirmed(e))+"\n"+e.Text)
 			}
 		case actMovedBack:
 			add("You moved these back", e.Sender, e.Subject)
@@ -94,6 +100,14 @@ func buildSummary(note string, entries []entry, trash, junk string) string {
 	}
 	b.WriteString("\n" + summaryLast + "\n")
 	return b.String()
+}
+
+// unconfirmed marks an entry whose final line was never written.
+func unconfirmed(e entry) string {
+	if e.State == statePending {
+		return " (not confirmed)"
+	}
+	return ""
 }
 
 // oneLine keeps a value from a message (a subject, a sender) on its line, so it cannot pose as

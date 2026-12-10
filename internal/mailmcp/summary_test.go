@@ -60,3 +60,24 @@ To undo, move a message back to the Inbox, or ask Claude to put it back.
 		t.Errorf("summary:\n%s\nwant:\n%s", got, want)
 	}
 }
+
+// An entry whose final line was never written may still have taken effect, so it is shown,
+// marked, and a failed one is not.
+func TestBuildSummaryUnconfirmed(t *testing.T) {
+	got := buildSummary("n", []entry{
+		{Action: actInstructionsChanged, State: statePending, Time: "2026-12-09T10:00:00Z", Text: "New rule."},
+		{Action: actDraftSaved, State: stateFailed, Subject: "Lost"},
+		{Action: actUnsubscribed, State: statePending, Sender: "news@shop.example"},
+	}, "Trash", "Junk")
+	for _, want := range []string{
+		"- 2026-12-09T10:00:00Z (not confirmed)\nNew rule.",
+		"Could not unsubscribe\n- news@shop.example | not finished; the request may have been sent",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("summary lacks %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "Lost") || strings.Contains(got, "Unsubscribed") {
+		t.Errorf("summary lists a failed draft or a pending unsubscribe as done:\n%s", got)
+	}
+}

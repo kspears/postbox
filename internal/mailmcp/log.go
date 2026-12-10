@@ -33,20 +33,22 @@ const msgNoLog = "Could not write the activity log. Nothing was done."
 
 // entry is one line of the activity log. The last line for an id wins.
 type entry struct {
-	ID            string   `json:"id"`
-	Time          string   `json:"time"`
-	Action        string   `json:"action"`
-	State         string   `json:"state"`
-	FromFolder    string   `json:"from_folder,omitempty"`
-	FromUID       imap.UID `json:"from_uid,omitempty"`
-	ToFolder      string   `json:"to_folder,omitempty"`
-	ToUID         imap.UID `json:"to_uid,omitempty"`
-	ToUIDValidity uint32   `json:"to_uidvalidity,omitempty"`
-	Tagged        *bool    `json:"tagged,omitempty"`
-	Sender        string   `json:"sender,omitempty"`
-	Subject       string   `json:"subject,omitempty"`
-	MessageID     string   `json:"message_id,omitempty"`
-	Reason        string   `json:"reason,omitempty"`
+	ID         string   `json:"id"`
+	Time       string   `json:"time"`
+	Action     string   `json:"action"`
+	State      string   `json:"state"`
+	FromFolder string   `json:"from_folder,omitempty"`
+	FromUID    imap.UID `json:"from_uid,omitempty"`
+	// FromUIDValidity lets restore trust FromUID for a move that never finished.
+	FromUIDValidity uint32   `json:"from_uidvalidity,omitempty"`
+	ToFolder        string   `json:"to_folder,omitempty"`
+	ToUID           imap.UID `json:"to_uid,omitempty"`
+	ToUIDValidity   uint32   `json:"to_uidvalidity,omitempty"`
+	Tagged          *bool    `json:"tagged,omitempty"`
+	Sender          string   `json:"sender,omitempty"`
+	Subject         string   `json:"subject,omitempty"`
+	MessageID       string   `json:"message_id,omitempty"`
+	Reason          string   `json:"reason,omitempty"`
 	// Text is the new instructions of an instructions_changed entry.
 	Text string `json:"text,omitempty"`
 }

@@ -159,4 +159,8 @@ func TestSummaryExpiry(t *testing.T) {
 	if n := len(withSubject(t, summaryBox, "Claude", "Cleanup summary")); n != 0 {
 		t.Errorf("%d summaries left in the server's folder after 31 days", n)
 	}
+	// Nothing new was filed, so the newest summary stays where the owner reads it.
+	if n := len(withSubject(t, summaryBox, "INBOX", "Cleanup summary")); n != 1 {
+		t.Errorf("%d summaries in the Inbox, want the newest", n)
+	}
 }

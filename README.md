@@ -182,8 +182,9 @@ The server cannot stop a Claude session's other tools from passing on what it re
 unattended task the mail connectors only, with no web access.
 
 Unsubscribing trusts the mail server's spam filter: the server unsubscribes only when the
-topmost `Authentication-Results` header shows the sender's signature passed and that signature
-covers the unsubscribe headers. The filter removes a sender's own copies of that header from
+topmost `Authentication-Results` header shows that a DKIM signature covering the unsubscribe
+headers passed. The signing domain need not match the From address, so this shows the
+unsubscribe address is the signer's, not that the signer is the brand the message names. The filter removes a sender's own copies of that header from
 inbound mail, but not from mail another mailbox on this server submits or a mail app uploads.
 An unsubscribe request tells the sender the mailbox is read, and comes from the mail server's
 network address.

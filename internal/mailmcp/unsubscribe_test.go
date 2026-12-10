@@ -17,22 +17,26 @@ func TestAuthResultsPassInsideAValue(t *testing.T) {
 		`mx.example.test; dkim=pass header.d=other.example`,
 		`mx.example.test (dkim=pass header.d=shop.example); none`,
 	} {
-		if dkimPass(parseAuthResults(v), "shop.example", "s1") {
+		if dkimPass(parseAuthResults(v), "shop.example", "s1", "xyz") {
 			t.Errorf("counted as a pass: %s", v)
 		}
 	}
 	for _, v := range []string{
-		`mx.example.test; dkim=pass header.d=shop.example header.s=s1 header.b=abc`,
+		`mx.example.test; dkim=pass header.d=shop.example header.s=s1 header.b=xyz`,
 		`mx.example.test 1; spf=pass smtp.mailfrom=a@shop.example;
 	 dkim = pass (2048-bit key) header.d=Shop.Example`,
 		`mx.example.test; dkim=pass reason="good signature" header.d="shop.example"`,
+		`mx.example.test; dkim=pass header.d=shop.example header.b=xy`,
 	} {
-		if !dkimPass(parseAuthResults(v), "shop.example", "s1") {
+		if !dkimPass(parseAuthResults(v), "shop.example", "s1", "xyz") {
 			t.Errorf("not counted as a pass: %s", v)
 		}
 	}
-	if dkimPass(parseAuthResults(`mx; dkim=pass header.d=shop.example header.s=other`), "shop.example", "s1") {
+	if dkimPass(parseAuthResults(`mx; dkim=pass header.d=shop.example header.s=other`), "shop.example", "s1", "xyz") {
 		t.Error("a pass for another selector counted")
+	}
+	if dkimPass(parseAuthResults(`mx; dkim=pass header.d=shop.example header.b=abc`), "shop.example", "s1", "xyz") {
+		t.Error("a pass for another signature value counted")
 	}
 }
 
@@ -67,6 +71,18 @@ func TestOneClick(t *testing.T) {
 			h["Authentication-Results"] = []string{"mx; dkim=fail header.d=shop.example", "mx; dkim=pass header.d=shop.example"}
 		},
 		"no results": func(h map[string][]string) { delete(h, "Authentication-Results") },
+		"prepended address": func(h map[string][]string) {
+			h["List-Unsubscribe"] = []string{"<https://evil.example/u>", "<https://shop.example/u?id=1>"}
+		},
+		"second post header": func(h map[string][]string) {
+			h["List-Unsubscribe-Post"] = []string{"List-Unsubscribe=One-Click", "List-Unsubscribe=One-Click"}
+		},
+		"borrowed pass": func(h map[string][]string) {
+			h["DKIM-Signature"] = []string{
+				"v=1; d=shop.example; s=s1; h=From:List-Unsubscribe:List-Unsubscribe-Post; b=forged",
+				"v=1; d=shop.example; s=s1; h=From:To; b=xyz",
+			}
+		},
 	} {
 		h := map[string][]string{}
 		for k, v := range good {

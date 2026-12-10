@@ -3,6 +3,7 @@ package mailmcp
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -16,6 +17,7 @@ const (
 	maxNote          = 2000
 	summarySubject   = "Cleanup summary"
 	msgNoteHasLink   = "The note cannot contain a web address."
+	msgReasonHasLink = "A reason or folder name cannot contain a web address."
 	msgNothingToFile = "Nothing changed. No summary filed."
 )
 
@@ -34,8 +36,7 @@ func (h *Handler) fileSummary(ctx context.Context, s *session, in summaryArgs) (
 	if utf8.RuneCountInString(in.Note) > maxNote {
 		return nil, userError(fmt.Sprintf("The note can be at most %d characters.", maxNote))
 	}
-	lower := strings.ToLower(in.Note)
-	if strings.Contains(lower, "http://") || strings.Contains(lower, "https://") || strings.Contains(lower, "www.") {
+	if hasLink(in.Note) {
 		return nil, userError(msgNoteHasLink)
 	}
 	return h.logged(ctx, s, func(ctx context.Context) (any, error) { return h.doSummary(ctx, s, in.Note) })
@@ -65,7 +66,11 @@ func (h *Handler) doSummary(ctx context.Context, s *session, note string) (any, 
 		if err != nil {
 			return err
 		}
-		log, err := h.readLog(c, now.Add(-logKeep), now.Add(24*time.Hour))
+		since, err := h.lastSummary(c, now)
+		if err != nil {
+			return err
+		}
+		log, err := h.readLog(c, since, now.Add(24*time.Hour))
 		if err != nil {
 			return err
 		}
@@ -117,6 +122,42 @@ func (h *Handler) doSummary(ctx context.Context, s *session, note string) (any, 
 	return out, nil
 }
 
+// hasLink reports whether text Claude writes, which a summary shows the owner, holds a web
+// address.
+func hasLink(v string) bool {
+	v = strings.ToLower(v)
+	return strings.Contains(v, "http://") || strings.Contains(v, "https://") || strings.Contains(v, "www.")
+}
+
+// lastSummary returns where to start reading the log for a summary: a day before the newest
+// summary message still in the mailbox, whose "summary filed" entry is written just after it,
+// or the log's whole lifetime when there is none.
+func (h *Handler) lastSummary(c *pbmail.Conn, now time.Time) (time.Time, error) {
+	since := now.Add(-logKeep)
+	for _, folder := range []string{"INBOX", h.cfg.Folder} {
+		uids, err := c.WithFlag(folder, kwSummary, time.Time{}, time.Time{})
+		if pbmail.IsMissingFolder(err) {
+			continue
+		}
+		if err != nil {
+			return time.Time{}, err
+		}
+		if len(uids) == 0 {
+			continue
+		}
+		dates, err := c.Dated(folder, uids)
+		if err != nil {
+			return time.Time{}, err
+		}
+		for _, d := range dates {
+			if d := d.Add(-24 * time.Hour); d.After(since) {
+				since = d
+			}
+		}
+	}
+	return since, nil
+}
+
 // scanMovedBack finds every Inbox message the owner moved back that is not yet marked kept,
 // and makes its "moved back" entry.
 func (h *Handler) scanMovedBack(c *pbmail.Conn, now time.Time) ([]entry, []imap.UID, error) {
@@ -150,6 +191,10 @@ func (h *Handler) tidy(c *pbmail.Conn, now time.Time, latest imap.UID, trash str
 	earlier, err := c.WithFlag("INBOX", kwSummary, time.Time{}, time.Time{})
 	if err != nil {
 		return err
+	}
+	if latest == 0 && len(earlier) > 0 {
+		// Nothing was filed: the newest summary stays in the Inbox.
+		latest = slices.Max(earlier)
 	}
 	earlier = deleteUID(earlier, latest)
 	if len(earlier) > 0 {

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"slices"
 	"strings"
 	"time"
@@ -26,6 +27,9 @@ const (
 	maxReason       = 200
 	maxActivity     = 500
 	loggedTimeout   = 2 * time.Minute
+	finishTimeout   = 30 * time.Second
+	msgNotTried     = "Not tried: the call ran out of time."
+	msgNeverMoved   = "It was never moved."
 	msgServerAbsent = "The mail server is not answering."
 )
 
@@ -34,10 +38,10 @@ const (
 // deadline of its own: a caller that gives up mid-call must not leave a move with no final
 // log line.
 func (h *Handler) logged(ctx context.Context, s *session, body func(context.Context) (any, error)) (any, error) {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), loggedTimeout)
-	defer cancel()
 	unlock := h.locks.lock(s.mailbox)
 	defer unlock()
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), loggedTimeout)
+	defer cancel()
 	var state pbmail.FolderState
 	err := h.pool.Do(ctx, s.account(), func(c *pbmail.Conn) (err error) {
 		state, err = c.FolderState("INBOX")
@@ -53,14 +57,25 @@ func (h *Handler) logged(ctx context.Context, s *session, body func(context.Cont
 }
 
 // finishLog appends the final lines of a logged call, trying once more if the first try
-// fails. If both fail the entries stay pending, which activity shows.
+// fails. It has a deadline of its own, so a call that used up its time still records what it
+// did. If both tries fail the entries stay pending, which activity shows.
 func (h *Handler) finishLog(ctx context.Context, s *session, entries []entry) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), finishTimeout)
+	defer cancel()
 	for range 2 {
 		err := h.pool.Do(ctx, s.account(), func(c *pbmail.Conn) error { return h.appendLog(c, s, entries) })
 		if err == nil {
 			return
 		}
 	}
+	log.Printf("mailbox=%s could not write the final log lines of %d entries; they stay pending", s.mailbox, len(entries))
+}
+
+// outOfTime reports whether a logged call should stop starting new work, leaving the rest of
+// its deadline to finish what it began.
+func outOfTime(ctx context.Context) bool {
+	deadline, ok := ctx.Deadline()
+	return ctx.Err() != nil || ok && time.Until(deadline) < finishTimeout
 }
 
 type moveArgs struct {
@@ -87,9 +102,13 @@ func (h *Handler) move(ctx context.Context, s *session, in moveArgs) (any, error
 	if len(in.UIDs) == 0 || len(in.UIDs) > maxUIDs {
 		return nil, userError("Give between 1 and 50 uids.")
 	}
+	in.UIDs = unique(in.UIDs)
 	in.Reason = strings.TrimSpace(in.Reason)
 	if in.Reason == "" || strings.ContainsAny(in.Reason, "\r\n") || utf8.RuneCountInString(in.Reason) > maxReason {
 		return nil, userError(msgBadReason)
+	}
+	if hasLink(in.Reason) {
+		return nil, userError(msgReasonHasLink)
 	}
 	return h.logged(ctx, s, func(ctx context.Context) (any, error) { return h.doMove(ctx, s, in) })
 }
@@ -105,12 +124,14 @@ func (h *Handler) doMove(ctx context.Context, s *session, in moveArgs) (any, err
 		if err != nil {
 			return err
 		}
-		if dest, err = destination(c, folders, in.To); err != nil {
+		var junkMove bool
+		if dest, junkMove, err = destination(c, folders, in.To); err != nil {
 			return err
 		}
 		if dest == in.Folder {
 			return userError(fmt.Sprintf("The messages are already in %s.", dest))
 		}
+		var fromValidity uint32
 		for _, f := range []string{in.Folder, dest} {
 			state, err := c.FolderState(f)
 			if err != nil {
@@ -118,6 +139,9 @@ func (h *Handler) doMove(ctx context.Context, s *session, in moveArgs) (any, err
 			}
 			if !state.CanTag {
 				return userError(msgCannotTag)
+			}
+			if f == in.Folder {
+				fromValidity = state.UIDValidity
 			}
 		}
 		msgs, err := c.Messages(in.Folder, in.UIDs)
@@ -149,21 +173,28 @@ func (h *Handler) doMove(ctx context.Context, s *session, in moveArgs) (any, err
 			default:
 				e := newEntry(now, actMoved)
 				e.FromFolder, e.FromUID, e.ToFolder, e.Reason = in.Folder, uid, dest, in.Reason
+				e.FromUIDValidity = fromValidity
 				e.describe(m)
 				pending = append(pending, e)
 				movable = append(movable, uid)
 			}
 		}
-		log, err := h.readLog(c, dayStart(now), dayStart(now).Add(24*time.Hour))
-		if err != nil {
-			return err
-		}
-		junk := 0
-		if dest == roleFolder(folders, pbmail.RoleJunk) {
-			junk = len(movable)
-		}
-		if err := countDay(log, roleFolder(folders, pbmail.RoleJunk)).check(h.cfg.DailyLimit, len(movable), junk, 0); err != nil {
-			return err
+		if len(movable) > 0 {
+			log, err := h.readLog(c, dayStart(now), dayStart(now).Add(24*time.Hour))
+			if err != nil {
+				return err
+			}
+			junk := 0
+			if junkMove {
+				junk = len(movable)
+			}
+			junkName := roleFolder(folders, pbmail.RoleJunk)
+			if junkMove {
+				junkName = dest // it may have been created just now
+			}
+			if err := countDay(log, junkName).check(h.cfg.DailyLimit, len(movable), junk, 0); err != nil {
+				return err
+			}
 		}
 		if err := h.appendLog(c, s, slices.Concat(pending, back)); err != nil {
 			return userError(msgNoLog)
@@ -181,6 +212,11 @@ func (h *Handler) doMove(ctx context.Context, s *session, in moveArgs) (any, err
 	// One call per message, so that a long batch is not cut off by one command's time limit.
 	for i, uid := range movable {
 		e := &pending[i]
+		if outOfTime(ctx) {
+			e.State, e.Reason = stateFailed, msgNotTried
+			results[uid] = moveOut{UID: uid, Result: "failed", ID: e.ID, Reason: e.Reason}
+			continue
+		}
 		err := h.pool.Do(ctx, s.account(), func(c *pbmail.Conn) error {
 			moved, err := c.Move(in.Folder, []imap.UID{uid}, dest)
 			if err != nil || len(moved.UIDs) == 0 {
@@ -215,10 +251,7 @@ func (h *Handler) doMove(ctx context.Context, s *session, in moveArgs) (any, err
 
 	out := make([]moveOut, 0, len(in.UIDs))
 	for _, uid := range in.UIDs {
-		if r, ok := results[uid]; ok {
-			out = append(out, r)
-			delete(results, uid)
-		}
+		out = append(out, results[uid])
 	}
 	return map[string]any{"results": out}, nil
 }
@@ -229,21 +262,24 @@ func movedBack(folder string, flags []imap.Flag) bool {
 	return strings.EqualFold(folder, "INBOX") && slices.Contains(flags, kwMoved) && !slices.Contains(flags, kwKept)
 }
 
-// destination resolves a move's to: a role, or an existing folder's full name.
-func destination(c *pbmail.Conn, folders []pbmail.Folder, to string) (string, error) {
+// destination resolves a move's to: a role, or an existing folder's full name. It also reports
+// whether the destination is the Junk folder, which has a daily limit of its own.
+func destination(c *pbmail.Conn, folders []pbmail.Folder, to string) (string, bool, error) {
 	roles := map[string]pbmail.Role{"trash": pbmail.RoleTrash, "junk": pbmail.RoleJunk, "archive": pbmail.RoleArchive}
+	junk := roleFolder(folders, pbmail.RoleJunk)
 	if role, ok := roles[strings.ToLower(to)]; ok {
 		if name := roleFolder(folders, role); name != "" {
-			return name, nil
+			return name, role == pbmail.RoleJunk, nil
 		}
-		return c.RoleFolder(role)
+		name, err := c.RoleFolder(role)
+		return name, role == pbmail.RoleJunk, err
 	}
 	for _, f := range folders {
 		if f.Name == to && f.Selectable {
-			return to, nil
+			return to, to == junk, nil
 		}
 	}
-	return "", userError(fmt.Sprintf("No folder named %s.", to))
+	return "", false, userError(fmt.Sprintf("No folder named %s.", to))
 }
 
 func roleFolder(folders []pbmail.Folder, role pbmail.Role) string {
@@ -282,6 +318,7 @@ func (h *Handler) restore(ctx context.Context, s *session, in restoreArgs) (any,
 	if len(in.Entries) > maxUIDs {
 		return nil, userError("Give at most 50 entries.")
 	}
+	in.Entries = unique(in.Entries)
 	var since time.Time
 	if in.Since != "" {
 		var err error
@@ -354,6 +391,15 @@ func (h *Handler) doRestore(ctx context.Context, s *session, ids []string, since
 	// finished, where it was.
 	var todo []*putBack
 	for _, m := range moves {
+		if m.State == stateFailed {
+			// The message never left; marking it kept would only make it unmovable.
+			out = append(out, restoreOut{Entry: m.ID, Result: "not_found", Note: msgNeverMoved})
+			continue
+		}
+		if outOfTime(ctx) {
+			out = append(out, restoreOut{Entry: m.ID, Result: "not_found", Note: msgNotTried})
+			continue
+		}
 		p := &putBack{moved: m, folder: m.ToFolder, uid: m.ToUID, dest: m.FromFolder}
 		if m.State != stateDone {
 			p.folder, p.uid = m.FromFolder, m.FromUID
@@ -367,7 +413,8 @@ func (h *Handler) doRestore(ctx context.Context, s *session, ids []string, since
 			if err != nil {
 				return err
 			}
-			if m.State == stateDone && state.UIDValidity != m.ToUIDValidity {
+			if m.State == stateDone && state.UIDValidity != m.ToUIDValidity ||
+				m.State != stateDone && m.FromUIDValidity != 0 && state.UIDValidity != m.FromUIDValidity {
 				return nil
 			}
 			msgs, err := c.Messages(p.folder, []imap.UID{p.uid})
@@ -406,6 +453,11 @@ func (h *Handler) doRestore(ctx context.Context, s *session, ids []string, since
 
 	for i, p := range todo {
 		e := &pending[i]
+		if outOfTime(ctx) {
+			e.State, e.Reason = stateFailed, msgNotTried
+			out = append(out, restoreOut{Entry: p.moved.ID, Result: "not_found", Note: msgNotTried})
+			continue
+		}
 		err := h.pool.Do(ctx, s.account(), func(c *pbmail.Conn) error {
 			uid := p.uid
 			if p.folder != p.dest {
@@ -480,4 +532,17 @@ func (h *Handler) activity(ctx context.Context, s *session, in activityArgs) (an
 		log = []entry{}
 	}
 	return wrapped{map[string]any{"entries": log, "more": more}}, nil
+}
+
+// unique returns vs without repeats, in their first order.
+func unique[T comparable](vs []T) []T {
+	seen := make(map[T]bool, len(vs))
+	out := vs[:0:0]
+	for _, v := range vs {
+		if !seen[v] {
+			seen[v] = true
+			out = append(out, v)
+		}
+	}
+	return out
 }

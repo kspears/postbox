@@ -247,7 +247,7 @@ mcp_test -skip '^(TestDailyLimitAfterRestart|TestSummaryExpiry)$'
 # Criterion 17: the count comes from the log, so a restart does not reset it.
 docker compose restart postbox-mcp-limited >/dev/null
 mcp_test -run '^TestDailyLimitAfterRestart$'
-# Moves that server's clock 31 days, so it runs after the same-day check above.
+# Moves the limited server's clock 31 days, so it runs after the same-day check above.
 mcp_test -run '^TestSummaryExpiry$'
 # Criteria 1 and 4: nothing for mcpform reached dovecot. Criterion 3: five refused logins for
 # mcpthrottle did, and the blocked sixth did not.

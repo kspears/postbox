@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"net/textproto"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 )
@@ -28,7 +29,10 @@ var unsubscribeHeaders = []string{"List-Unsubscribe", "List-Unsubscribe-Post", "
 // oneClick checks a message's headers against every condition for a one-click unsubscribe
 // and returns the address to send it to, or the reason it cannot be sent.
 func oneClick(h textproto.MIMEHeader) (*url.URL, string) {
-	if strings.TrimSpace(h.Get("List-Unsubscribe-Post")) != "List-Unsubscribe=One-Click" {
+	// A second copy of either header could be prepended to a signed message: the signature
+	// covers the bottom-most copy and Get returns the topmost.
+	if len(h.Values("List-Unsubscribe")) != 1 || len(h.Values("List-Unsubscribe-Post")) != 1 ||
+		strings.TrimSpace(h.Get("List-Unsubscribe-Post")) != "List-Unsubscribe=One-Click" {
 		return nil, reasonNoOneClick
 	}
 	target := firstHTTPS(h.Get("List-Unsubscribe"))
@@ -40,10 +44,19 @@ func oneClick(h textproto.MIMEHeader) (*url.URL, string) {
 		return nil, reasonNotVerified
 	}
 	results := parseAuthResults(ars[0]) // the topmost: the mail server's own
+	var sigs []map[string]string
 	for _, sig := range h.Values("DKIM-Signature") {
-		tags := dkimTags(sig)
-		if signs(tags["h"], "List-Unsubscribe") && signs(tags["h"], "List-Unsubscribe-Post") &&
-			tags["d"] != "" && dkimPass(results, tags["d"], tags["s"]) {
+		sigs = append(sigs, dkimTags(sig))
+	}
+	for _, tags := range sigs {
+		if tags["d"] == "" || !coversUnsubscribe(tags) || !dkimPass(results, tags["d"], tags["s"], tags["b"]) {
+			continue
+		}
+		// Every signature that a pass for this domain and selector could belong to must
+		// cover the headers, or an added signature could borrow another's pass.
+		if !slices.ContainsFunc(sigs, func(o map[string]string) bool {
+			return strings.EqualFold(o["d"], tags["d"]) && strings.EqualFold(o["s"], tags["s"]) && !coversUnsubscribe(o)
+		}) {
 			return target, ""
 		}
 	}
@@ -100,6 +113,10 @@ func dkimTags(v string) map[string]string {
 		}
 	}
 	return out
+}
+
+func coversUnsubscribe(tags map[string]string) bool {
+	return signs(tags["h"], "List-Unsubscribe") && signs(tags["h"], "List-Unsubscribe-Post")
 }
 
 // signs reports whether a signature's h= list names field.
