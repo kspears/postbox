@@ -20,13 +20,12 @@ import (
 )
 
 const (
-	maxNote          = 2000
-	summarySubject   = "Cleanup summary"
-	msgNoteHasLink   = "The note cannot contain a web address. Name a sender's domain as @example.com."
-	msgReasonHasLink = "A reason or folder name cannot contain a web address. Name a sender's domain as @example.com."
-	// msgInstructionsHaveLink: the summary shows the owner new instructions in full.
-	msgInstructionsHaveLink = "Instructions cannot contain a web address. Name a sender's domain as @example.com."
-	msgNothingToFile        = "Nothing changed. No summary filed."
+	maxNote        = 2000
+	summarySubject = "Cleanup summary"
+	// msgHasLink refuses text the summary would show with a web address in it; %s names the
+	// text.
+	msgHasLink       = "%s cannot contain a web address. Name a sender's domain as @example.com."
+	msgNothingToFile = "Nothing changed. No summary filed."
 )
 
 type summaryArgs struct {
@@ -46,7 +45,7 @@ func (h *Handler) fileSummary(ctx context.Context, s *session, in summaryArgs) (
 		return nil, userError(fmt.Sprintf("The note can be at most %d characters.", maxNote))
 	}
 	if hasLink(in.Note) {
-		return nil, userError(msgNoteHasLink)
+		return nil, userError(fmt.Sprintf(msgHasLink, "The note"))
 	}
 	return h.logged(ctx, s, func(ctx context.Context) (any, error) { return h.doSummary(ctx, s, in.Note) })
 }

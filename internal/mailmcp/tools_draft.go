@@ -171,7 +171,7 @@ func (h *Handler) createFolder(ctx context.Context, s *session, in createFolderA
 	case in.Name == "" || strings.ContainsAny(in.Name, "\r\n"):
 		return nil, userError("Give the folder a name.")
 	case hasLink(in.Name):
-		return nil, userError(msgReasonHasLink)
+		return nil, userError(fmt.Sprintf(msgHasLink, "A reason or folder name"))
 	case h.ownFolder(in.Name):
 		return nil, userError(msgOwnFolder)
 	case slices.ContainsFunc(specialNames, func(n string) bool { return strings.EqualFold(n, in.Name) }):
@@ -219,20 +219,26 @@ func (h *Handler) createFolder(ctx context.Context, s *session, in createFolderA
 	})
 }
 
-// instructionsState is what the server's folder holds: the instructions in force, the newest
-// instructions message the owner has flagged (uid 0 when there is none), and the newest one
-// waiting for the owner's flag (pendingUID 0 when there is none).
-type instructionsState struct {
-	uid, pendingUID   imap.UID
-	text, pendingText string
-	saved, pending    time.Time
-	all               []imap.UID
+// instructionsVersion is one instructions message: uid 0 when there is none.
+type instructionsVersion struct {
+	uid   imap.UID
+	saved time.Time
+	text  string
 }
 
-// instructions reads the cleanup instructions. Text Claude saves takes effect only once the
-// owner flags its message in a mail app: nothing this server offers can flag mail in its own
-// folder, so one message read during a cleanup cannot change what every later one follows.
-func (h *Handler) instructions(c *pbmail.Conn) (instructionsState, error) {
+// instructionsState is what the server's folder holds: every instructions message; the one
+// in force, the newest the owner has flagged; and the newest of all when it is newer than that,
+// waiting for the owner's flag.
+type instructionsState struct {
+	all              []imap.UID
+	inForce, pending instructionsVersion
+}
+
+// locateInstructions finds the instructions messages, without reading them. Text Claude saves
+// takes effect only once the owner flags its message in a mail app: nothing this server offers
+// can flag mail in its own folder, so one message read during a cleanup cannot change what
+// every later one follows.
+func (h *Handler) locateInstructions(c *pbmail.Conn) (instructionsState, error) {
 	var st instructionsState
 	all, err := c.WithFlag(h.cfg.Folder, kwInstructions, time.Time{}, time.Time{})
 	if pbmail.IsMissingFolder(err) || err == nil && len(all) == 0 {
@@ -242,57 +248,70 @@ func (h *Handler) instructions(c *pbmail.Conn) (instructionsState, error) {
 		return st, err
 	}
 	st.all = all
-	flagged, err := c.WithFlag(h.cfg.Folder, imap.FlagFlagged, time.Time{}, time.Time{})
+	flaggedUIDs, err := c.WithFlag(h.cfg.Folder, imap.FlagFlagged, time.Time{}, time.Time{})
 	if err != nil {
 		return st, err
+	}
+	flagged := map[imap.UID]bool{}
+	for _, u := range flaggedUIDs {
+		flagged[u] = true
 	}
 	dates, err := c.Dated(h.cfg.Folder, all)
 	if err != nil {
 		return st, err
 	}
-	var newest imap.UID
-	var newestAt time.Time
+	var newest instructionsVersion
 	for u, d := range dates {
-		if newest == 0 || later(d, u, newestAt, newest) {
-			newest, newestAt = u, d
+		v := instructionsVersion{uid: u, saved: d}
+		if v.after(newest) {
+			newest = v
 		}
-		if slices.Contains(flagged, u) && (st.uid == 0 || later(d, u, st.saved, st.uid)) {
-			st.uid, st.saved = u, d
+		if flagged[u] && v.after(st.inForce) {
+			st.inForce = v
 		}
 	}
-	if newest != st.uid {
-		st.pendingUID, st.pending = newest, newestAt
+	if newest.uid != st.inForce.uid {
+		st.pending = newest
 	}
-	texts, err := c.Texts(h.cfg.Folder, slices.DeleteFunc([]imap.UID{st.uid, st.pendingUID}, func(u imap.UID) bool { return u == 0 }))
-	if err != nil {
-		return st, err
-	}
-	st.text = strings.TrimRight(plainText(texts[st.uid]), "\n")
-	st.pendingText = strings.TrimRight(plainText(texts[st.pendingUID]), "\n")
 	return st, nil
 }
 
-// later orders messages by internal date, then UID.
-func later(d time.Time, u imap.UID, than time.Time, thanUID imap.UID) bool {
-	return d.After(than) || d.Equal(than) && u > thanUID
+// after orders messages by internal date, then UID; any message is after none.
+func (v instructionsVersion) after(than instructionsVersion) bool {
+	return than.uid == 0 || v.saved.After(than.saved) || v.saved.Equal(than.saved) && v.uid > than.uid
 }
 
 func (h *Handler) getInstructions(ctx context.Context, s *session, _ noArgs) (any, error) {
 	var st instructionsState
-	err := h.pool.Do(ctx, s.account(), func(c *pbmail.Conn) (err error) {
-		st, err = h.instructions(c)
-		return err
+	err := h.pool.Do(ctx, s.account(), func(c *pbmail.Conn) error {
+		var err error
+		if st, err = h.locateInstructions(c); err != nil {
+			return err
+		}
+		var uids []imap.UID
+		for _, v := range []instructionsVersion{st.inForce, st.pending} {
+			if v.uid != 0 {
+				uids = append(uids, v.uid)
+			}
+		}
+		texts, err := c.Texts(h.cfg.Folder, uids)
+		if err != nil {
+			return err
+		}
+		st.inForce.text = strings.TrimRight(plainText(texts[st.inForce.uid]), "\n")
+		st.pending.text = strings.TrimRight(plainText(texts[st.pending.uid]), "\n")
+		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	out := map[string]any{"text": st.text, "changed": ""}
-	if st.uid != 0 {
-		out["changed"] = rfc3339(st.saved)
+	out := map[string]any{"text": st.inForce.text, "changed": ""}
+	if st.inForce.uid != 0 {
+		out["changed"] = rfc3339(st.inForce.saved)
 	}
-	if st.pendingUID != 0 {
-		out["pending"] = rfc3339(st.pending)
-		out["pending_text"] = st.pendingText
+	if st.pending.uid != 0 {
+		out["pending"] = rfc3339(st.pending.saved)
+		out["pending_text"] = st.pending.text
 	}
 	return out, nil
 }
@@ -306,7 +325,7 @@ func (h *Handler) updateInstructions(ctx context.Context, s *session, in instruc
 		return nil, userError(fmt.Sprintf("Instructions can be at most %d characters.", maxInstructions))
 	}
 	if hasLink(in.Text) {
-		return nil, userError(msgInstructionsHaveLink)
+		return nil, userError(fmt.Sprintf(msgHasLink, "Instructions"))
 	}
 	return h.logged(ctx, s, func(ctx context.Context) (any, error) {
 		now := h.now()
@@ -315,13 +334,13 @@ func (h *Handler) updateInstructions(ctx context.Context, s *session, in instruc
 		var earlier []imap.UID
 		started, saved := false, false
 		err := h.pool.Do(ctx, s.account(), func(c *pbmail.Conn) error {
-			st, err := h.instructions(c)
+			st, err := h.locateInstructions(c)
 			if err != nil {
 				return err
 			}
 			// Earlier saves go to Trash, except the instructions in force until the owner
 			// flags the new text.
-			earlier = slices.DeleteFunc(st.all, func(u imap.UID) bool { return u == st.uid })
+			earlier = slices.DeleteFunc(st.all, func(u imap.UID) bool { return u == st.inForce.uid })
 			if err := h.limitCheck(c, now, "", 1, 0, 0); err != nil {
 				return err
 			}

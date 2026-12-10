@@ -1,174 +1,58 @@
 package compose
 
 import (
-	"cmp"
+	"io"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 
+	"github.com/tdewolff/parse/v2"
+	"github.com/tdewolff/parse/v2/css"
 	nethtml "golang.org/x/net/html"
 )
 
 // VisibleText is HTMLToText for a body as Postbox renders it, leaving out the text that
 // rendering hides from a person: an element styled display:none, visibility:hidden or a zero
-// font size, by its style attribute or by a rule in css whose selector is a plain tag, class
-// or id. html and css are render.HTML's output, so both are already filtered. Text hidden by a
-// more complex selector is kept.
+// font size, by its style attribute or by a rule in sheet whose selector is a plain tag, class
+// or id. html and sheet are render.HTML's output, so both are already filtered. Text hidden by
+// a more complex selector is kept.
 //
 // The cascade is applied simply: rules in order of specificity, then of appearance, then the
 // style attribute, !important after the rest; visibility and font size are inherited, display
-// is not. Rules inside @media apply only for "screen" and "all".
-func VisibleText(html, css string) string {
+// is not. Rules inside @media apply only for "screen" and "all", however deep.
+func VisibleText(html, sheet string) string {
 	root, err := nethtml.Parse(strings.NewReader(html))
 	if err != nil {
 		return ""
 	}
-	rules := parseRules(css, 0)
-	slices.SortStableFunc(rules, func(a, b cssRule) int { return cmp.Compare(a.specificity, b.specificity) })
-	prune(root, indexRules(rules), false, false)
+	prune(root, indexSheet(sheet), false, false)
 	return treeToText(root)
 }
 
+// The three properties that hide, as indexes.
+const (
+	display = iota
+	visibility
+	fontSize
+)
+
+// decl is a declaration of a property that hides: its index, and its value, lowercased; for a
+// font shorthand, the size alone.
 type decl struct {
-	prop, value string
-	important   bool
+	prop      int
+	value     string
+	important bool
 }
 
-type cssRule struct {
-	selector    string
-	specificity int
-	decls       []decl
-}
-
-// simpleSelector is a selector the cascade understands: a tag, a class or an id.
-var simpleSelector = regexp.MustCompile(`^([a-zA-Z][a-zA-Z0-9]*|[.#][a-zA-Z_-][a-zA-Z0-9_-]*)$`)
-
-// maxMediaDepth is how deep @media blocks nest before their rules are ignored. Each level
-// rescans its block, so without a limit a block nested thousands deep costs depth times length.
-const maxMediaDepth = 3
-
-// parseRules returns css's rules with simple selectors, in order. nesting is how many @media
-// blocks enclose css.
-func parseRules(css string, nesting int) []cssRule {
-	var rules []cssRule
-	for css != "" {
-		open := strings.IndexByte(css, '{')
-		if open < 0 {
-			break
-		}
-		prelude := strings.TrimSpace(css[:open])
-		end, depth := open, 0
-		for ; end < len(css); end++ {
-			if css[end] == '{' {
-				depth++
-			} else if css[end] == '}' {
-				if depth--; depth == 0 {
-					break
-				}
-			}
-		}
-		body := css[open+1 : min(end, len(css))]
-		css = css[min(end+1, len(css)):]
-		if strings.HasPrefix(prelude, "@") {
-			media, ok := strings.CutPrefix(strings.ToLower(prelude), "@media")
-			if ok && nesting < maxMediaDepth && slices.Contains([]string{"screen", "all", "only screen"}, strings.TrimSpace(media)) {
-				rules = append(rules, parseRules(body, nesting+1)...)
-			}
-			continue
-		}
-		// Only the last declaration of each hiding property can count, so a rule's selectors
-		// share at most six: a long selector list over a long block cannot multiply.
-		decls := hiding(parseDecls(body))
-		for _, sel := range strings.Split(prelude, ",") {
-			sel = strings.TrimSpace(sel)
-			if !simpleSelector.MatchString(sel) {
-				continue
-			}
-			spec := 1
-			switch sel[0] {
-			case '.':
-				spec = 10
-			case '#':
-				spec = 100
-			default:
-				sel = strings.ToLower(sel)
-			}
-			rules = append(rules, cssRule{selector: sel, specificity: spec, decls: decls})
-		}
-	}
-	return rules
-}
-
-// hiding keeps, of decls, the last declaration of each hiding property, normal and
-// !important.
-func hiding(decls []decl) []decl {
-	var last [3][2]*decl
-	for i, d := range decls {
-		if p := property(d); p >= 0 {
-			last[p][boolIndex(d.important)] = &decls[i]
-		}
-	}
-	var out []decl
-	for _, byImportance := range last {
-		for _, d := range byImportance {
-			if d != nil {
-				out = append(out, *d)
-			}
-		}
-	}
-	return out
-}
-
-// importantSuffix is !important, with the space CSS allows after the bang.
-var importantSuffix = regexp.MustCompile(`!\s*important$`)
-
-func parseDecls(s string) []decl {
-	var out []decl
-	for _, d := range strings.Split(s, ";") {
-		prop, value, ok := strings.Cut(d, ":")
-		if !ok {
-			continue
-		}
-		value = strings.ToLower(strings.TrimSpace(value))
-		important := false
-		if loc := importantSuffix.FindStringIndex(value); loc != nil {
-			value, important = value[:loc[0]], true
-		}
-		out = append(out, decl{strings.ToLower(strings.TrimSpace(prop)), strings.TrimSpace(value), important})
-	}
-	return out
-}
-
-// computed is what the cascade gives an element for the three properties that hide.
-type computed struct {
-	display, visibility, fontSize string
-}
-
-func (c *computed) set(d decl) {
-	switch d.prop {
-	case "display":
-		c.display = d.value
-	case "visibility":
-		c.visibility = d.value
-	case "font-size":
-		c.fontSize = d.value
-	case "font":
-		if size := shorthandSize(d.value); size != "" {
-			c.fontSize = size
-		}
-	}
-}
-
-// winner is the last declaration of one property, normal or !important, that a selector's
-// rules give: rank is its rule's place in the cascade order, -1 when there is none.
+// winner is the last value of one property, normal or !important, that a selector's rules
+// give: rank is its rule's place in the cascade order, 0 when there is none.
 type winner struct {
 	rank  int
-	value decl
+	value string
 }
 
-// selectorStyle holds a selector's winners, by property (display, visibility, font size) and
-// importance.
+// selectorStyle holds a selector's winners, by property and importance.
 type selectorStyle [3][2]winner
 
 // ruleIndex maps a selector ("p", ".note", "#id") to its winners. Only the last declaration
@@ -176,42 +60,145 @@ type selectorStyle [3][2]winner
 // the number of rules: a style sheet repeating one rule many times cannot make reading slow.
 type ruleIndex map[string]*selectorStyle
 
-func indexRules(rules []cssRule) ruleIndex {
+// simpleSelector is a selector the cascade understands: a tag, a class or an id.
+var simpleSelector = regexp.MustCompile(`^([a-zA-Z][a-zA-Z0-9]*|[.#][a-zA-Z_-][a-zA-Z0-9_-]*)$`)
+
+// indexSheet reads sheet in one pass, with the parser render.FilterStyleSheet uses, so it
+// sees the rules the browser does. Each rule keeps only its last declaration of each property
+// before it is filed under its selectors, so the work grows with the sheet's length alone.
+func indexSheet(sheet string) ruleIndex {
 	idx := ruleIndex{}
-	for rank, r := range rules {
-		st := idx[r.selector]
-		if st == nil {
-			st = &selectorStyle{}
-			for p := range st {
-				st[p] = [2]winner{{rank: -1}, {rank: -1}}
+	p := css.NewParser(parse.NewInputString(sheet), false)
+	applies := []bool{true} // for each open block, whether its rules apply
+	var prelude strings.Builder
+	var selectors []string
+	var rule [3][2]*decl
+	position := 0
+	for {
+		gt, _, data := p.Next()
+		if gt == css.ErrorGrammar {
+			if p.Err() == io.EOF {
+				break
 			}
-			idx[r.selector] = st
+			continue
 		}
-		for _, d := range r.decls {
-			if p := property(d); p >= 0 {
-				st[p][boolIndex(d.important)] = winner{rank, d}
+		open := applies[len(applies)-1]
+		switch gt {
+		case css.BeginAtRuleGrammar:
+			media := strings.ToLower(strings.TrimSpace(tokenText(p.Values())))
+			screen := strings.EqualFold(string(data), "@media") && slices.Contains([]string{"screen", "all", "only screen"}, media)
+			applies = append(applies, open && screen)
+		case css.QualifiedRuleGrammar:
+			prelude.Write(data)
+			prelude.WriteString(tokenText(p.Values()))
+			prelude.WriteString(",")
+		case css.BeginRulesetGrammar:
+			prelude.Write(data)
+			prelude.WriteString(tokenText(p.Values()))
+			selectors = strings.Split(prelude.String(), ",")
+			prelude.Reset()
+			rule = [3][2]*decl{}
+			applies = append(applies, open)
+		case css.DeclarationGrammar:
+			if d, ok := declaration(data, p.Values()); ok {
+				rule[d.prop][boolIndex(d.important)] = &d
+			}
+		case css.EndRulesetGrammar, css.EndAtRuleGrammar:
+			if gt == css.EndRulesetGrammar && open {
+				position++
+				file(idx, selectors, rule, position)
+			}
+			if len(applies) > 1 {
+				applies = applies[:len(applies)-1]
 			}
 		}
 	}
 	return idx
 }
 
-// property numbers the three properties that hide, or -1 for any other, and for a font
-// shorthand with no size.
-func property(d decl) int {
-	switch d.prop {
-	case "display":
-		return 0
-	case "visibility":
-		return 1
-	case "font-size":
-		return 2
-	case "font":
-		if shorthandSize(d.value) != "" {
-			return 2
+// file records a rule's declarations under each of its simple selectors.
+func file(idx ruleIndex, selectors []string, rule [3][2]*decl, position int) {
+	for _, sel := range selectors {
+		sel = strings.TrimSpace(sel)
+		if !simpleSelector.MatchString(sel) {
+			continue
+		}
+		specificity := 1
+		switch sel[0] {
+		case '.':
+			specificity = 2
+		case '#':
+			specificity = 3
+		default:
+			sel = strings.ToLower(sel)
+		}
+		st := idx[sel]
+		if st == nil {
+			st = &selectorStyle{}
+			idx[sel] = st
+		}
+		for prop := range rule {
+			for imp, d := range rule[prop] {
+				if d != nil {
+					st[prop][imp] = winner{specificity<<40 | position, d.value}
+				}
+			}
 		}
 	}
-	return -1
+}
+
+func tokenText(tokens []css.Token) string {
+	var b strings.Builder
+	for _, t := range tokens {
+		b.Write(t.Data)
+	}
+	return b.String()
+}
+
+// importantSuffix is !important, with the space CSS allows after the bang.
+var importantSuffix = regexp.MustCompile(`!\s*important$`)
+
+// declaration reads a declaration of a property that hides; ok is false for any other, and
+// for a font shorthand with no size.
+func declaration(property []byte, values []css.Token) (d decl, ok bool) {
+	d.value = strings.ToLower(strings.TrimSpace(tokenText(values)))
+	if loc := importantSuffix.FindStringIndex(d.value); loc != nil {
+		d.value, d.important = strings.TrimSpace(d.value[:loc[0]]), true
+	}
+	switch strings.ToLower(string(property)) {
+	case "display":
+		d.prop = display
+	case "visibility":
+		d.prop = visibility
+	case "font-size":
+		d.prop = fontSize
+	case "font":
+		d.prop, d.value = fontSize, shorthandSize(d.value)
+		return d, d.value != ""
+	default:
+		return d, false
+	}
+	return d, true
+}
+
+// inlineDecls reads a style attribute's declarations of properties that hide.
+func inlineDecls(style string) []decl {
+	var out []decl
+	p := css.NewParser(parse.NewInputString(style), true)
+	for {
+		gt, _, data := p.Next()
+		if gt == css.ErrorGrammar {
+			if p.Err() == io.EOF {
+				return out
+			}
+			continue
+		}
+		if gt == css.DeclarationGrammar {
+			if d, ok := declaration(data, p.Values()); ok {
+				out = append(out, d)
+			}
+		}
+	}
 }
 
 func boolIndex(b bool) int {
@@ -221,34 +208,46 @@ func boolIndex(b bool) int {
 	return 0
 }
 
-func style(n *nethtml.Node, idx ruleIndex) computed {
-	var matched []*selectorStyle
-	keys := []string{strings.ToLower(n.Data), "#" + attr(n, "id")}
-	for _, class := range strings.Fields(attr(n, "class")) {
-		keys = append(keys, "."+class)
-	}
-	for _, k := range keys {
-		if st := idx[k]; st != nil {
-			matched = append(matched, st)
+// style is what the cascade gives n for the three properties that hide, by index; empty when
+// nothing sets one.
+func style(n *nethtml.Node, idx ruleIndex) [3]string {
+	var best selectorStyle
+	consider := func(key string) {
+		st := idx[key]
+		if st == nil {
+			return
 		}
-	}
-	inline := parseDecls(attr(n, "style"))
-	var c computed
-	for imp, important := range []bool{false, true} {
-		for p := range 3 {
-			best := winner{rank: -1}
-			for _, st := range matched {
-				if w := st[p][imp]; w.rank > best.rank {
-					best = w
+		for prop := range st {
+			for imp, w := range st[prop] {
+				if w.rank > best[prop][imp].rank {
+					best[prop][imp] = w
 				}
 			}
-			if best.rank >= 0 {
-				c.set(best.value)
+		}
+	}
+	if len(idx) > 0 {
+		consider(n.Data)
+		if id := attr(n, "id"); id != "" {
+			consider("#" + id)
+		}
+		for _, class := range strings.Fields(attr(n, "class")) {
+			consider("." + class)
+		}
+	}
+	var inline []decl
+	if s := attr(n, "style"); s != "" {
+		inline = inlineDecls(s)
+	}
+	var c [3]string
+	for imp := range 2 {
+		for prop, w := range best {
+			if w[imp].rank > 0 {
+				c[prop] = w[imp].value
 			}
 		}
 		for _, d := range inline {
-			if d.important == important {
-				c.set(d)
+			if boolIndex(d.important) == imp {
+				c[d.prop] = d.value
 			}
 		}
 	}
@@ -267,16 +266,16 @@ func prune(n *nethtml.Node, rules ruleIndex, hidden, zero bool) {
 			}
 		case nethtml.ElementNode, nethtml.DocumentNode:
 			st := style(c, rules)
-			if st.display == "none" {
+			if st[display] == "none" {
 				n.RemoveChild(c)
 				break
 			}
 			h, z := hidden, zero
-			if st.visibility != "" {
-				h = st.visibility == "hidden" || st.visibility == "collapse"
+			if v := st[visibility]; v != "" {
+				h = v == "hidden" || v == "collapse"
 			}
-			if st.fontSize != "" {
-				z = zeroSize(st.fontSize) || zero && relativeSize(st.fontSize)
+			if size := st[fontSize]; size != "" {
+				z = zeroSize(size) || zero && relativeSize(size)
 			}
 			prune(c, rules, h, z)
 		}

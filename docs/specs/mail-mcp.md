@@ -145,7 +145,7 @@ sections in this order, each left out when empty:
 | "Could not unsubscribe" | sender and why |
 | "Drafts saved" | subject |
 | "Folders created" | folder name and reason |
-| "Instructions changed" | the time, then the whole of the new instructions |
+| "Instructions changed" | the time and "(replaces any unflagged instructions before it; in force once you flag it)", then the whole of the new instructions |
 | "You moved these back" | message: sender, subject |
 | "Put back" | message: sender, subject, the folder it went back to |
 
@@ -266,7 +266,7 @@ mail". Each tool carries MCP annotations saying whether it only reads.
 | `restore` | `entries` (log entry ids) or `since` (a time) | One result per entry: `put_back` with the folder, or `not_found`. | yes |
 | `unsubscribe` | `folder`, `uid` | `unsubscribed`, or `could_not` with the reason. | yes |
 | `create_folder` | `name`, `reason` | The folder's name. | yes |
-| `get_instructions` | none | The instructions in force: `text` (empty when there are none) and `changed`, the time it was saved. When newer text waits for the owner's flag, also `pending`, its save time, and `pending_text`, the text, which is not in force and which a new save replaces. | no |
+| `get_instructions` | none | The instructions in force: `text` (empty when there are none) and `changed`, the time it was saved. When newer text waits for the owner's flag, also `pending`, its save time, and `pending_text`, the text, which is not in force and which a new save replaces. Claude builds a new save on `text` alone, so unflagged text, which a message may have prompted, never rides along with a correction the owner flags. | no |
 | `update_instructions` | `text`, at most 5,000 characters, no web address | `saved`, `in_force: false` and `message`: "Saved, not yet in force. Tell the owner to flag the newest \"Cleanup instructions\" message in the <folder> folder to put it in force." | yes |
 | `activity` | `since`, `until` (default: the last two UTC days) | Log entries, newest first, at most 500, and `more` when there were more. | no |
 | `file_summary` | `note`, at most 2,000 characters | `filed` (true or false) and `moved_back`: `folder` and `uid` of each message under "You moved these back", and nothing its sender wrote, since the answer is not wrapped. Claude reads them with `read_conversation`. | yes |
@@ -291,9 +291,9 @@ and `body`.
   attribute or by a style sheet rule whose selector is a plain tag, class or id, outside
   `@media` or under `@media screen` or `all`, with a later or more specific visible value
   winning as in a browser. Text hidden by a more complex selector or another media query is
-  kept; the README says so, as is text hidden by rules under more than three nested `@media`
-  blocks. Each rule block keeps only the last declaration of each hiding property and rules
-  are looked up by selector, so the work grows with the body's size, never with rules times
+  kept; the README says so. The style sheet is read in one pass by the parser that filters
+  it, each rule keeping only its last declaration of each hiding property, and rules are
+  looked up by selector, so the work grows with the body's size, never with rules times
   elements or selectors times declarations: a crafted style sheet cannot hold the server's
   CPU. `snippet` is Postbox's own. Remote content is never fetched.
 - One body is cut at 20,000 characters with `truncated: true`; `uid` and `offset` read on.

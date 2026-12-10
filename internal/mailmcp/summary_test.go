@@ -47,7 +47,7 @@ Could not move
 - b@example.org | Stuck | not finished; may be in Trash
 
 Instructions changed
-- 2026-12-09T10:00:00Z (in force once you flag the newest "Cleanup instructions" message)
+- 2026-12-09T10:00:00Z (replaces any unflagged instructions before it; in force once you flag it)
 Trash adverts.
 Keep school mail.
 
@@ -70,7 +70,7 @@ func TestBuildSummaryUnconfirmed(t *testing.T) {
 		{Action: actUnsubscribed, State: statePending, Sender: "news@shop.example"},
 	}, "Trash", "Junk")
 	for _, want := range []string{
-		"- 2026-12-09T10:00:00Z (not confirmed) (in force once you flag the newest \"Cleanup instructions\" message)\nNew rule.",
+		"- 2026-12-09T10:00:00Z (not confirmed) (replaces any unflagged instructions before it; in force once you flag it)\nNew rule.",
 		"Could not unsubscribe\n- news@shop.example | not finished; the request may have been sent",
 	} {
 		if !strings.Contains(got, want) {

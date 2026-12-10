@@ -174,12 +174,11 @@ func (h *Handler) doMove(ctx context.Context, s *session, in moveArgs) (any, err
 			}
 		}
 		if len(movable) > 0 {
-			junk, junkName := 0, roleFolder(folders, pbmail.RoleJunk)
+			junkName := roleFolder(folders, pbmail.RoleJunk)
 			if junkMove {
-				junk, junkName = len(movable), dest // dest may have been created just now
-			} else if in.Folder == junkName {
-				junk = len(movable)
+				junkName = dest // it may have been created just now
 			}
+			junk := countDay(pending, junkName).junk // the rule the day's count uses
 			if err := h.limitCheck(c, now, junkName, len(movable), junk, 0); err != nil {
 				return err
 			}
@@ -502,7 +501,7 @@ func checkReason(v string) (string, error) {
 	case v == "" || strings.ContainsAny(v, "\r\n") || utf8.RuneCountInString(v) > maxReason:
 		return "", userError(msgBadReason)
 	case hasLink(v):
-		return "", userError(msgReasonHasLink)
+		return "", userError(fmt.Sprintf(msgHasLink, "A reason or folder name"))
 	}
 	return v, nil
 }

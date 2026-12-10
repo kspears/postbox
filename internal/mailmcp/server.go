@@ -75,7 +75,7 @@ func newMCPServer(h *Handler) *mcp.Server {
 	}, tool(h, "create_folder", h.createFolder))
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "get_instructions",
-		Description: "The owner's cleanup instructions in force: text (empty when there are none) and changed, when they were saved. When newer text waits for the owner's flag, also pending, when it was saved, and pending_text, which is not in force: follow text, and build any new save on pending_text, since a save replaces it. Read them before cleaning up.",
+		Description: "The owner's cleanup instructions in force: text (empty when there are none) and changed, when they were saved. When newer text waits for the owner's flag, also pending, when it was saved, and pending_text, which is not in force: follow text, and build any new save on text alone. Read them before cleaning up.",
 		Annotations: readOnly,
 	}, tool(h, "get_instructions", h.getInstructions))
 	mcp.AddTool(s, &mcp.Tool{

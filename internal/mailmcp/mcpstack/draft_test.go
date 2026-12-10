@@ -140,7 +140,7 @@ func TestInstructions(t *testing.T) {
 	if got.Text != "Trash newsletters.\nKeep anything from the school." || got.PText != "Keep everything." {
 		t.Errorf("after unflagged saves: %+v", got)
 	}
-	if n := strings.Count(dumpFolder(t, "Claude"), "Cleanup instructions"); n != 2 {
+	if n := len(withSubject(t, draftBox, "Claude", "Cleanup instructions")); n != 2 {
 		t.Errorf("%d instructions messages in Claude, want the flagged one and the newest:\n%s", n, dumpFolder(t, "Claude"))
 	}
 
