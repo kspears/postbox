@@ -30,7 +30,7 @@ passkey-test:
     python3 -m http.server 8027 --bind 127.0.0.1 --directory tools/passkey-prf
 
 # Full CI gate: lint, unit tests, build, then the integration and browser tests
-check: lint test build stack-test
+check: lint test iac-pin-test build stack-test
 
 # Run the Go unit tests
 test *args:
@@ -43,6 +43,10 @@ lint:
     pnpm --dir web run check
     pnpm --dir web run lint
     pnpm --dir e2e run check
+
+# Test the release workflow's script that opens the kspears/iac pin pull request
+iac-pin-test:
+    python3 -m unittest discover -s .github/scripts
 
 # Report known vulnerabilities in the Go code that is actually reached (scheduled in CI)
 vuln:

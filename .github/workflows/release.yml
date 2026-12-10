@@ -2,7 +2,8 @@ name: release
 
 # A version tag (v1.0.0) runs the full check, then publishes the image for linux/amd64 and
 # linux/arm64 to ghcr.io/<owner>/postbox, tagged with the version and its major.minor (no
-# "latest"). Nothing else publishes.
+# "latest"). Nothing else publishes. Then it opens the kspears/iac pull request that pins the
+# new image (.github/scripts/iac_pin.py); merging and deploying it stay by hand.
 on:
   push:
     tags: ['v*.*.*']
@@ -20,6 +21,8 @@ jobs:
     permissions:
       contents: read
       packages: write
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -37,7 +40,8 @@ jobs:
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
       # The Dockerfile cross-compiles in its build stages, so no emulation is needed.
-      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+      - id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           platforms: linux/amd64,linux/arm64
@@ -46,3 +50,28 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+  # IAC_PIN_TOKEN is a fine-grained token for kspears/iac only, with Contents and Pull requests
+  # read and write. Without it the job skips with a notice, and the pin is made by hand.
+  iac-pin:
+    needs: image
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # the commits since the previous pin's tag describe the release
+          persist-credentials: false
+      - name: Open the kspears/iac pin pull request
+        env:
+          IAC_PIN_TOKEN: ${{ secrets.IAC_PIN_TOKEN }}
+          DIGEST: ${{ needs.image.outputs.digest }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [ -z "$IAC_PIN_TOKEN" ]; then
+            echo "::notice::IAC_PIN_TOKEN is not set, so no kspears/iac pin pull request was opened."
+            exit 0
+          fi
+          .github/scripts/iac_pin.py --version "${GITHUB_REF_NAME#v}" --digest "$DIGEST" --run-url "$RUN_URL"
