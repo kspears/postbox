@@ -124,3 +124,37 @@ test('criterion 11: new mail appears without a reload and opening it marks it re
   if (before > 0) await expect(shown(before)).toBeVisible();
   else await expect(shown(0)).toHaveCount(0);
 });
+
+test('criterion 11: mail announced while the list is loading still appears', async ({ page, context }) => {
+  await signIn(page, reader, seedPassword());
+  await expectInbox(page);
+
+  // In a second tab, the list's first page is read from the server before the mail arrives,
+  // and reaches the tab only after the arrival has been announced to it.
+  const tab = await context.newPage();
+  let taken!: () => void;
+  const snapshot = new Promise<void>((resolve) => (taken = resolve));
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => (release = resolve));
+  await tab.route('**/api/conversations?*', async (route) => {
+    const response = await route.fetch();
+    taken();
+    await held;
+    await route.fulfill({ response });
+  }, { times: 1 });
+  await tab.goto('/');
+  await snapshot;
+
+  // An announcement makes the tab ask for the folder counts again; only one made after the
+  // arrival can count it.
+  const inboxUnread = (body: unknown) =>
+    (body as { folders: { name: string; unread: number }[] }).folders.find((f) => f.name === 'INBOX')?.unread ?? 0;
+  const before = inboxUnread(await (await page.request.get('/api/folders')).json());
+  const announced = tab.waitForResponse(async (r) => r.url().endsWith('/api/folders') && inboxUnread(await r.json()) > before);
+  const subject = `During load ${Date.now()}`;
+  await deliver(reader, subject, 'This arrived while the list was loading.');
+  await announced;
+  release();
+  // Well inside the tab's one-minute refresh, so only the announcement can bring it.
+  await expect(rows(tab).filter({ hasText: subject })).toHaveCount(1, { timeout: 10_000 });
+});
