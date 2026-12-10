@@ -46,7 +46,7 @@ lint:
 
 # Test the release workflow's script that opens the kspears/iac pin pull request
 iac-pin-test:
-    python3 -m unittest discover -s .github/scripts
+    python3 -B -m unittest discover -s .github/scripts
 
 # Report known vulnerabilities in the Go code that is actually reached (scheduled in CI)
 vuln:

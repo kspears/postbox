@@ -11,7 +11,9 @@ It commits that one file to a new branch, chore/postbox-<version>, and opens a p
 request. It never merges and never deploys.
 
 Re-running it for the same version opens nothing new: an existing pull request for the
-branch, or iac main already pinning the image, ends the run with a notice.
+branch, or iac main already pinning the image or a later version, ends the run with a
+notice. A rebuilt image (a new digest for a version already pinned or in a pull request)
+fails the run instead, since the pin to ship is then a decision.
 
 The token comes from IAC_PIN_TOKEN: a fine-grained token for kspears/iac alone, with
 Contents and Pull requests read and write.
@@ -92,14 +94,32 @@ def repin(text, new_ref, sentence):
     return "\n".join(new), replaced.strip()
 
 
-def prepare(text, version, digest, ref, date):
-    """Return (new core.yml, old pin, replaced release text, commits since the old pin)."""
+def pinned_version(text):
     old = REF_RE.fullmatch(current_pin(text))
     if not old:
         raise Refused(f"the current pin is not {IMAGE}:<version>@sha256:<digest>")
-    changes = commits(old.group(1), ref)
+    return old.group(1)
+
+
+def semver_key(version):
+    """Sort key with semver precedence: 1.0.0-beta.9 < 1.0.0-beta.10 < 1.0.0."""
+    core, _, pre = version.partition("-")
+    numbers = tuple(int(n) for n in core.split("."))
+    if not pre:
+        return numbers, 1, ()
+    return numbers, 0, tuple((0, int(p), "") if p.isdigit() else (1, 0, p) for p in pre.split("."))
+
+
+def prepare(text, version, digest, ref, date):
+    """Return (new core.yml, old pin, replaced text, commits since the old pin, needs)."""
+    old_version = pinned_version(text)
+    changes, complete = commits(old_version, ref)
+    needs = [] if complete else [
+        f"**The previous pin's tag, v{old_version}, is not in {POSTBOX}**, so the release text "
+        "and the commit list cover only the release commit. Check what else changed."
+    ]
     new_text, replaced = repin(text, f"{IMAGE}:{version}@{digest}", describe(version, date, changes))
-    return new_text, old.group(0), replaced, changes
+    return new_text, current_pin(text), replaced, changes, needs
 
 
 def git(*args):
@@ -107,19 +127,28 @@ def git(*args):
 
 
 def commits(old_version, ref):
-    """(sha, author, subject) for each commit from the old pin's tag to ref, oldest first."""
+    """(sha, author, subject) for each commit from the old pin's tag to ref, oldest first,
+    and whether that tag was found (without it, only ref's own commit)."""
     old_tag = f"refs/tags/v{old_version}"
-    if subprocess.run(["git", "rev-parse", "-q", "--verify", old_tag], capture_output=True).returncode:
-        span = ["-1", ref]
-    else:
-        span = [f"{old_tag}..{ref}"]
+    found = subprocess.run(["git", "rev-parse", "-q", "--verify", old_tag], capture_output=True).returncode == 0
+    span = [f"{old_tag}..{ref}"] if found else ["-1", ref]
     out = git("log", "--reverse", "--format=%H%x09%an%x09%s", *span)
-    return [tuple(line.split("\t", 2)) for line in out.splitlines()]
+    return [tuple(line.split("\t", 2)) for line in out.splitlines()], found
+
+
+def link_prs(subject):
+    """Point a squash merge's trailing (#N) at postbox, not the repo the text lands in."""
+    return re.sub(r" \(#(\d+)\)$", rf" ({POSTBOX}#\1)", subject)
+
+
+def lowercase_first(subject):
+    """'Add the MCP tools' -> 'add the MCP tools'; leaves 'MCP ...' alone."""
+    return subject[0].lower() + subject[1:] if subject[1:2].islower() else subject
 
 
 def describe(version, date, changes):
     """The release sentence for core.yml: what changed, dependency bumps counted, not named."""
-    ours = [re.sub(r" \(#(\d+)\)$", rf" ({POSTBOX}#\1)", s) for _, a, s in changes if not a.endswith("[bot]")]
+    ours = [lowercase_first(link_prs(s)) for _, a, s in changes if not a.endswith("[bot]")]
     bots = len(changes) - len(ours)
     if bots:
         ours.append(f"{bots} dependency update" + ("s" if bots > 1 else ""))
@@ -127,24 +156,27 @@ def describe(version, date, changes):
     return f"{SENTENCE}{version} ({date}): {summary.rstrip('.')}."
 
 
-def body(version, new_ref, old_ref, replaced, changes, run_url, registry):
+def body(version, new_ref, old_ref, replaced, changes, run_url, registry, needs):
     tag_url = f"https://github.com/{POSTBOX}/releases/tag/v{version}"
-    listed = "\n".join(f"- {POSTBOX}@{sha[:7]} {s} ({a})" for sha, a, s in changes) or "- none"
+    # "@" as an entity, so a subject such as "Bump @types/node" mentions no one.
+    listed = "\n".join(
+        f"- {POSTBOX}@{sha[:7]} {link_prs(s).replace('@', '&#64;')} ({a})" for sha, a, s in changes
+    ) or "- none"
+    asks = "\n".join(f"{n + 1}. {item}" for n, item in enumerate(needs)) or "Nothing. Safe to review at skim depth."
     return f"""\
-Moves the Postbox pin to {version}, published by the [postbox release run]({run_url}). Nothing changes on the mail server until this merges and `ansible/mail.yaml` runs from an up-to-date `main`.
+Moves the Postbox pin to {version}, published by the [postbox release run]({run_url}). Nothing changes on the mail server until this merges and `ansible/mail.yaml` runs from an up-to-date `main`. The workflow cannot tell whether the release needs configuration or `assert.yml` floor changes here, so check the commits below; those stay hand edits in a separate pull request.
 
-Review level: Light. One image pin in declarative config, written by the postbox release workflow; no automated review pass ran on it. Floor changes in `assert.yml` stay a hand edit and are not part of this pull request.
+Review level: Light, one image pin in declarative config. The postbox release workflow opened this pull request, so your review is its only pass.
 
 ## Needs your call
 
-Nothing. Safe to review at skim depth.
+{asks}
 
 - **Release:** [{POSTBOX} v{version}]({tag_url}) (the GitHub release page exists only once it is made by hand).
-- **The release sentence was rewritten from commit subjects.** It replaced this text about the old pin. Anything in it that still holds belongs before "postbox moved to", which the workflow keeps:
+- **To scan the new image before merging:** `gh workflow run scan --repo {IAC} --ref chore/postbox-{version}`.
+- **Replaced release text,** about the old pin. Anything in it that still holds belongs before "postbox moved to" in that comment, which the workflow keeps:
 
   > {replaced}
-
-- **To scan the new image before merging:** `gh workflow run scan --repo {IAC} --ref chore/postbox-{version}`.
 
 <details><summary>Commits since the previous pin</summary>
 
@@ -163,8 +195,11 @@ Nothing. Safe to review at skim depth.
 def check_registry(version, digest):
     """Confirm the tag resolves to digest for an anonymous puller, as the mail server pulls."""
     repo = IMAGE.removeprefix("ghcr.io/")
-    with urllib.request.urlopen(f"https://ghcr.io/token?scope=repository:{repo}:pull", timeout=30) as r:
-        token = json.load(r)["token"]
+    try:
+        with urllib.request.urlopen(f"https://ghcr.io/token?scope=repository:{repo}:pull", timeout=30) as r:
+            token = json.load(r)["token"]
+    except urllib.error.URLError as e:
+        sys.exit(f"ghcr.io refused an anonymous pull token for {repo} ({e}). Is the package public?")
     accept = "application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json"
     for ref in (version, digest):
         req = urllib.request.Request(
@@ -172,8 +207,11 @@ def check_registry(version, digest):
             method="HEAD",
             headers={"Authorization": f"Bearer {token}", "Accept": accept},
         )
-        with urllib.request.urlopen(req, timeout=30) as r:
-            got = r.headers["Docker-Content-Digest"]
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r:
+                got = r.headers["Docker-Content-Digest"]
+        except urllib.error.URLError as e:
+            sys.exit(f"An anonymous pull of {IMAGE}:{ref} failed ({e}). The mail server pulls the same way: is the package public?")
         if got != digest:
             sys.exit(f"{IMAGE}:{ref} resolves to {got}, not the release run's {digest}")
     return f"`{IMAGE}:{version}` and the digest both resolve to `{digest}` for an anonymous puller (ghcr.io manifest HEAD, HTTP 200), as the mail server pulls."
@@ -197,7 +235,12 @@ def api(token, method, path, data=None, missing_ok=False):
     except urllib.error.HTTPError as e:
         if e.code == 404 and missing_ok:
             return None
-        sys.exit(f"GitHub API {method} {path}: HTTP {e.code}: {e.read().decode(errors='replace')[:500]}")
+        # Only GitHub's one-line message: this log is public, and the repo is private.
+        try:
+            message = json.load(e).get("message", "")
+        except ValueError:
+            message = ""
+        sys.exit(f"GitHub API {method} {path}: HTTP {e.code} {message}. Check that IAC_PIN_TOKEN has not expired and still has Contents and Pull requests write on {IAC}.")
 
 
 def read_core(token, ref):
@@ -210,45 +253,63 @@ def open_pr(args, token):
     new_ref = f"{IMAGE}:{args.version}@{args.digest}"
     owner = IAC.split("/")[0]
     head = urllib.parse.quote(f"{owner}:{branch}", safe="")
+    rebuilt = f"{IMAGE}:{args.version} was rebuilt as {args.digest}"
 
     prs = api(token, "GET", f"/repos/{IAC}/pulls?state=all&head={head}")
     if prs:
         pr = prs[0]
         state = "merged" if pr["merged_at"] else pr["state"]
+        if pr["state"] == "open" and current_pin(read_core(token, branch)[0]) != new_ref:
+            sys.exit(f"{pr['html_url']} pins an earlier build, but {rebuilt}. Put the digest to ship in that pull request by hand.")
         print(f"::notice::{IAC} already has {pr['html_url']} ({state}) for {branch}; nothing opened.")
-        if pr["state"] == "open":
-            pinned = current_pin(read_core(token, branch)[0])
-            if pinned != new_ref:
-                print(f"::warning::That pull request pins {pinned}, not this run's {new_ref}. Update it by hand if the new digest is the one to ship.")
         return
 
     main_sha = api(token, "GET", f"/repos/{IAC}/git/ref/heads/main")["object"]["sha"]
     text, blob = read_core(token, main_sha)
-    if current_pin(text) == new_ref:
+    pinned = current_pin(text)
+    if pinned == new_ref:
         print(f"::notice::{IAC} main already pins {new_ref}; nothing opened.")
         return
+    old_version = pinned_version(text)
+    if semver_key(args.version) == semver_key(old_version):
+        sys.exit(f"{IAC} main pins {pinned}, but {rebuilt}. Pin the digest to ship by hand.")
+    if semver_key(args.version) < semver_key(old_version):
+        print(f"::notice::{IAC} main pins {old_version}, later than {args.version}; nothing opened.")
+        return
 
-    new_text, old_ref, replaced, changes = prepare(text, args.version, args.digest, args.ref, args.date)
+    new_text, old_ref, replaced, changes, needs = prepare(text, args.version, args.digest, args.ref, args.date)
     registry = check_registry(args.version, args.digest)
+    for other in api(token, "GET", f"/repos/{IAC}/pulls?state=open&per_page=100"):
+        if other["head"]["ref"].startswith("chore/postbox-"):
+            needs.append(
+                f"**{other['html_url']} also moves the Postbox pin.** Merge one and close the other: "
+                "whichever merges second conflicts, and its previous pin and release text would be wrong."
+            )
 
-    if api(token, "GET", f"/repos/{IAC}/git/ref/heads/{branch}", missing_ok=True):
-        pinned = current_pin(read_core(token, branch)[0])
-        if pinned != new_ref:
-            sys.exit(f"{IAC} branch {branch} exists with no pull request and pins {pinned}. Delete the branch, then re-run this job.")
-    else:
-        api(token, "POST", f"/repos/{IAC}/git/refs", {"ref": f"refs/heads/{branch}", "sha": main_sha})
+    def commit(onto_blob):
         api(token, "PUT", f"/repos/{IAC}/contents/{CORE}", {
             "message": f"Move Postbox to {args.version}\n\nPins {new_ref}\nfrom {args.run_url}\n",
             "content": base64.b64encode(new_text.encode()).decode(),
-            "sha": blob,
+            "sha": onto_blob,
             "branch": branch,
         })
+
+    if api(token, "GET", f"/repos/{IAC}/git/ref/heads/{branch}", missing_ok=True):
+        # Left by an earlier run that stopped before opening the pull request.
+        branch_text, branch_blob = read_core(token, branch)
+        if branch_text == text:
+            commit(branch_blob)
+        elif current_pin(branch_text) != new_ref:
+            sys.exit(f"{IAC} branch {branch} exists with no pull request and other changes. Delete the branch, then re-run this job.")
+    else:
+        api(token, "POST", f"/repos/{IAC}/git/refs", {"ref": f"refs/heads/{branch}", "sha": main_sha})
+        commit(blob)
 
     pr = api(token, "POST", f"/repos/{IAC}/pulls", {
         "title": f"Move Postbox to {args.version}",
         "head": branch,
         "base": "main",
-        "body": body(args.version, new_ref, old_ref, replaced, changes, args.run_url, registry),
+        "body": body(args.version, new_ref, old_ref, replaced, changes, args.run_url, registry, needs),
     })
     print(f"::notice::Opened {pr['html_url']}")
 
@@ -274,12 +335,12 @@ def main():
             with open(args.dry_run) as f:
                 text = f.read()
             new_ref = f"{IMAGE}:{args.version}@{args.digest}"
-            new_text, old_ref, replaced, changes = prepare(text, args.version, args.digest, args.ref, args.date)
+            new_text, old_ref, replaced, changes, needs = prepare(text, args.version, args.digest, args.ref, args.date)
             sys.stdout.writelines(difflib.unified_diff(
                 text.splitlines(True), new_text.splitlines(True), f"a/{CORE}", f"b/{CORE}"))
             print("\n----- pull request body -----\n")
             print(body(args.version, new_ref, old_ref, replaced, changes, args.run_url,
-                       "(dry run: the registry was not checked)"))
+                       "(dry run: the registry was not checked)", needs))
             return
 
         token = os.environ.get("IAC_PIN_TOKEN")

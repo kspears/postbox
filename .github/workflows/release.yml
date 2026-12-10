@@ -52,9 +52,12 @@ jobs:
           cache-to: type=gha,mode=max
 
   # IAC_PIN_TOKEN is a fine-grained token for kspears/iac only, with Contents and Pull requests
-  # read and write. Without it the job skips with a notice, and the pin is made by hand.
+  # read and write. It is a secret of the iac-pin environment, which admits only v* tags, so no
+  # branch's workflow can read it. Without it the job skips with a notice, and the pin is made
+  # by hand.
   iac-pin:
     needs: image
+    environment: iac-pin
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
