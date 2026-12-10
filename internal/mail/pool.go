@@ -38,10 +38,9 @@ const maxAge = 10 * time.Minute
 type Pool struct {
 	server *Server
 	now    func() time.Time
-	// pairs keys connections by account and password together, for a program whose callers
-	// each hold a password of their own for the same account (see NewPairPool). program is
-	// then the name it logs in with.
-	pairs   bool
+	// program is set only by NewPairPool: connections are then keyed by account and password
+	// together, for a program whose callers each hold a password of their own for the same
+	// account, and program is the name it logs in with.
 	program string
 
 	mu       sync.Mutex
@@ -76,7 +75,7 @@ func NewPool(ctx context.Context, server *Server, now func() time.Time) *Pool {
 // made-up address in place of the caller's (LoginAs). A pair's entry is dropped once it has no connections and no requests, so
 // wrong passwords leave nothing behind.
 func NewPairPool(ctx context.Context, server *Server, now func() time.Time, program string) *Pool {
-	p := &Pool{server: server, now: now, pairs: true, program: program, accounts: map[string]*accountConns{}}
+	p := &Pool{server: server, now: now, program: program, accounts: map[string]*accountConns{}}
 	go p.closeIdle(ctx)
 	return p
 }
@@ -93,7 +92,7 @@ type Conn struct {
 
 // key names the pool entry for account and the password with this SHA-256.
 func (p *Pool) key(account string, password [32]byte) string {
-	if !p.pairs {
+	if p.program == "" {
 		return account
 	}
 	return account + "\x00" + hex.EncodeToString(password[:])
@@ -101,7 +100,7 @@ func (p *Pool) key(account string, password [32]byte) string {
 
 // login logs in the way this pool's kind of program does.
 func (p *Pool) login(ctx context.Context, clientIP netip.Addr, account, password string) (*imapclient.Client, error) {
-	if p.pairs {
+	if p.program != "" {
 		return p.server.LoginAs(ctx, p.program, account, password)
 	}
 	return p.server.Login(ctx, clientIP, account, password)
@@ -234,7 +233,7 @@ func (p *Pool) sweep() {
 			}
 		}
 		a.idle = kept
-		if p.pairs && a.users == 0 && len(a.idle) == 0 {
+		if p.program != "" && a.users == 0 && len(a.idle) == 0 {
 			delete(p.accounts, key)
 		}
 	}

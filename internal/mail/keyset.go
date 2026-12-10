@@ -1,9 +1,7 @@
 package mail
 
 import (
-	"bytes"
 	"cmp"
-	"io"
 	"slices"
 	"strings"
 	"time"
@@ -115,16 +113,11 @@ func (c *Conn) AnsweredIn(sent string, ids []string) (map[string]bool, error) {
 	}
 	var hits []imap.UID
 	for batch := range slices.Chunk(ids, 20) {
-		var criteria *imap.SearchCriteria
-		for _, id := range batch {
-			one := imap.SearchCriteria{Header: []imap.SearchCriteriaHeaderField{{Key: "In-Reply-To", Value: "<" + id + ">"}}}
-			if criteria == nil {
-				criteria = &one
-				continue
-			}
-			criteria = &imap.SearchCriteria{Or: [][2]imap.SearchCriteria{{*criteria, one}}}
+		bracketed := make([]string, len(batch))
+		for i, id := range batch {
+			bracketed[i] = "<" + id + ">"
 		}
-		found, err := c.UIDSearch(criteria, nil).Wait()
+		found, err := c.UIDSearch(anyHeader([]string{"In-Reply-To"}, bracketed), nil).Wait()
 		if err != nil {
 			return nil, err
 		}
@@ -165,28 +158,17 @@ func (m Message) MessageID() string { return m.messageID }
 // whether it is HTML. It reads at most maxBodyBytes and never marks the message read. It
 // reports ErrNotFound when the message is gone; a message with no body part has empty text.
 func (c *Conn) BodySource(folder string, uid imap.UID) (text string, html bool, err error) {
-	if _, err := c.Client.Select(folder, nil).Wait(); err != nil {
+	l, err := c.bodyLayout(folder, uid)
+	if err != nil || l.bodyPart == nil {
 		return "", false, err
-	}
-	bufs, err := c.Fetch(imap.UIDSetNum(uid), &imap.FetchOptions{UID: true, BodyStructure: &imap.FetchItemBodyStructure{Extended: true}}).Collect()
-	if err != nil {
-		return "", false, err
-	}
-	if len(bufs) == 0 {
-		return "", false, ErrNotFound
-	}
-	l := plan(bufs[0].BodyStructure)
-	if l.bodyPart == nil {
-		return "", false, nil
 	}
 	body := section(l.body, maxBodyBytes)
-	bufs, err = c.Fetch(imap.UIDSetNum(uid), &imap.FetchOptions{UID: true, BodySection: []*imap.FetchItemBodySection{body}}).Collect()
+	bufs, err := c.Fetch(imap.UIDSetNum(uid), &imap.FetchOptions{UID: true, BodySection: []*imap.FetchItemBodySection{body}}).Collect()
 	if err != nil {
 		return "", false, err
 	}
 	if len(bufs) == 0 {
 		return "", false, ErrNotFound
 	}
-	raw, _ := io.ReadAll(textDecoder(bytes.NewReader(bufs[0].FindBodySection(body)), l.bodyPart))
-	return strings.ToValidUTF8(string(raw), "�"), strings.EqualFold(l.bodyPart.Subtype, "html"), nil
+	return decodeBody(bufs[0].FindBodySection(body), l.bodyPart), strings.EqualFold(l.bodyPart.Subtype, "html"), nil
 }

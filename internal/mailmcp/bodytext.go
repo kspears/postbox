@@ -22,7 +22,10 @@ func bodyText(source string, html bool) string {
 	if !html {
 		return strings.TrimSpace(source)
 	}
-	res := render.HTML(unhideAttribute(source), render.Options{})
+	if strings.Contains(strings.ToLower(source), "hidden") {
+		source = unhideAttribute(source)
+	}
+	res := render.HTML(source, render.Options{})
 	return compose.VisibleText(res.HTML, res.CSS)
 }
 

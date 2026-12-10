@@ -8,6 +8,8 @@ import (
 	"slices"
 	"sync"
 	"time"
+
+	"github.com/kspears/postbox/internal/clientip"
 )
 
 // The sign-in limits, Postbox's own figures (spec, "Sign-in"). Only logins the mail server
@@ -64,16 +66,6 @@ func (t *throttle) pair(mailbox, password string) [32]byte {
 	return out
 }
 
-// callerKey is the address the per-caller limit counts against. An IPv6 address counts as its
-// /64, because one connection is given a whole /64 and could use a fresh address each time.
-func callerKey(ip netip.Addr) string {
-	ip = ip.Unmap().WithZone("")
-	if ip.Is6() {
-		return netip.PrefixFrom(ip, 64).Masked().String()
-	}
-	return ip.String()
-}
-
 // attempt is one admitted sign-in, to be closed with done.
 type attempt struct {
 	t               *throttle
@@ -87,36 +79,37 @@ type attempt struct {
 func (t *throttle) admit(mailbox string, caller netip.Addr, pair [32]byte) (*attempt, bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	a := &attempt{t: t, mailbox: mailbox, caller: callerKey(caller), pair: pair}
+	a := &attempt{t: t, mailbox: mailbox, caller: clientip.Key(caller), pair: pair}
 	if _, ok := t.good[pair]; ok {
 		a.good = true
 		return a, true
 	}
 	now := t.now()
-	m, mok := t.mailbox[a.mailbox]
-	c, cok := t.caller[a.caller]
-	if (!mok || !cok) && len(t.mailbox)+len(t.caller) >= maxThrottleEntries {
-		t.sweepLocked(now)
-		m, mok = t.mailbox[a.mailbox]
-		c, cok = t.caller[a.caller]
-		if (!mok || !cok) && len(t.mailbox)+len(t.caller) >= maxThrottleEntries {
-			return nil, false
-		}
-	}
-	if !mok {
-		m = &window{}
-		t.mailbox[a.mailbox] = m
-	}
-	if !cok {
-		c = &window{}
-		t.caller[a.caller] = c
-	}
-	if m.blocked(now, perMailboxFails) || c.blocked(now, perCallerFails) {
+	m := t.windowLocked(t.mailbox, a.mailbox, now)
+	c := t.windowLocked(t.caller, a.caller, now)
+	if m == nil || c == nil || m.blocked(now, perMailboxFails) || c.blocked(now, perCallerFails) {
 		return nil, false
 	}
 	m.inFlight++
 	c.inFlight++
 	return a, true
+}
+
+// windowLocked returns key's window in m, making one if the maps have room after a sweep, or nil
+// when they are full.
+func (t *throttle) windowLocked(m map[string]*window, key string, now time.Time) *window {
+	if w := m[key]; w != nil {
+		return w
+	}
+	if len(t.mailbox)+len(t.caller) >= maxThrottleEntries {
+		t.sweepLocked(now)
+		if len(t.mailbox)+len(t.caller) >= maxThrottleEntries {
+			return nil
+		}
+	}
+	w := &window{}
+	m[key] = w
+	return w
 }
 
 // blocked reports whether one more attempt would pass the limit.
@@ -175,24 +168,16 @@ func (a *attempt) done(outcome int) {
 func (t *throttle) refusedLater(mailbox string, caller netip.Addr, pair [32]byte) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	t.refusedLocked(t.now(), mailbox, callerKey(caller), pair)
+	t.refusedLocked(t.now(), mailbox, clientip.Key(caller), pair)
 }
 
 func (t *throttle) refusedLocked(now time.Time, mailbox, caller string, pair [32]byte) {
 	delete(t.good, pair)
-	if w := t.mailbox[mailbox]; w != nil {
+	if w := t.windowLocked(t.mailbox, mailbox, now); w != nil {
 		w.fail(now, perMailboxFails)
-	} else if len(t.mailbox)+len(t.caller) < maxThrottleEntries {
-		w = &window{}
-		w.fail(now, perMailboxFails)
-		t.mailbox[mailbox] = w
 	}
-	if w := t.caller[caller]; w != nil {
+	if w := t.windowLocked(t.caller, caller, now); w != nil {
 		w.fail(now, perCallerFails)
-	} else if len(t.mailbox)+len(t.caller) < maxThrottleEntries {
-		w = &window{}
-		w.fail(now, perCallerFails)
-		t.caller[caller] = w
 	}
 }
 

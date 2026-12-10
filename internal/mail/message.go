@@ -238,6 +238,22 @@ func people(addrs []imap.Address) []Person {
 	return out
 }
 
+// anyHeader matches a message with any of values in any of fields.
+func anyHeader(fields, values []string) *imap.SearchCriteria {
+	var criteria *imap.SearchCriteria
+	for _, v := range values {
+		for _, field := range fields {
+			one := imap.SearchCriteria{Header: []imap.SearchCriteriaHeaderField{{Key: field, Value: v}}}
+			if criteria == nil {
+				criteria = &one
+				continue
+			}
+			criteria = &imap.SearchCriteria{Or: [][2]imap.SearchCriteria{{*criteria, one}}}
+		}
+	}
+	return criteria
+}
+
 // repliesIn finds, in the Sent folder, messages that answer any message of the conversation.
 func (c *Conn) repliesIn(sent string, msgs []Message) ([]Message, error) {
 	var ids []string
@@ -254,17 +270,7 @@ func (c *Conn) repliesIn(sent string, msgs []Message) ([]Message, error) {
 	if len(ids) > 20 {
 		ids = ids[len(ids)-20:]
 	}
-	var criteria *imap.SearchCriteria
-	for _, id := range ids {
-		for _, field := range []string{"In-Reply-To", "References"} {
-			one := imap.SearchCriteria{Header: []imap.SearchCriteriaHeaderField{{Key: field, Value: id}}}
-			if criteria == nil {
-				criteria = &one
-				continue
-			}
-			criteria = &imap.SearchCriteria{Or: [][2]imap.SearchCriteria{{*criteria, one}}}
-		}
-	}
+	criteria := anyHeader([]string{"In-Reply-To", "References"}, ids)
 
 	if _, err := c.Client.Select(sent, nil).Wait(); err != nil {
 		if isClientNo(err) {
@@ -285,19 +291,9 @@ func (c *Conn) repliesIn(sent string, msgs []Message) ([]Message, error) {
 
 // Body renders one message's body. It reports ErrNotFound when the message is gone.
 func (c *Conn) Body(folder string, uid imap.UID, remoteImages bool) (render.Result, error) {
-	if _, err := c.Client.Select(folder, nil).Wait(); err != nil {
+	l, err := c.bodyLayout(folder, uid)
+	if err != nil || l.bodyPart == nil {
 		return render.Result{}, err
-	}
-	bufs, err := c.Fetch(imap.UIDSetNum(uid), &imap.FetchOptions{UID: true, BodyStructure: &imap.FetchItemBodyStructure{Extended: true}}).Collect()
-	if err != nil {
-		return render.Result{}, err
-	}
-	if len(bufs) == 0 {
-		return render.Result{}, ErrNotFound
-	}
-	l := plan(bufs[0].BodyStructure)
-	if l.bodyPart == nil {
-		return render.Result{}, nil
 	}
 
 	body := section(l.body, maxBodyBytes)
@@ -312,7 +308,7 @@ func (c *Conn) Body(folder string, uid imap.UID, remoteImages bool) (render.Resu
 		inline[id] = section(p.path, int64(p.part.Size)+1)
 		sections = append(sections, inline[id])
 	}
-	bufs, err = c.Fetch(imap.UIDSetNum(uid), &imap.FetchOptions{UID: true, BodySection: sections}).Collect()
+	bufs, err := c.Fetch(imap.UIDSetNum(uid), &imap.FetchOptions{UID: true, BodySection: sections}).Collect()
 	if err != nil {
 		return render.Result{}, err
 	}
@@ -328,11 +324,33 @@ func (c *Conn) Body(folder string, uid imap.UID, remoteImages bool) (render.Resu
 			opts.Inline[id] = "data:" + strings.ToLower(p.MediaType()) + ";base64," + base64.StdEncoding.EncodeToString(data)
 		}
 	}
-	text, _ := io.ReadAll(textDecoder(bytes.NewReader(bufs[0].FindBodySection(body)), l.bodyPart))
+	text := decodeBody(bufs[0].FindBodySection(body), l.bodyPart)
 	if strings.EqualFold(l.bodyPart.Subtype, "html") {
-		return render.HTML(strings.ToValidUTF8(string(text), "�"), opts), nil
+		return render.HTML(text, opts), nil
 	}
-	return render.Text(strings.ToValidUTF8(string(text), "�")), nil
+	return render.Text(text), nil
+}
+
+// bodyLayout selects folder and plans what uid's structure says to show. It reports
+// ErrNotFound when the message is gone.
+func (c *Conn) bodyLayout(folder string, uid imap.UID) (layout, error) {
+	if _, err := c.Client.Select(folder, nil).Wait(); err != nil {
+		return layout{}, err
+	}
+	bufs, err := c.Fetch(imap.UIDSetNum(uid), &imap.FetchOptions{UID: true, BodyStructure: &imap.FetchItemBodyStructure{Extended: true}}).Collect()
+	if err != nil {
+		return layout{}, err
+	}
+	if len(bufs) == 0 {
+		return layout{}, ErrNotFound
+	}
+	return plan(bufs[0].BodyStructure), nil
+}
+
+// decodeBody decodes a fetched body part to valid UTF-8.
+func decodeBody(raw []byte, part *imap.BodyStructureSinglePart) string {
+	text, _ := io.ReadAll(textDecoder(bytes.NewReader(raw), part))
+	return strings.ToValidUTF8(string(text), "�")
 }
 
 // decoder undoes a part's Content-Transfer-Encoding.

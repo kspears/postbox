@@ -4,17 +4,16 @@ import (
 	"context"
 	"errors"
 	"log"
-	"net"
 	"net/http"
 	"net/mail"
 	"net/netip"
 	"net/url"
-	"regexp"
 	"strings"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/kspears/postbox/internal/clientip"
 	pbmail "github.com/kspears/postbox/internal/mail"
 )
 
@@ -27,9 +26,6 @@ const (
 	msgUnreachable    = "The mail server is not answering. Try again shortly."
 	msgThrottled      = "Too many attempts. Try again in 15 minutes."
 )
-
-// appPasswordForm is the form mailctl gives every app password.
-var appPasswordForm = regexp.MustCompile(`^[a-z]{4}(-[a-z]{4}){3}$`)
 
 // The largest MCP request body accepted. Tool arguments are small; the longest is the
 // cleanup instructions at 5,000 characters.
@@ -78,7 +74,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		plain(w, http.StatusMethodNotAllowed, "Use POST.")
 		return
 	}
-	caller := h.callerIP(r)
+	caller := clientip.From(r, h.cfg.ClientIPHeader, h.cfg.TrustedProxy)
 	scheme, password, _ := strings.Cut(r.Header.Get("Authorization"), " ")
 	password = strings.TrimSpace(password)
 	if !strings.EqualFold(scheme, "Bearer") || password == "" {
@@ -86,26 +82,23 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		plain(w, http.StatusUnauthorized, msgNoBearer)
 		return
 	}
-	if !appPasswordForm.MatchString(password) {
+	if !pbmail.IsAppPasswordForm(password) {
 		h.logf(caller, mailbox, "sign-in", "not an app password")
 		plain(w, http.StatusUnauthorized, msgNotAppPassword)
 		return
 	}
 
 	sess := &session{mailbox: mailbox, password: password, caller: caller}
-	switch outcome := h.signIn(r.Context(), sess); outcome {
-	case "":
-	case "blocked":
+	if outcome := h.signIn(r.Context(), sess); outcome != "" {
 		h.logf(caller, mailbox, "sign-in", outcome)
-		plain(w, http.StatusTooManyRequests, msgThrottled)
-		return
-	case "refused":
-		h.logf(caller, mailbox, "sign-in", outcome)
-		plain(w, http.StatusUnauthorized, msgRefused)
-		return
-	default:
-		h.logf(caller, mailbox, "sign-in", outcome)
-		plain(w, http.StatusServiceUnavailable, msgUnreachable)
+		switch outcome {
+		case "blocked":
+			plain(w, http.StatusTooManyRequests, msgThrottled)
+		case "refused":
+			plain(w, http.StatusUnauthorized, msgRefused)
+		default:
+			plain(w, http.StatusServiceUnavailable, msgUnreachable)
+		}
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxBody)
@@ -167,29 +160,6 @@ func printableASCII(v string) bool {
 		}
 	}
 	return true
-}
-
-// callerIP is the caller's address: the proxy's header when one is configured and the
-// connection comes from the trusted proxy, otherwise the connection's. The rightmost entry is
-// used because a proxy appends the address it saw.
-func (h *Handler) callerIP(r *http.Request) netip.Addr {
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		host = r.RemoteAddr
-	}
-	peer, _ := netip.ParseAddr(host)
-	peer = peer.Unmap().WithZone("")
-	if h.cfg.ClientIPHeader == "" || peer != h.cfg.TrustedProxy {
-		return peer
-	}
-	if v := r.Header.Values(h.cfg.ClientIPHeader); len(v) > 0 {
-		last := v[len(v)-1]
-		last = strings.TrimSpace(last[strings.LastIndexByte(last, ',')+1:])
-		if ip, err := netip.ParseAddr(last); err == nil {
-			return ip.Unmap().WithZone("")
-		}
-	}
-	return peer
 }
 
 // logf writes the process log line: caller, mailbox, what was asked and how it ended. Never a

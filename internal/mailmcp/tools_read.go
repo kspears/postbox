@@ -8,7 +8,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/emersion/go-imap/v2"
 
@@ -26,9 +25,6 @@ const (
 
 // msgOwnFolder answers a request for the server's folder or one of its own messages.
 const msgOwnFolder = "That folder belongs to the server. Use activity or get_instructions."
-
-// maxQuery caps a search's text, as Postbox's own search does.
-const maxQuery = 500
 
 // maxUIDs is how many messages one call may name.
 const maxUIDs = 50
@@ -139,9 +135,21 @@ func answeredIn(c *pbmail.Conn, folder string, convs []pbmail.Conversation) (map
 	}
 	var ids []string
 	for _, conv := range convs {
-		ids = append(ids, conv.MessageIDs...)
+		if !anyAnswered(conv) {
+			ids = append(ids, conv.MessageIDs...)
+		}
 	}
 	return c.AnsweredIn(sent, ids)
+}
+
+// anyAnswered reports whether a message of conv carries \Answered, which already makes it replied.
+func anyAnswered(conv pbmail.Conversation) bool {
+	for _, flags := range conv.Flags {
+		if slices.Contains(flags, imap.FlagAnswered) {
+			return true
+		}
+	}
+	return false
 }
 
 type listArgs struct {
@@ -224,8 +232,8 @@ func (h *Handler) search(ctx context.Context, s *session, in searchArgs) (any, e
 	if h.ownFolder(from) {
 		return nil, userError(msgOwnFolder)
 	}
-	if utf8.RuneCountInString(in.Query) > maxQuery {
-		return nil, userError(fmt.Sprintf("The query can be at most %d characters.", maxQuery))
+	if len(in.Query) > pbmail.MaxSearchQuery {
+		return nil, userError(fmt.Sprintf("The query can be at most %d characters.", pbmail.MaxSearchQuery))
 	}
 	res, err := h.pool.SearchExcluding(ctx, s.account(), from, in.Query, in.Offset, h.ownFolder)
 	if err != nil {
@@ -392,13 +400,18 @@ func (h *Handler) setFlags(ctx context.Context, s *session, in flagArgs) (any, e
 		if err != nil {
 			return folderError(err, in.Folder)
 		}
+		var targets []pbmail.Message
+		for _, m := range msgs {
+			if slices.Contains(m.Flags, kwSummary) {
+				out.Skipped = append(out.Skipped, m.UID)
+			} else {
+				targets = append(targets, m)
+			}
+		}
 		changed := map[imap.UID]bool{}
 		for _, ch := range changes {
 			var uids []imap.UID
-			for _, m := range msgs {
-				if slices.Contains(m.Flags, kwSummary) {
-					continue
-				}
+			for _, m := range targets {
 				if slices.Contains(m.Flags, ch.flag) != ch.on {
 					uids = append(uids, m.UID)
 					changed[m.UID] = true
@@ -412,11 +425,6 @@ func (h *Handler) setFlags(ctx context.Context, s *session, in flagArgs) (any, e
 			}
 		}
 		out.Changed = len(changed)
-		for _, m := range msgs {
-			if slices.Contains(m.Flags, kwSummary) {
-				out.Skipped = append(out.Skipped, m.UID)
-			}
-		}
 		if len(out.Skipped) > 0 {
 			out.Note = msgOwnFolder
 		}

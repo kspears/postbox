@@ -179,7 +179,7 @@ func (a *apiHandler) changePassword(w http.ResponseWriter, r *http.Request, s *s
 		return
 	}
 	// mailctl refuses it too; this session must never hold an app password either way.
-	if auth.IsAppPasswordForm(req.New) {
+	if mail.IsAppPasswordForm(req.New) {
 		writeError(w, http.StatusBadRequest, errPasswordNotAllowed)
 		return
 	}

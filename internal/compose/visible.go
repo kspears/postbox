@@ -24,8 +24,7 @@ func VisibleText(html, css string) string {
 	if err != nil {
 		return ""
 	}
-	var rules []cssRule
-	parseRules(css, &rules)
+	rules := parseRules(css)
 	slices.SortStableFunc(rules, func(a, b cssRule) int { return cmp.Compare(a.specificity, b.specificity) })
 	prune(root, rules, false, false)
 	return treeToText(root)
@@ -45,12 +44,13 @@ type cssRule struct {
 // simpleSelector is a selector the cascade understands: a tag, a class or an id.
 var simpleSelector = regexp.MustCompile(`^([a-zA-Z][a-zA-Z0-9]*|[.#][a-zA-Z_-][a-zA-Z0-9_-]*)$`)
 
-// parseRules appends css's rules with simple selectors to rules, in order.
-func parseRules(css string, rules *[]cssRule) {
+// parseRules returns css's rules with simple selectors, in order.
+func parseRules(css string) []cssRule {
+	var rules []cssRule
 	for css != "" {
 		open := strings.IndexByte(css, '{')
 		if open < 0 {
-			return
+			break
 		}
 		prelude := strings.TrimSpace(css[:open])
 		end, depth := open, 0
@@ -68,7 +68,7 @@ func parseRules(css string, rules *[]cssRule) {
 		if strings.HasPrefix(prelude, "@") {
 			media, ok := strings.CutPrefix(strings.ToLower(prelude), "@media")
 			if ok && slices.Contains([]string{"screen", "all", "only screen"}, strings.TrimSpace(media)) {
-				parseRules(body, rules)
+				rules = append(rules, parseRules(body)...)
 			}
 			continue
 		}
@@ -87,9 +87,10 @@ func parseRules(css string, rules *[]cssRule) {
 			default:
 				sel = strings.ToLower(sel)
 			}
-			*rules = append(*rules, cssRule{selector: sel, specificity: spec, decls: decls})
+			rules = append(rules, cssRule{selector: sel, specificity: spec, decls: decls})
 		}
 	}
+	return rules
 }
 
 func parseDecls(s string) []decl {

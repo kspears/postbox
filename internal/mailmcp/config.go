@@ -8,6 +8,8 @@ import (
 	"net/netip"
 	"strconv"
 	"strings"
+
+	"github.com/kspears/postbox/internal/config"
 )
 
 // Config is everything postbox-mcp needs to start.
@@ -52,29 +54,18 @@ func FromEnv(getenv func(string) string) (Config, error) {
 		Folder:         DefaultFolder,
 		OwnName:        strings.ToLower(strings.TrimSpace(getenv("POSTBOX_MCP_OWN_NAME"))),
 	}
-	v := getenv("POSTBOX_IMAP_ADDR")
-	if v == "" {
-		return Config{}, fmt.Errorf("POSTBOX_IMAP_ADDR is required (host:port)")
+	var err error
+	if c.IMAPAddr, err = config.HostPort("POSTBOX_IMAP_ADDR", getenv("POSTBOX_IMAP_ADDR")); err != nil {
+		return Config{}, err
 	}
-	if host, port, err := net.SplitHostPort(v); err != nil || host == "" || port == "" {
-		return Config{}, fmt.Errorf("POSTBOX_IMAP_ADDR must be host:port, got %q", v)
-	}
-	c.IMAPAddr = v
 	if v := getenv("POSTBOX_LISTEN"); v != "" {
 		if _, port, err := net.SplitHostPort(v); err != nil || port == "" {
 			return Config{}, fmt.Errorf("POSTBOX_LISTEN must be [host]:port, got %q", v)
 		}
 		c.Listen = v
 	}
-	if v := getenv("POSTBOX_TRUSTED_PROXY"); v != "" {
-		ip, err := netip.ParseAddr(v)
-		if err != nil {
-			return Config{}, fmt.Errorf("POSTBOX_TRUSTED_PROXY must be one IP address, the reverse proxy's; a network is not accepted. Got %q", v)
-		}
-		c.TrustedProxy = ip.Unmap().WithZone("")
-	}
-	if c.ClientIPHeader != "" && !c.TrustedProxy.IsValid() {
-		return Config{}, fmt.Errorf("POSTBOX_CLIENT_IP_HEADER is set but POSTBOX_TRUSTED_PROXY is not; set it to the reverse proxy's IP address, the only peer whose header is believed")
+	if c.TrustedProxy, err = config.TrustedProxy(getenv, c.ClientIPHeader); err != nil {
+		return Config{}, err
 	}
 	if v := getenv("POSTBOX_MCP_DAILY_LIMIT"); v != "" {
 		n, err := strconv.Atoi(v)

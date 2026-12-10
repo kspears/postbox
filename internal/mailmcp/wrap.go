@@ -24,10 +24,15 @@ func wrap(content string) string {
 
 func newToken() string {
 	const letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
-	var b [16]byte
-	rand.Read(b[:])
-	for i := range b {
-		b[i] = letters[int(b[i])%len(letters)]
+	// Letters only, so the token cannot be mistaken for anything a message could contain by
+	// accident; bytes at or past the last whole multiple of 52 are drawn again, to avoid bias.
+	out := make([]byte, 0, 16)
+	var b [1]byte
+	for len(out) < 16 {
+		rand.Read(b[:])
+		if int(b[0]) < 256/len(letters)*len(letters) {
+			out = append(out, letters[int(b[0])%len(letters)])
+		}
 	}
-	return string(b[:])
+	return string(out)
 }

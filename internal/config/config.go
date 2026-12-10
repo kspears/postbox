@@ -44,10 +44,10 @@ func FromEnv(getenv func(string) string) (Config, error) {
 		CAFile:         getenv("POSTBOX_CA_FILE"),
 	}
 	var err error
-	if c.IMAPAddr, err = hostPort("POSTBOX_IMAP_ADDR", getenv("POSTBOX_IMAP_ADDR")); err != nil {
+	if c.IMAPAddr, err = HostPort("POSTBOX_IMAP_ADDR", getenv("POSTBOX_IMAP_ADDR")); err != nil {
 		return Config{}, err
 	}
-	if c.SMTPAddr, err = hostPort("POSTBOX_SMTP_ADDR", getenv("POSTBOX_SMTP_ADDR")); err != nil {
+	if c.SMTPAddr, err = HostPort("POSTBOX_SMTP_ADDR", getenv("POSTBOX_SMTP_ADDR")); err != nil {
 		return Config{}, err
 	}
 	if c.PublicURL, err = publicURL(getenv("POSTBOX_PUBLIC_URL")); err != nil {
@@ -62,14 +62,8 @@ func FromEnv(getenv func(string) string) (Config, error) {
 		}
 		c.Listen = v
 	}
-	if v := getenv("POSTBOX_TRUSTED_PROXY"); v != "" {
-		if c.TrustedProxy, err = netip.ParseAddr(v); err != nil {
-			return Config{}, fmt.Errorf("POSTBOX_TRUSTED_PROXY must be one IP address, the reverse proxy's; a network is not accepted. Got %q", v)
-		}
-		c.TrustedProxy = c.TrustedProxy.Unmap().WithZone("")
-	}
-	if c.ClientIPHeader != "" && !c.TrustedProxy.IsValid() {
-		return Config{}, fmt.Errorf("POSTBOX_CLIENT_IP_HEADER is set but POSTBOX_TRUSTED_PROXY is not; set it to the reverse proxy's IP address, the only peer whose header is believed")
+	if c.TrustedProxy, err = TrustedProxy(getenv, c.ClientIPHeader); err != nil {
+		return Config{}, err
 	}
 	if v := getenv("POSTBOX_PASSKEY_KEY"); v != "" {
 		key, err := base64.StdEncoding.DecodeString(v)
@@ -96,7 +90,24 @@ func FromEnv(getenv func(string) string) (Config, error) {
 
 var defaultPort = map[string]string{"http": "80", "https": "443"}
 
-func hostPort(name, v string) (string, error) {
+// TrustedProxy reads POSTBOX_TRUSTED_PROXY, which header (POSTBOX_CLIENT_IP_HEADER) needs.
+func TrustedProxy(getenv func(string) string, header string) (netip.Addr, error) {
+	var proxy netip.Addr
+	if v := getenv("POSTBOX_TRUSTED_PROXY"); v != "" {
+		ip, err := netip.ParseAddr(v)
+		if err != nil {
+			return netip.Addr{}, fmt.Errorf("POSTBOX_TRUSTED_PROXY must be one IP address, the reverse proxy's; a network is not accepted. Got %q", v)
+		}
+		proxy = ip.Unmap().WithZone("")
+	}
+	if header != "" && !proxy.IsValid() {
+		return netip.Addr{}, fmt.Errorf("POSTBOX_CLIENT_IP_HEADER is set but POSTBOX_TRUSTED_PROXY is not; set it to the reverse proxy's IP address, the only peer whose header is believed")
+	}
+	return proxy, nil
+}
+
+// HostPort checks that v, the value of the variable name, is host:port.
+func HostPort(name, v string) (string, error) {
 	if v == "" {
 		return "", fmt.Errorf("%s is required (host:port)", name)
 	}

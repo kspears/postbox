@@ -27,8 +27,11 @@ type Results struct {
 	Next     int     `json:"next,omitempty"`
 }
 
-// MaxSearchOffset is the furthest a search pages: 200 pages of PageSize.
-const MaxSearchOffset = 10000
+// MaxSearchQuery caps the text searched for, in bytes.
+const MaxSearchQuery = 500
+
+// maxSearchOffset is the furthest a search pages: 200 pages of PageSize.
+const maxSearchOffset = 10000
 
 // hit is a matching message before its summary is fetched.
 type hit struct {
@@ -54,7 +57,7 @@ func (p *Pool) SearchExcluding(ctx context.Context, acct Account, from, query st
 	}
 	offset = max(offset, 0)
 	// Past this the page is empty. It also keeps offset+PageSize from overflowing.
-	if offset > MaxSearchOffset {
+	if offset > maxSearchOffset {
 		return out, nil
 	}
 	var folders []string

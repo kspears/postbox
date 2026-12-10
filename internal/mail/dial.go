@@ -14,6 +14,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"regexp"
 	"strings"
 	"time"
 
@@ -179,13 +180,13 @@ func (s *Server) dial(ctx context.Context, program string, clientIP netip.Addr, 
 // for the server's tagged answer. A server without ID support answers BAD, which is fine: it
 // just does not learn them. program is a constant of the caller's, never outside input.
 func sendID(w io.Writer, r *bufio.Reader, program string, clientIP netip.Addr) error {
-	cmd := fmt.Sprintf("pbid ID (\"name\" %q)\r\n", program)
+	fields := fmt.Sprintf("\"name\" %q", program)
 	if clientIP.IsValid() {
 		// Without its zone (which may hold any text), an address prints as digits, dots and
 		// colons only, so it is safe inside a quoted string.
-		cmd = fmt.Sprintf("pbid ID (\"name\" %q \"x-originating-ip\" \"%s\")\r\n", program, clientIP.Unmap().WithZone(""))
+		fields += fmt.Sprintf(" \"x-originating-ip\" \"%s\"", clientIP.Unmap().WithZone(""))
 	}
-	if _, err := io.WriteString(w, cmd); err != nil {
+	if _, err := io.WriteString(w, "pbid ID ("+fields+")\r\n"); err != nil {
 		return fmt.Errorf("ID: %w", err)
 	}
 	for range 20 {
@@ -227,3 +228,10 @@ func waitCtx(ctx context.Context, c *imapclient.Client, wait func() error) error
 	}
 	return err
 }
+
+// appPasswordForm is the form mailctl gives every app password: 16 lower-case letters in four
+// hyphenated groups. mailctl refuses an account password of this form.
+var appPasswordForm = regexp.MustCompile(`^[a-z]{4}(-[a-z]{4}){3}$`)
+
+// IsAppPasswordForm reports whether password has the form of an app password.
+func IsAppPasswordForm(password string) bool { return appPasswordForm.MatchString(password) }
