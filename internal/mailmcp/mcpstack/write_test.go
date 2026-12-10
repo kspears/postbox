@@ -29,17 +29,20 @@ func find(t *testing.T, mailbox, folder, subject string) (imap.UID, []imap.Flag)
 	var uid imap.UID
 	var flags []imap.Flag
 	err := pool.Do(t.Context(), acct, func(c *pbmail.Conn) error {
-		if _, err := c.Client.Select(folder, nil).Wait(); err != nil {
+		box, err := c.Client.Select(folder, nil).Wait()
+		if err != nil || box.NumMessages == 0 {
 			return err
 		}
-		data, err := c.Client.UIDSearch(&imap.SearchCriteria{Header: []imap.SearchCriteriaHeaderField{{Key: "Subject", Value: subject}}}, nil).Wait()
-		if err != nil || len(data.AllUIDs()) == 0 {
-			return err
-		}
-		uid = data.AllUIDs()[0]
-		msgs, err := c.Client.Fetch(imap.UIDSetNum(uid), &imap.FetchOptions{Flags: true}).Collect()
-		if err == nil && len(msgs) == 1 {
-			flags = msgs[0].Flags
+		// An exact match on the envelope: a SEARCH goes through the full-text index, which
+		// drops one-character words such as the digit ending most of these subjects.
+		var all imap.SeqSet
+		all.AddRange(1, 0)
+		msgs, err := c.Client.Fetch(all, &imap.FetchOptions{UID: true, Flags: true, Envelope: true}).Collect()
+		for _, m := range msgs {
+			if m.Envelope != nil && m.Envelope.Subject == subject {
+				uid, flags = m.UID, m.Flags
+				break
+			}
 		}
 		return err
 	})

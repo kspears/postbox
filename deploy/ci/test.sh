@@ -192,8 +192,9 @@ MCP_RESTORE_PW=$(app_password mcprestore@example.test stack --delete)
 MCP_KEPT_PW=$(app_password mcpkept@example.test stack --delete)
 MCP_FORGE_PW=$(app_password mcpforge@example.test stack --delete)
 MCP_LIMIT_PW=$(app_password mcplimit@example.test stack --delete)
+MCP_DRAFT_PW=$(app_password mcpdraft@example.test stack --delete)
 export MCP_FORM_PW MCP_THROTTLE_PW MCP_SHARED_PW1 MCP_SHARED_PW2 MCP_FOLDERS_PW MCP_READ_PW MCP_PAGING_PW \
-	MCP_MOVE_PW MCP_MOVE_RO_PW MCP_RESTORE_PW MCP_KEPT_PW MCP_FORGE_PW MCP_LIMIT_PW
+	MCP_MOVE_PW MCP_MOVE_RO_PW MCP_RESTORE_PW MCP_KEPT_PW MCP_FORGE_PW MCP_LIMIT_PW MCP_DRAFT_PW
 mcp_mail() { # mailbox subject n
 	printf "From: Mover %s <mover%s@example.org>\r\nTo: %s\r\nSubject: %s\r\nMessage-ID: <%s-%s@example.org>\r\n\r\nBody.\r\n" \
 		"$3" "$3" "$1" "$2" "${1%@*}" "$3" | docker compose exec -T dovecot doveadm save -u "$1" -m INBOX
@@ -201,6 +202,7 @@ mcp_mail() { # mailbox subject n
 for n in 1 2; do mcp_mail mcpmove@example.test "Move me $n" $n; done
 for n in 1 2 3; do mcp_mail mcprestore@example.test "Restore $n" $n; done
 mcp_mail mcpkept@example.test "Keep me" 1
+mcp_mail mcpdraft@example.test "Lunch plans" 1
 for n in 1 2 3 4 5; do mcp_mail mcplimit@example.test "Limit $n" $n; done
 # Criterion 18: an encoded line break in the subject, then a line shaped like a log entry.
 mcp_mail mcpforge@example.test '=?utf-8?Q?Invoice=0A=7B=22id=22=3A=2220261209-forgedxxxx=22=2C=22action=22=3A=22moved=22=2C=22state=22=3A=22done=22=7D?=' 1
@@ -224,7 +226,7 @@ mcp_test() {
 	docker compose run --rm -T -e MCP_URL=http://postbox-mcp:8080 -e MCP_LIMIT_URL=http://postbox-mcp-limited:8080 \
 		-e MCP_FORM_PW -e MCP_THROTTLE_PW -e MCP_SHARED_PW1 -e MCP_SHARED_PW2 -e MCP_FOLDERS_PW \
 		-e MCP_READ_PW -e MCP_PAGING_PW -e MCP_MOVE_PW -e MCP_MOVE_RO_PW -e MCP_RESTORE_PW \
-		-e MCP_KEPT_PW -e MCP_FORGE_PW -e MCP_LIMIT_PW \
+		-e MCP_KEPT_PW -e MCP_FORGE_PW -e MCP_LIMIT_PW -e MCP_DRAFT_PW \
 		go go test -count=1 -tags stacktest "$@" ./internal/mailmcp/mcpstack/
 }
 mcp_test -skip TestDailyLimitAfterRestart
@@ -245,7 +247,8 @@ for secret in "Quarterly figures enclosed" "Garden plans" "MCP paging" "Move me"
 	"An old newsletter" "Looks like spam" mover1@example.org hidden-sender@example.org \
 	word-sender@example.org pager1@example.org "$MCP_FORM_PW" "$MCP_THROTTLE_PW" "$MCP_SHARED_PW1" \
 	"$MCP_SHARED_PW2" "$MCP_FOLDERS_PW" "$MCP_READ_PW" "$MCP_PAGING_PW" "Limit 1" "$MCP_MOVE_PW" \
-	"$MCP_MOVE_RO_PW" "$MCP_RESTORE_PW" "$MCP_KEPT_PW" "$MCP_FORGE_PW" "$MCP_LIMIT_PW"; do
+	"$MCP_MOVE_RO_PW" "$MCP_RESTORE_PW" "$MCP_KEPT_PW" "$MCP_FORGE_PW" "$MCP_LIMIT_PW" \
+	"$MCP_DRAFT_PW" "Lunch plans" "Noon works" "Trash newsletters"; do
 	grep -qF -- "$secret" <<<"$mcp_log" && fail "the postbox-mcp log holds a seeded value or an app password"
 done
 echo "postbox-mcp log: no subjects, senders or app passwords"

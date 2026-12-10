@@ -99,3 +99,28 @@ func (c *Conn) EnsureFolder(name string) error {
 	}
 	return c.Client.Subscribe(name).Wait()
 }
+
+// Delimiter is the mail server's folder hierarchy delimiter.
+func (c *Conn) Delimiter() (string, error) {
+	_, delim, err := c.folderTree()
+	return delim, err
+}
+
+// Dated returns the internal date of each of uids in folder. A UID that is gone is left out.
+func (c *Conn) Dated(folder string, uids []imap.UID) (map[imap.UID]time.Time, error) {
+	out := map[imap.UID]time.Time{}
+	if len(uids) == 0 {
+		return out, nil
+	}
+	if _, err := c.Client.Select(folder, nil).Wait(); err != nil {
+		return nil, err
+	}
+	msgs, err := c.Client.Fetch(imap.UIDSetNum(uids...), &imap.FetchOptions{UID: true, InternalDate: true}).Collect()
+	if err != nil {
+		return nil, err
+	}
+	for _, m := range msgs {
+		out[m.UID] = m.InternalDate
+	}
+	return out, nil
+}

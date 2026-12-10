@@ -63,6 +63,26 @@ func newMCPServer(h *Handler) *mcp.Server {
 		Description: "The activity log between since and until (default: the last two UTC days), newest first, at most 500 entries. Each entry has an id, time, action, state, the message's folders and uids, sender, subject and reason.",
 		Annotations: readOnly,
 	}, tool(h, "activity", h.activity))
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "save_draft",
+		Description: "Save a new plain-text draft in Drafts: to, cc, subject and body; or a reply to the message at reply_to (all for reply-all), quoting it below body. Never sends. Logged and counted.",
+		Annotations: &mcp.ToolAnnotations{DestructiveHint: new(false)},
+	}, tool(h, "save_draft", h.saveDraft))
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "create_folder",
+		Description: "Create and subscribe to a top-level folder, with a one-line reason. At most 2 a day. Logged and counted.",
+		Annotations: &mcp.ToolAnnotations{DestructiveHint: new(false)},
+	}, tool(h, "create_folder", h.createFolder))
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "get_instructions",
+		Description: "The owner's cleanup instructions: text (empty when there are none) and changed, when they were saved. Read them before cleaning up.",
+		Annotations: readOnly,
+	}, tool(h, "get_instructions", h.getInstructions))
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "update_instructions",
+		Description: "Replace the cleanup instructions with text, the whole of the new instructions, at most 5,000 characters. Only on the owner's word in this conversation or from file_summary's moved_back list. Logged, counted and shown in full in the next summary.",
+		Annotations: &mcp.ToolAnnotations{DestructiveHint: new(false)},
+	}, tool(h, "update_instructions", h.updateInstructions))
 	return s
 }
 
