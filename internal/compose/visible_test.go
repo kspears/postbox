@@ -30,8 +30,42 @@ func TestVisibleText(t *testing.T) {
 	}
 }
 
-func TestHidingSelectorsInMedia(t *testing.T) {
-	if got := hidingSelectors(`@media all{.other{display:none}}`); !got[".other"] {
-		t.Errorf("got %v", got)
+func TestVisibleTextHides(t *testing.T) {
+	for _, c := range []struct{ html, css string }{
+		{`<p style="font:0/0 a">x</p>`, ""},
+		{`<p style="font: bold 0 serif">x</p>`, ""},
+		{`<p style="font-size:0mm">x</p>`, ""},
+		{`<p style="font-size:calc(0px)">x</p>`, ""},
+		{`<p style="font-size:clamp(0px,0vw,0px)">x</p>`, ""},
+		{`<p style="font-size:+0px">x</p>`, ""},
+		{`<p style="font-size:0e0px">x</p>`, ""},
+		{`<p style="font-size:0.5px">x</p>`, ""},
+		{`<div style="font-size:0"><p style="font-size:2em">x</p></div>`, ""},
+		{`<p class="a">x</p>`, `@media screen{.a{display:none}}`},
+		{`<p class="a">x</p>`, `.a{display:block}.a{display:none}`},
+		{`<p class="a" style="display:block">x</p>`, `.a{display:none!important}`},
+	} {
+		if got := VisibleText(c.html, c.css); strings.Contains(got, "x") {
+			t.Errorf("%s with %q: kept %q", c.html, c.css, got)
+		}
+	}
+}
+
+func TestVisibleTextKeeps(t *testing.T) {
+	for _, c := range []struct{ html, css string }{
+		{`<p class="c">x</p>`, `@media print{.c{display:none}}`},
+		{`<p class="d">x</p>`, `@media (max-width:600px){.d{display:none}}`},
+		{`<p class="a">x</p>`, `.a{display:none}.a{display:block}`},
+		{`<p class="b" style="display:block">x</p>`, `.b{display:none}`},
+		{`<p style="display:none;display:block">x</p>`, ""},
+		{`<div style="visibility:hidden"><p style="visibility:visible">x</p></div>`, ""},
+		{`<div style="font-size:0"><p style="font-size:14px">x</p></div>`, ""},
+		{`<p id="i">x</p>`, `p{display:none}#i{display:block}`},
+		{`<p style="font:12px/1.5 Arial">x</p>`, ""},
+		{`<p style="font: 700 14px serif">x</p>`, ""},
+	} {
+		if got := VisibleText(c.html, c.css); !strings.Contains(got, "x") {
+			t.Errorf("%s with %q: dropped, got %q", c.html, c.css, got)
+		}
 	}
 }

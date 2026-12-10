@@ -10,7 +10,8 @@ import (
 func TestWrap(t *testing.T) {
 	got := wrap("hello")
 	lines := strings.Split(got, "\n")
-	if len(lines) != 4 || lines[0] != wrapSentence || lines[1] != lines[3] || len(lines[1]) != 16 || lines[2] != "hello" {
+	if len(lines) != 4 || lines[1] != lines[3] || len(lines[1]) != 16 || lines[2] != "hello" ||
+		lines[0] != strings.Replace(wrapSentence, "<token>", lines[1], 1) {
 		t.Fatalf("wrap: %q", got)
 	}
 }

@@ -79,9 +79,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	caller := h.callerIP(r)
-	password, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	scheme, password, _ := strings.Cut(r.Header.Get("Authorization"), " ")
 	password = strings.TrimSpace(password)
-	if !ok || password == "" {
+	if !strings.EqualFold(scheme, "Bearer") || password == "" {
 		h.logf(caller, mailbox, "sign-in", "no bearer token")
 		plain(w, http.StatusUnauthorized, msgNoBearer)
 		return
@@ -120,7 +120,9 @@ func (h *Handler) signIn(ctx context.Context, s *session) string {
 	if !ok {
 		return "blocked"
 	}
-	err := h.pool.Do(ctx, s.account(), func(*pbmail.Conn) error { return nil })
+	// Apart from the request, so a caller that gives up before dovecot answers is still
+	// counted: dovecot received the login either way. Pool.Do bounds how long it waits.
+	err := h.pool.Do(context.WithoutCancel(ctx), s.account(), func(*pbmail.Conn) error { return nil })
 	switch {
 	case err == nil:
 		a.done(signedIn)
@@ -145,7 +147,7 @@ func mailboxFromPath(segment string) (string, bool) {
 		return "", false
 	}
 	v, err := url.PathUnescape(segment)
-	if err != nil || len(v) > 254 || strings.ContainsAny(v, "/<>\" ") {
+	if err != nil || len(v) > 254 || strings.ContainsAny(v, "/<>\" []") || !printableASCII(v) {
 		return "", false
 	}
 	v = strings.ToLower(v)
@@ -154,6 +156,17 @@ func mailboxFromPath(segment string) (string, bool) {
 		return "", false
 	}
 	return v, true
+}
+
+// printableASCII reports whether v holds only printable ASCII, so that a mailbox address
+// cannot carry control or direction characters into the process log or to dovecot.
+func printableASCII(v string) bool {
+	for i := 0; i < len(v); i++ {
+		if v[i] < 0x21 || v[i] > 0x7e {
+			return false
+		}
+	}
+	return true
 }
 
 // callerIP is the caller's address: the proxy's header when one is configured and the

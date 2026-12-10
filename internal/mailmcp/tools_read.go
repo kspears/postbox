@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/emersion/go-imap/v2"
 
@@ -25,6 +26,9 @@ const (
 
 // msgOwnFolder answers a request for the server's folder or one of its own messages.
 const msgOwnFolder = "That folder belongs to the server. Use activity or get_instructions."
+
+// maxQuery caps a search's text, as Postbox's own search does.
+const maxQuery = 500
 
 // maxUIDs is how many messages one call may name.
 const maxUIDs = 50
@@ -220,6 +224,9 @@ func (h *Handler) search(ctx context.Context, s *session, in searchArgs) (any, e
 	if h.ownFolder(from) {
 		return nil, userError(msgOwnFolder)
 	}
+	if utf8.RuneCountInString(in.Query) > maxQuery {
+		return nil, userError(fmt.Sprintf("The query can be at most %d characters.", maxQuery))
+	}
 	res, err := h.pool.SearchExcluding(ctx, s.account(), from, in.Query, in.Offset, h.ownFolder)
 	if err != nil {
 		return nil, err
@@ -289,6 +296,9 @@ func (h *Handler) readConversation(ctx context.Context, s *session, in readArgs)
 	}
 	if (in.ID == 0) == (in.UID == 0) {
 		return nil, userError("Give either id, for a conversation, or uid, for one message.")
+	}
+	if in.Offset != 0 && in.ID != 0 {
+		return nil, userError("offset goes with uid, to read on in one message.")
 	}
 	var out struct {
 		Messages []messageOut `json:"messages"`

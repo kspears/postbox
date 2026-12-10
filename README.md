@@ -158,8 +158,10 @@ in place of the caller's, so one mailbox's wrong passwords slow only that mailbo
 
 Body text sent to Claude leaves out what Postbox's rendering hides from a person: the `hidden`
 attribute, and `display:none`, `visibility:hidden` or a zero font size set in a style attribute
-or by a style sheet rule whose selector is a plain tag, class or id. Text hidden by a more
-complex selector is sent.
+or by a style sheet rule whose selector is a plain tag, class or id, outside `@media` or under
+`@media screen` or `all`. Text hidden by a more complex selector or another media query is
+sent. A conversation's `snippet` is the one Postbox shows in its list, which can include text
+the message hides.
 
 ## Development
 

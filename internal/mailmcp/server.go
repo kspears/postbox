@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -71,11 +72,14 @@ func tool[In any](h *Handler, name string, body func(context.Context, *session, 
 		if mail {
 			out = w.v
 		}
-		data, err := json.Marshal(out)
-		if err != nil {
+		// Mail text keeps its <, > and &: escaping them only spends characters.
+		var b strings.Builder
+		enc := json.NewEncoder(&b)
+		enc.SetEscapeHTML(false)
+		if err := enc.Encode(out); err != nil {
 			return nil, nil, err
 		}
-		text := string(data)
+		text := strings.TrimSuffix(b.String(), "\n")
 		if mail {
 			text = wrap(text)
 		}

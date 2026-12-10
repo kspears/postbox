@@ -29,7 +29,9 @@ func (a Cursor) before(b Cursor) bool {
 
 // ConversationsBefore returns up to PageSize of folder's conversations, newest first: the first
 // page when before is nil, otherwise the conversations whose latest message comes after before
-// in that order. next places the following page, or is nil at the end.
+// in that order. next places the following page, or is nil at the end. Moving mail between
+// pages never skips a conversation; moving part of one already shown can make its newest
+// remaining message older than the cursor, so it can be shown again on a later page.
 func (c *Conn) ConversationsBefore(folder string, before *Cursor) (convs []Conversation, next *Cursor, err error) {
 	box, err := c.Client.Select(folder, nil).Wait()
 	if err != nil {

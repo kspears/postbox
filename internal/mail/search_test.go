@@ -1,7 +1,9 @@
 package mail
 
 import (
+	"context"
 	"errors"
+	"math"
 	"slices"
 	"sync/atomic"
 	"testing"
@@ -119,5 +121,12 @@ func TestScope(t *testing.T) {
 		if got := scope(folders, "/", tc.from); !slices.Equal(got, tc.want) {
 			t.Errorf("from %q: %v, want %v", tc.from, got, tc.want)
 		}
+	}
+}
+
+func TestSearchOffsetPastTheCap(t *testing.T) {
+	res, err := (&Pool{}).Search(context.Background(), Account{}, "INBOX", "word", math.MaxInt)
+	if err != nil || len(res.Messages) != 0 || res.Next != 0 {
+		t.Fatalf("got %+v, %v", res, err)
 	}
 }
