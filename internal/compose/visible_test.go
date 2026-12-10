@@ -104,6 +104,7 @@ func TestVisibleTextCraftedStyleSheet(t *testing.T) {
 		"selectors times declarations": strings.Repeat("p,", n) + "p{" + strings.Repeat("color:red;", n) + "display:none}",
 		"nested @media":                strings.Repeat("@media screen{", n) + "p{display:none}" + strings.Repeat("}", n),
 		"quoted brace":                 `.a{font-family:"}"} p{display:none}`,
+		"media list":                   "@media print,\n  screen{p{display:none}}",
 	} {
 		start := time.Now()
 		got := VisibleText("<p>text</p>", css)

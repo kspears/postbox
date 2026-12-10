@@ -85,9 +85,7 @@ func indexSheet(sheet string) ruleIndex {
 		open := applies[len(applies)-1]
 		switch gt {
 		case css.BeginAtRuleGrammar:
-			media := strings.ToLower(strings.TrimSpace(tokenText(p.Values())))
-			screen := strings.EqualFold(string(data), "@media") && slices.Contains([]string{"screen", "all", "only screen"}, media)
-			applies = append(applies, open && screen)
+			applies = append(applies, open && strings.EqualFold(string(data), "@media") && forScreen(tokenText(p.Values())))
 		case css.QualifiedRuleGrammar:
 			prelude.Write(data)
 			prelude.WriteString(tokenText(p.Values()))
@@ -145,6 +143,17 @@ func file(idx ruleIndex, selectors []string, rule [3][2]*decl, position int) {
 			}
 		}
 	}
+}
+
+// forScreen reports whether a media query list applies on a screen: one of its queries is
+// "screen", "all" or "only screen".
+func forScreen(list string) bool {
+	for _, q := range strings.Split(strings.ToLower(list), ",") {
+		if slices.Contains([]string{"screen", "all", "only screen"}, strings.Join(strings.Fields(q), " ")) {
+			return true
+		}
+	}
+	return false
 }
 
 func tokenText(tokens []css.Token) string {

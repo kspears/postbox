@@ -289,7 +289,7 @@ and `body`.
   leaving out what that rendering would hide from a person: elements with the `hidden`
   attribute or styled `display:none`, `visibility:hidden` or a font size of zero, by a style
   attribute or by a style sheet rule whose selector is a plain tag, class or id, outside
-  `@media` or under `@media screen` or `all`, with a later or more specific visible value
+  `@media` or under an `@media` whose query list includes `screen` or `all`, with a later or more specific visible value
   winning as in a browser. Text hidden by a more complex selector or another media query is
   kept; the README says so. The style sheet is read in one pass by the parser that filters
   it, each rule keeping only its last declaration of each hiding property, and rules are
@@ -594,10 +594,11 @@ Untrusted mail:
   - marking mail read or unflagged is not logged.
 - Claude's note in a summary is labelled "Claude's note:" and is refused, with "The note
   cannot contain a web address. Name a sender's domain as @example.com.", when it contains a
-  scheme (`://`) or a host name such as `example.com/login` in a real top-level domain, which mail apps make a link, or an IPv4
-  address. The domain of an email address does not count unless a path follows it. Text is
-  read after Unicode compatibility folding, with an ideographic full stop read as a dot and
-  invisible format characters dropped. A `move` or `create_folder` reason and a folder name are
+  scheme (`://`), a host name starting with `www.`, or a host name such as `example.com/login`
+  in a real top-level domain, which mail apps make a link, or an IPv4 address. The domain of
+  an email address does not count unless a path follows it. Text is read after Unicode
+  compatibility folding, with an ideographic full stop read as a dot and invisible format
+  characters dropped. A `move` or `create_folder` reason and a folder name are
   refused the same way, with "A reason or folder name cannot contain a web address. Name a
   sender's domain as @example.com.", and new instructions with "Instructions cannot contain a
   web address. Name a sender's domain as @example.com.", since the summary shows them too.

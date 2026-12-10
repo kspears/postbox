@@ -154,12 +154,15 @@ func hasLink(v string) bool {
 			return '.'
 		}
 		return r
-	}, norm.NFKC.String(strings.ToLower(v)))
+	}, strings.ToLower(norm.NFKC.String(v))) // lower after folding: \u212d folds to "C"
 	if strings.Contains(v, "://") || ipv4.MatchString(v) {
 		return true
 	}
 	for _, m := range hostLike.FindAllStringIndex(v, -1) {
 		host := v[m[0]:m[1]]
+		if strings.HasPrefix(host, "www.") {
+			return true // mail apps link www. whatever the top-level domain
+		}
 		tld, err := idna.ToASCII(host[strings.LastIndexByte(host, '.')+1:])
 		if err != nil {
 			continue
