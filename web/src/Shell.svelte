@@ -77,6 +77,9 @@
   let listLoaded = $state(false);
   // Bumped whenever the open folder changes, so answers for the old one are dropped.
   let generation = 0;
+  // A refresh asked for while a page was loading: that page may predate the news, so it runs
+  // once the page is in.
+  let refreshPending = false;
 
   // --- settings ---
   let preferences = $state<Preferences>({ appearance: 'system', composer: 'rich' });
@@ -300,13 +303,20 @@
     const page = result.value.conversations;
     rows = first ? page : [...rows, ...page.filter((c) => !seen.has(c.id))];
     next = result.value.next;
+    if (refreshPending) {
+      refreshPending = false;
+      refreshList();
+    }
   }
 
   // The list's first page again, merged with what is shown: rows that are on the new first
   // page take its version, rows below it stay, and rows that were above its end but are no
   // longer on it (moved, deleted) go.
   async function refreshList(): Promise<void> {
-    if (loading || !listLoaded) return;
+    if (loading || !listLoaded) {
+      refreshPending = true;
+      return;
+    }
     const mine = generation;
     const started = Date.now();
     const result = await fetchConversations(route.folder);
@@ -355,6 +365,7 @@
       next = undefined;
       loading = false;
       listLoaded = false;
+      refreshPending = false;
       listFailure = null;
       folderMissing = false;
       hidden.clear();
