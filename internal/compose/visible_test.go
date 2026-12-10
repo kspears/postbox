@@ -1,8 +1,10 @@
 package compose
 
 import (
+	"fmt"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestVisibleText(t *testing.T) {
@@ -69,5 +71,27 @@ func TestVisibleTextKeeps(t *testing.T) {
 		if got := VisibleText(c.html, c.css); !strings.Contains(got, "x") {
 			t.Errorf("%s with %q: dropped, got %q", c.html, c.css, got)
 		}
+	}
+}
+
+// A style sheet built to make reading slow: many rules for one class and many elements
+// carrying it, or one element carrying many classes. Matching each rule against each element
+// would take minutes; the index keeps it linear.
+func TestVisibleTextLargeStyleSheet(t *testing.T) {
+	const n = 50000
+	css := strings.Repeat(".a{display:block}", n) + ".a{display:none}"
+	html := strings.Repeat(`<p class="a">x</p>`, n) + "<p>kept</p>"
+	var classes strings.Builder
+	for i := range n {
+		fmt.Fprintf(&classes, "c%d ", i)
+	}
+	html += `<p class="` + classes.String() + `a">gone</p>`
+	start := time.Now()
+	got := VisibleText(html, css)
+	if d := time.Since(start); d > 5*time.Second {
+		t.Fatalf("took %v", d)
+	}
+	if strings.TrimSpace(got) != "kept" {
+		t.Fatalf("got %q, want only the unstyled paragraph", got)
 	}
 }

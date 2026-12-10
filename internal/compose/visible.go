@@ -26,7 +26,7 @@ func VisibleText(html, css string) string {
 	}
 	rules := parseRules(css)
 	slices.SortStableFunc(rules, func(a, b cssRule) int { return cmp.Compare(a.specificity, b.specificity) })
-	prune(root, rules, false, false)
+	prune(root, indexRules(rules), false, false)
 	return treeToText(root)
 }
 
@@ -113,17 +113,6 @@ func parseDecls(s string) []decl {
 	return out
 }
 
-func (r cssRule) matches(n *nethtml.Node) bool {
-	switch r.selector[0] {
-	case '.':
-		return slices.Contains(strings.Fields(attr(n, "class")), r.selector[1:])
-	case '#':
-		return attr(n, "id") == r.selector[1:]
-	default:
-		return strings.ToLower(n.Data) == r.selector
-	}
-}
-
 // computed is what the cascade gives an element for the three properties that hide.
 type computed struct {
 	display, visibility, fontSize string
@@ -144,17 +133,93 @@ func (c *computed) set(d decl) {
 	}
 }
 
-func style(n *nethtml.Node, rules []cssRule) computed {
-	var c computed
-	var decls []decl
-	for _, r := range rules {
-		if r.matches(n) {
-			decls = append(decls, r.decls...)
+// winner is the last declaration of one property, normal or !important, that a selector's
+// rules give: rank is its rule's place in the cascade order, -1 when there is none.
+type winner struct {
+	rank  int
+	value decl
+}
+
+// selectorStyle holds a selector's winners, by property (display, visibility, font size) and
+// importance.
+type selectorStyle [3][2]winner
+
+// ruleIndex maps a selector ("p", ".note", "#id") to its winners. Only the last declaration
+// of each property can count, so an element costs one lookup per tag, class and id whatever
+// the number of rules: a style sheet repeating one rule many times cannot make reading slow.
+type ruleIndex map[string]*selectorStyle
+
+func indexRules(rules []cssRule) ruleIndex {
+	idx := ruleIndex{}
+	for rank, r := range rules {
+		st := idx[r.selector]
+		if st == nil {
+			st = &selectorStyle{}
+			for p := range st {
+				st[p] = [2]winner{{rank: -1}, {rank: -1}}
+			}
+			idx[r.selector] = st
+		}
+		for _, d := range r.decls {
+			if p := property(d); p >= 0 {
+				st[p][boolIndex(d.important)] = winner{rank, d}
+			}
 		}
 	}
-	decls = append(decls, parseDecls(attr(n, "style"))...)
-	for _, important := range []bool{false, true} {
-		for _, d := range decls {
+	return idx
+}
+
+// property numbers the three properties that hide, or -1 for any other, and for a font
+// shorthand with no size.
+func property(d decl) int {
+	switch d.prop {
+	case "display":
+		return 0
+	case "visibility":
+		return 1
+	case "font-size":
+		return 2
+	case "font":
+		if shorthandSize(d.value) != "" {
+			return 2
+		}
+	}
+	return -1
+}
+
+func boolIndex(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+func style(n *nethtml.Node, idx ruleIndex) computed {
+	var matched []*selectorStyle
+	keys := []string{strings.ToLower(n.Data), "#" + attr(n, "id")}
+	for _, class := range strings.Fields(attr(n, "class")) {
+		keys = append(keys, "."+class)
+	}
+	for _, k := range keys {
+		if st := idx[k]; st != nil {
+			matched = append(matched, st)
+		}
+	}
+	inline := parseDecls(attr(n, "style"))
+	var c computed
+	for imp, important := range []bool{false, true} {
+		for p := range 3 {
+			best := winner{rank: -1}
+			for _, st := range matched {
+				if w := st[p][imp]; w.rank > best.rank {
+					best = w
+				}
+			}
+			if best.rank >= 0 {
+				c.set(best.value)
+			}
+		}
+		for _, d := range inline {
 			if d.important == important {
 				c.set(d)
 			}
@@ -165,7 +230,7 @@ func style(n *nethtml.Node, rules []cssRule) computed {
 
 // prune removes what a person would not see. hidden and zero are the inherited visibility
 // and font size.
-func prune(n *nethtml.Node, rules []cssRule, hidden, zero bool) {
+func prune(n *nethtml.Node, rules ruleIndex, hidden, zero bool) {
 	for c := n.FirstChild; c != nil; {
 		next := c.NextSibling
 		switch c.Type {
