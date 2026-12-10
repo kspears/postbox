@@ -63,9 +63,8 @@ func bodyOf(t *testing.T, mailbox, folder string, uid imap.UID) string {
 type summaryResult struct {
 	Filed     bool `json:"filed"`
 	MovedBack []struct {
-		Subject string   `json:"subject"`
-		Folder  string   `json:"folder"`
-		UID     imap.UID `json:"uid"`
+		Folder string   `json:"folder"`
+		UID    imap.UID `json:"uid"`
 	} `json:"moved_back"`
 	Message string `json:"message"`
 }

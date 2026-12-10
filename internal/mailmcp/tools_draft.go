@@ -20,6 +20,7 @@ const (
 	msgNested           = "Folders can only be created at the top level."
 	maxInstructions     = 5000
 	instructionsSubject = "Cleanup instructions"
+	msgFlagToApply      = "Saved, not yet in force. Tell the owner to flag the newest \"Cleanup instructions\" message in the %s folder to put it in force."
 )
 
 type draftArgs struct {
@@ -218,51 +219,84 @@ func (h *Handler) createFolder(ctx context.Context, s *session, in createFolderA
 	})
 }
 
-// instructions finds the cleanup instructions: of the messages carrying the keyword in the
-// server's folder, the one with the latest internal date. uid is 0 when there are none.
-func (h *Handler) instructions(c *pbmail.Conn) (uid imap.UID, text string, saved time.Time, err error) {
-	all, err := h.instructionUIDs(c)
-	if err != nil || len(all) == 0 {
-		return 0, "", time.Time{}, err
+// instructionsState is what the server's folder holds: the instructions in force, the newest
+// instructions message the owner has flagged (uid 0 when there is none), and the save time of
+// a newer one waiting for the owner's flag (zero when there is none).
+type instructionsState struct {
+	uid     imap.UID
+	text    string
+	saved   time.Time
+	pending time.Time
+	all     []imap.UID
+}
+
+// instructions reads the cleanup instructions. Text Claude saves takes effect only once the
+// owner flags its message in a mail app: nothing this server offers can flag mail in its own
+// folder, so one message read during a cleanup cannot change what every later one follows.
+func (h *Handler) instructions(c *pbmail.Conn) (instructionsState, error) {
+	var st instructionsState
+	all, err := c.WithFlag(h.cfg.Folder, kwInstructions, time.Time{}, time.Time{})
+	if pbmail.IsMissingFolder(err) || err == nil && len(all) == 0 {
+		return st, nil
+	}
+	if err != nil {
+		return st, err
+	}
+	st.all = all
+	flagged, err := c.WithFlag(h.cfg.Folder, imap.FlagFlagged, time.Time{}, time.Time{})
+	if err != nil {
+		return st, err
 	}
 	dates, err := c.Dated(h.cfg.Folder, all)
 	if err != nil {
-		return 0, "", time.Time{}, err
+		return st, err
 	}
+	var newest imap.UID
+	var newestAt time.Time
 	for u, d := range dates {
-		if uid == 0 || d.After(saved) || d.Equal(saved) && u > uid {
-			uid, saved = u, d
+		if newest == 0 || later(d, u, newestAt, newest) {
+			newest, newestAt = u, d
+		}
+		if slices.Contains(flagged, u) && (st.uid == 0 || later(d, u, st.saved, st.uid)) {
+			st.uid, st.saved = u, d
 		}
 	}
-	texts, err := c.Texts(h.cfg.Folder, []imap.UID{uid})
-	if err != nil {
-		return 0, "", time.Time{}, err
+	if newest != st.uid {
+		st.pending = newestAt
 	}
-	return uid, strings.TrimRight(plainText(texts[uid]), "\n"), saved, nil
+	if st.uid == 0 {
+		return st, nil
+	}
+	texts, err := c.Texts(h.cfg.Folder, []imap.UID{st.uid})
+	if err != nil {
+		return st, err
+	}
+	st.text = strings.TrimRight(plainText(texts[st.uid]), "\n")
+	return st, nil
 }
 
-// instructionUIDs lists every instructions message in the server's folder.
-func (h *Handler) instructionUIDs(c *pbmail.Conn) ([]imap.UID, error) {
-	all, err := c.WithFlag(h.cfg.Folder, kwInstructions, time.Time{}, time.Time{})
-	if pbmail.IsMissingFolder(err) {
-		return nil, nil
-	}
-	return all, err
+// later orders messages by internal date, then UID.
+func later(d time.Time, u imap.UID, than time.Time, thanUID imap.UID) bool {
+	return d.After(than) || d.Equal(than) && u > thanUID
 }
 
 func (h *Handler) getInstructions(ctx context.Context, s *session, _ noArgs) (any, error) {
-	var text, changed string
-	err := h.pool.Do(ctx, s.account(), func(c *pbmail.Conn) error {
-		uid, t, saved, err := h.instructions(c)
-		if uid != 0 {
-			text, changed = t, rfc3339(saved)
-		}
+	var st instructionsState
+	err := h.pool.Do(ctx, s.account(), func(c *pbmail.Conn) (err error) {
+		st, err = h.instructions(c)
 		return err
 	})
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"text": text, "changed": changed}, nil
+	out := map[string]any{"text": st.text, "changed": ""}
+	if st.uid != 0 {
+		out["changed"] = rfc3339(st.saved)
+	}
+	if !st.pending.IsZero() {
+		out["pending"] = rfc3339(st.pending)
+	}
+	return out, nil
 }
 
 type instructionsArgs struct {
@@ -273,6 +307,9 @@ func (h *Handler) updateInstructions(ctx context.Context, s *session, in instruc
 	if utf8.RuneCountInString(in.Text) > maxInstructions {
 		return nil, userError(fmt.Sprintf("Instructions can be at most %d characters.", maxInstructions))
 	}
+	if hasLink(in.Text) {
+		return nil, userError(msgInstructionsHaveLink)
+	}
 	return h.logged(ctx, s, func(ctx context.Context) (any, error) {
 		now := h.now()
 		e := newEntry(now, actInstructionsChanged)
@@ -280,10 +317,13 @@ func (h *Handler) updateInstructions(ctx context.Context, s *session, in instruc
 		var earlier []imap.UID
 		started, saved := false, false
 		err := h.pool.Do(ctx, s.account(), func(c *pbmail.Conn) error {
-			var err error
-			if earlier, err = h.instructionUIDs(c); err != nil {
+			st, err := h.instructions(c)
+			if err != nil {
 				return err
 			}
+			// Earlier saves go to Trash, except the instructions in force until the owner
+			// flags the new text.
+			earlier = slices.DeleteFunc(st.all, func(u imap.UID) bool { return u == st.uid })
 			if err := h.limitCheck(c, now, "", 1, 0, 0); err != nil {
 				return err
 			}
@@ -297,8 +337,8 @@ func (h *Handler) updateInstructions(ctx context.Context, s *session, in instruc
 			if err != nil {
 				return err
 			}
-			// The new text is in force from here: get_instructions reads the latest. Moving
-			// the earlier ones to Trash is tidying, and the next change retries it.
+			// The new text is saved from here. Moving the earlier ones to Trash is tidying,
+			// and the next change retries it.
 			saved = true
 			if len(earlier) > 0 {
 				trash, err := c.RoleFolder(pbmail.RoleTrash)
@@ -322,6 +362,7 @@ func (h *Handler) updateInstructions(ctx context.Context, s *session, in instruc
 		if err != nil {
 			return nil, err
 		}
-		return map[string]any{"changed": rfc3339(now)}, nil
+		return map[string]any{"saved": rfc3339(now), "in_force": false,
+			"message": fmt.Sprintf(msgFlagToApply, h.cfg.Folder)}, nil
 	})
 }

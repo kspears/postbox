@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -19,18 +20,21 @@ const (
 	summarySubject   = "Cleanup summary"
 	msgNoteHasLink   = "The note cannot contain a web address."
 	msgReasonHasLink = "A reason or folder name cannot contain a web address."
-	msgNothingToFile = "Nothing changed. No summary filed."
+	// msgInstructionsHaveLink: the summary shows the owner new instructions in full.
+	msgInstructionsHaveLink = "Instructions cannot contain a web address."
+	msgNothingToFile        = "Nothing changed. No summary filed."
 )
 
 type summaryArgs struct {
 	Note string `json:"note" jsonschema:"a short note for the owner, at most 2,000 characters, with no web address"`
 }
 
+// movedBackOut names a message the owner moved back. Its sender and subject are left out: the
+// answer is the server's own and is not wrapped, so nothing a sender wrote goes in it. Claude
+// reads the message itself with read_conversation, which wraps it.
 type movedBackOut struct {
-	Sender  string   `json:"sender"`
-	Subject string   `json:"subject"`
-	Folder  string   `json:"folder"`
-	UID     imap.UID `json:"uid"`
+	Folder string   `json:"folder"`
+	UID    imap.UID `json:"uid"`
 }
 
 func (h *Handler) fileSummary(ctx context.Context, s *session, in summaryArgs) (any, error) {
@@ -105,7 +109,7 @@ func (h *Handler) doSummary(ctx context.Context, s *session, note string) (any, 
 		out.Filed = true
 		for _, e := range cover {
 			if e.Action == actMovedBack {
-				out.MovedBack = append(out.MovedBack, movedBackOut{Sender: e.Sender, Subject: e.Subject, Folder: e.FromFolder, UID: e.FromUID})
+				out.MovedBack = append(out.MovedBack, movedBackOut{Folder: e.FromFolder, UID: e.FromUID})
 			}
 		}
 	} else {
@@ -126,11 +130,34 @@ func (h *Handler) doSummary(ctx context.Context, s *session, note string) (any, 
 	return out, nil
 }
 
+// domainLike matches a host name: labels joined by dots, ending in one of letters.
+var domainLike = regexp.MustCompile(`[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}`)
+
 // hasLink reports whether text Claude writes, which a summary shows the owner, holds a web
-// address.
+// address: a scheme, or a bare host name such as example.com/login, which mail apps make a
+// link. The domain of an email address does not count: a reason often names the sender.
 func hasLink(v string) bool {
 	v = strings.ToLower(v)
-	return strings.Contains(v, "http://") || strings.Contains(v, "https://") || strings.Contains(v, "www.")
+	if strings.Contains(v, "://") {
+		return true
+	}
+	for _, m := range domainLike.FindAllStringIndex(v, -1) {
+		before, after := byte(' '), byte(' ')
+		if m[0] > 0 {
+			before = v[m[0]-1]
+		}
+		if m[1] < len(v) {
+			after = v[m[1]]
+		}
+		if before != '@' && after != '@' && !isWordByte(after) {
+			return true
+		}
+	}
+	return false
+}
+
+func isWordByte(b byte) bool {
+	return b >= 'a' && b <= 'z' || b >= '0' && b <= '9' || b == '_'
 }
 
 // lastSummary returns where to start reading the log for a summary: a day before the newest

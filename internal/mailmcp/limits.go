@@ -30,7 +30,7 @@ func countDay(entries []entry, junk string) dayCount {
 			continue
 		}
 		d.actions++
-		if e.Action == actMoved && junk != "" && e.ToFolder == junk {
+		if e.Action == actMoved && junk != "" && (e.ToFolder == junk || e.FromFolder == junk) {
 			d.junk++
 		}
 		if e.Action == actFolderCreated {
@@ -40,8 +40,9 @@ func countDay(entries []entry, junk string) dayCount {
 	return d
 }
 
-// check refuses a call that would take n actions, junk of them moves to Junk and folders of
-// them new folders, past a limit. Nothing is done when it refuses.
+// check refuses a call that would take n actions, junk of them moves into or out of Junk
+// (both train the spam filter every mailbox shares) and folders of them new folders, past a
+// limit. Nothing is done when it refuses.
 func (d dayCount) check(limit, n, junk, folders int) error {
 	switch {
 	case d.actions >= limit:
@@ -49,7 +50,7 @@ func (d dayCount) check(limit, n, junk, folders int) error {
 	case d.actions+n > limit:
 		return userError(fmt.Sprintf("Only %d of today's %d actions are left. Nothing was done.", limit-d.actions, limit))
 	case junk > 0 && d.junk+junk > maxJunkMoves:
-		return userError(fmt.Sprintf("Daily limit of %d moves to Junk reached.", maxJunkMoves))
+		return userError(fmt.Sprintf("Daily limit of %d moves into or out of Junk reached.", maxJunkMoves))
 	case folders > 0 && d.folders+folders > maxNewFolders:
 		return userError(fmt.Sprintf("Daily limit of %d new folders reached.", maxNewFolders))
 	}

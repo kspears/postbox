@@ -25,7 +25,7 @@ func TestDailyLimitTexts(t *testing.T) {
 			t.Errorf("%+v: %q, want %q", c, got, c.want)
 		}
 	}
-	if got := errText(dayCount{junk: 19}.check(200, 2, 2, 0)); got != "Daily limit of 20 moves to Junk reached." {
+	if got := errText(dayCount{junk: 19}.check(200, 2, 2, 0)); got != "Daily limit of 20 moves into or out of Junk reached." {
 		t.Errorf("junk: %q", got)
 	}
 	if got := errText(dayCount{folders: 2}.check(200, 1, 0, 1)); got != "Daily limit of 2 new folders reached." {
@@ -44,10 +44,11 @@ func TestCountDay(t *testing.T) {
 	entries := []entry{
 		{Action: actMoved, State: stateDone, ToFolder: "Junk"},
 		{Action: actMoved, State: statePending, ToFolder: "Trash"},
+		{Action: actMoved, State: stateDone, FromFolder: "Junk", ToFolder: "INBOX"},
 		{Action: actPutBack}, {Action: actMovedBack}, {Action: actSummaryFiled},
 		{Action: actFolderCreated}, {Action: actCouldNotUnsubscribe},
 	}
-	if got := countDay(entries, "Junk"); got != (dayCount{actions: 4, junk: 1, folders: 1}) {
+	if got := countDay(entries, "Junk"); got != (dayCount{actions: 5, junk: 2, folders: 1}) {
 		t.Errorf("got %+v", got)
 	}
 }

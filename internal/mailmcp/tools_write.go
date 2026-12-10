@@ -177,6 +177,8 @@ func (h *Handler) doMove(ctx context.Context, s *session, in moveArgs) (any, err
 			junk, junkName := 0, roleFolder(folders, pbmail.RoleJunk)
 			if junkMove {
 				junk, junkName = len(movable), dest // dest may have been created just now
+			} else if in.Folder == junkName {
+				junk = len(movable)
 			}
 			if err := h.limitCheck(c, now, junkName, len(movable), junk, 0); err != nil {
 				return err

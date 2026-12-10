@@ -76,8 +76,10 @@ func buildSummary(note string, entries []entry, trash, junk string) string {
 			}
 		case actInstructionsChanged:
 			if e.State != stateFailed {
-				// The whole text, line breaks kept: the owner reads exactly what changed.
-				lines["Instructions changed"] = append(lines["Instructions changed"], oneLine(e.Time+unconfirmed(e))+"\n"+e.Text)
+				// The whole text, line breaks kept: the owner reads exactly what changed, and
+				// puts it in force by flagging it.
+				lines["Instructions changed"] = append(lines["Instructions changed"],
+					oneLine(e.Time+unconfirmed(e))+" (in force once you flag its message)\n"+e.Text)
 			}
 		case actMovedBack:
 			add("You moved these back", e.Sender, e.Subject)
