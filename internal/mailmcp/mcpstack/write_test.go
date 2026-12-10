@@ -348,9 +348,23 @@ func TestJunkLimit(t *testing.T) {
 		}
 		uids = append(uids, uid)
 	}
-	res := move(t, cs, uids[:20], "junk", "spam")
-	if len(res) != 20 || slices.ContainsFunc(res, func(r moveResult) bool { return r.Result != "moved" }) {
-		t.Fatalf("the first 20: %+v", res)
+	res := move(t, cs, uids[:19], "junk", "spam")
+	if len(res) != 19 || slices.ContainsFunc(res, func(r moveResult) bool { return r.Result != "moved" }) {
+		t.Fatalf("the first 19: %+v", res)
+	}
+	// The 20th is out of Junk: it counts, and the copy in Trash cannot be unsubscribed from.
+	two, _ := find(t, box, "Junk", "Junk me 2")
+	var out20 struct {
+		Results []moveResult `json:"results"`
+	}
+	call(t, cs, "move", map[string]any{"folder": "Junk", "uids": []imap.UID{two}, "to": "trash", "reason": "spam"}, &out20)
+	if len(out20.Results) != 1 || out20.Results[0].Result != "moved" {
+		t.Fatalf("out of Junk: %+v", out20)
+	}
+	const refused = "Mail in Junk is never unsubscribed from: it would tell the sender the address is read."
+	inTrash, _ := find(t, box, "Trash", "Junk me 2")
+	if text, isErr := callText(t, cs, "unsubscribe", map[string]any{"folder": "Trash", "uid": inTrash}); !isErr || text != refused {
+		t.Errorf("unsubscribe from Trash after Junk: %q", text)
 	}
 	const limit = "Daily limit of 20 moves into or out of Junk reached."
 	if text, isErr := callText(t, cs, "move", map[string]any{"folder": "INBOX", "uids": uids[20:], "to": "junk", "reason": "spam"}); !isErr || text != limit {
@@ -376,9 +390,8 @@ func TestJunkLimit(t *testing.T) {
 	if text, _ := callText(t, cs, "restore", map[string]any{"entries": []string{old}}); !strings.Contains(text, "Moved before yesterday") {
 		t.Errorf("restore of an old entry: %q", text)
 	}
-	inJunk, _ := find(t, box, "Junk", "Junk me 2")
-	if text, isErr := callText(t, cs, "unsubscribe", map[string]any{"folder": "Junk", "uid": inJunk}); !isErr ||
-		text != "Mail in Junk is never unsubscribed from: it would tell the sender the address is read." {
+	inJunk, _ := find(t, box, "Junk", "Junk me 3")
+	if text, isErr := callText(t, cs, "unsubscribe", map[string]any{"folder": "Junk", "uid": inJunk}); !isErr || text != refused {
 		t.Errorf("unsubscribe in Junk: %q", text)
 	}
 }

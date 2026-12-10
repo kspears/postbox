@@ -155,6 +155,9 @@ func file(idx ruleIndex, selectors []string, rule [nProps][2]*decl, position int
 // forScreen reports whether a media query list can apply on a screen: one of its queries has
 // the type screen or all, or none, or is negated. Conditions are not read (see VisibleText).
 func forScreen(list string) bool {
+	if strings.TrimSpace(list) == "" {
+		return true // an empty list matches every medium
+	}
 	for _, q := range strings.Split(strings.ToLower(list), ",") {
 		words := strings.Fields(strings.ReplaceAll(q, "(", " ("))
 		if len(words) > 0 && words[0] == "only" {

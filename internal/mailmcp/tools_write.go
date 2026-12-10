@@ -116,11 +116,13 @@ func (h *Handler) doMove(ctx context.Context, s *session, in moveArgs) (any, err
 	var dest string
 	var pending []entry
 	var movable []imap.UID
+	var fromJunk bool
 	err := h.pool.Do(ctx, s.account(), func(c *pbmail.Conn) error {
-		folders, _, err := c.FolderTree()
+		folders, delim, err := c.FolderTree()
 		if err != nil {
 			return err
 		}
+		fromJunk = within(in.Folder, roleFolder(folders, pbmail.RoleJunk), delim)
 		var junkMove bool
 		if dest, junkMove, err = destination(c, folders, in.To); err != nil {
 			return err
@@ -216,6 +218,9 @@ func (h *Handler) doMove(ctx context.Context, s *session, in moveArgs) (any, err
 				}
 			}
 			tagged := c.SetFlag(dest, []imap.UID{e.ToUID}, kwMoved, true) == nil
+			if fromJunk { // so unsubscribe refuses it wherever it goes
+				tagged = c.SetFlag(dest, []imap.UID{e.ToUID}, kwFromJunk, true) == nil && tagged
+			}
 			e.Tagged = &tagged
 			return nil
 		})
@@ -338,7 +343,8 @@ func (h *Handler) doRestore(ctx context.Context, s *session, ids []string, since
 		if len(ids) == 0 {
 			log, err := h.readLog(c, since, now.Add(time.Second))
 			for _, e := range log {
-				if e.Action == actMoved && e.at().After(since) {
+				// Checked again here: waiting for the mailbox lock may have crossed midnight.
+				if e.Action == actMoved && e.at().After(since) && !e.at().Before(restoreFrom(now)) {
 					moves = append(moves, e)
 				}
 			}
@@ -493,6 +499,11 @@ const (
 	maxActivityWindow = 7 * 24 * time.Hour
 	msgActivityWindow = "Ask for at most 7 days of activity at a time."
 )
+
+// within reports whether folder is root or a folder inside it; false when root is empty.
+func within(folder, root, delim string) bool {
+	return root != "" && (folder == root || delim != "" && strings.HasPrefix(folder, root+delim))
+}
 
 // restoreFrom is the oldest move restore undoes: since 00:00 UTC yesterday. A put back trains
 // the spam filter every mailbox shares when it crosses Junk, and is not counted, so a prompted

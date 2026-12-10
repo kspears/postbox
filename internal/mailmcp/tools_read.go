@@ -22,6 +22,7 @@ const (
 	kwLog          imap.Flag = "$MailMCPLog"
 	kwSummary      imap.Flag = "$MailMCPSummary"
 	kwInstructions imap.Flag = "$MailMCPInstructions"
+	kwFromJunk     imap.Flag = "$MailMCPFromJunk"
 )
 
 // msgOwnFolder answers a request for the server's folder or one of its own messages.

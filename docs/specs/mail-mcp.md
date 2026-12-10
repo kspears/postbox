@@ -348,6 +348,7 @@ owner trusted.
 |---|---|
 | `$MailMCPMoved` | A message `move` moved, on the moved copy, straight after the move. |
 | `$MailMCPKept` | A message `restore` put back, or one the server found moved back. |
+| `$MailMCPFromJunk` | A message `move` took out of the Junk folder or a folder inside it, wherever it went; `unsubscribe` refuses it. |
 | `$MailMCPLog` | An activity log message. Stored read. |
 | `$MailMCPSummary` | A summary message. |
 | `$MailMCPInstructions` | A cleanup instructions message. Stored read. |
@@ -619,7 +620,8 @@ Untrusted mail:
   new draft's subject cannot contain a web address. Name a sender's domain as @example.com.",
   since the summary shows them too. In the summary, each line of new instructions is
   indented four spaces, so none can pass for one of the summary's own headings.
-- `unsubscribe` refuses a message in the Junk folder or a folder inside it with "Mail in Junk is never unsubscribed
+- `unsubscribe` refuses a message in the Junk folder or a folder inside it, or one `move` took
+  out of them (tagged `$MailMCPFromJunk`), with "Mail in Junk is never unsubscribed
   from: it would tell the sender the address is read." Any domain can sign its own mail, so a
   signature proves nothing there.
 - The server cannot stop a Claude session's other tools from passing on what it read. The

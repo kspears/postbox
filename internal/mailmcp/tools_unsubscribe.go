@@ -4,7 +4,6 @@ import (
 	"context"
 	"net/url"
 	"slices"
-	"strings"
 
 	"github.com/emersion/go-imap/v2"
 
@@ -36,9 +35,9 @@ func (h *Handler) doUnsubscribe(ctx context.Context, s *session, in unsubscribeA
 		if err != nil {
 			return err
 		}
-		if junk := roleFolder(folders, pbmail.RoleJunk); junk != "" && (in.Folder == junk || delim != "" && strings.HasPrefix(in.Folder, junk+delim)) {
-			// Any domain can sign its own mail, so a request would only tell a spammer the
-			// address is read.
+		// Any domain can sign its own mail, so a request would only tell a spammer the address
+		// is read. Mail Claude moved out of Junk carries kwFromJunk.
+		if within(in.Folder, roleFolder(folders, pbmail.RoleJunk), delim) {
 			return userError(msgJunkUnsubscribe)
 		}
 		msgs, err := c.Messages(in.Folder, []imap.UID{in.UID})
@@ -50,6 +49,9 @@ func (h *Handler) doUnsubscribe(ctx context.Context, s *session, in unsubscribeA
 		}
 		if slices.Contains(msgs[0].Flags, kwSummary) {
 			return userError(msgOwnFolder)
+		}
+		if slices.Contains(msgs[0].Flags, kwFromJunk) {
+			return userError(msgJunkUnsubscribe)
 		}
 		e.describe(msgs[0])
 		if err := h.limitCheck(c, now, "", 1, 0, 0); err != nil {

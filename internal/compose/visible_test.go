@@ -52,6 +52,7 @@ func TestVisibleTextHides(t *testing.T) {
 		{`<p class="a">x</p>`, `@media (min-device-width:601px){.a{display:none}}`},
 		{`<p class="a">x</p>`, `@media (width >= 1px){.a{display:none}}`},
 		{`<p class="a">x</p>`, `@media not print{.a{display:none}}`},
+		{`<p class="a">x</p>`, `@media {.a{display:none}}`},
 		{`<p class="a">x</p>`, `@media (min-width:0){.a{font-size:0}}`},
 		{`<p class="r">x</p>`, `.r{display:none}@media (width:1024px){.r{display:block}}`},
 		{`<p class="r">x</p>`, `.r{display:none}@media screen{.r{display:block!important}}`},
