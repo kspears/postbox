@@ -22,6 +22,7 @@ const (
 	kwLog          imap.Flag = "$MailMCPLog"
 	kwSummary      imap.Flag = "$MailMCPSummary"
 	kwInstructions imap.Flag = "$MailMCPInstructions"
+	kwFromJunk     imap.Flag = "$MailMCPFromJunk"
 )
 
 // msgOwnFolder answers a request for the server's folder or one of its own messages.
@@ -331,6 +332,18 @@ func (h *Handler) readConversation(ctx context.Context, s *session, in readArgs)
 			return folderError(err, in.Folder)
 		}
 		out.Messages = make([]messageOut, len(msgs))
+		// The unsubscribe headers, for the conversation's own folder only: the owner's replies
+		// from Sent never offer one.
+		var own []imap.UID
+		for _, m := range msgs {
+			if m.Folder == in.Folder {
+				own = append(own, m.UID)
+			}
+		}
+		headers, err := c.Headers(in.Folder, own, unsubscribeHeaders...)
+		if err != nil {
+			return err
+		}
 		total := 0
 		// Bodies newest first, until the total is spent.
 		for i := len(msgs) - 1; i >= 0; i-- {
@@ -342,6 +355,9 @@ func (h *Handler) readConversation(ctx context.Context, s *session, in readArgs)
 			}
 			for _, a := range m.Attachments {
 				o.Attachments = append(o.Attachments, attachmentOut{Name: a.Name, Type: a.Type, Size: a.Size})
+			}
+			if target, _ := oneClick(headers[m.UID]); m.Folder == in.Folder && target != nil {
+				o.CanUnsubscribe = true
 			}
 			if total >= totalLimit {
 				o.BodyOmitted = true

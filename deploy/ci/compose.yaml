@@ -170,6 +170,28 @@ services:
       # per-caller limit is tested and never tripped by accident.
       POSTBOX_CLIENT_IP_HEADER: X-Test-Client-IP
       POSTBOX_TRUSTED_PROXY: 172.29.77.11
+      # Unsubscribe requests must never reach this name's addresses; dovecot stands in for the
+      # mail server's public name.
+      POSTBOX_MCP_OWN_NAME: dovecot
+    read_only: true
+    volumes:
+      - ca:/ca:ro
+
+  # The same server with a daily limit of 3, for criterion 17. test.sh restarts it to show
+  # the count survives, and moves its test clock past 00:00 UTC.
+  postbox-mcp-limited:
+    image: postbox:ci
+    pull_policy: never
+    entrypoint: ["postbox-mcp"]
+    command: []
+    depends_on:
+      - dovecot
+    environment:
+      POSTBOX_IMAP_ADDR: dovecot:993
+      POSTBOX_CA_FILE: /ca/ca.crt
+      POSTBOX_CLIENT_IP_HEADER: X-Test-Client-IP
+      POSTBOX_TRUSTED_PROXY: 172.29.77.11
+      POSTBOX_MCP_DAILY_LIMIT: "3"
     read_only: true
     volumes:
       - ca:/ca:ro
@@ -206,6 +228,22 @@ services:
     command: ["python", "-I", "-m", "http.server", "80", "--directory", "/srv"]
     volumes:
       - ./sink:/srv:ro
+
+  # A sender's one-click unsubscribe endpoint, for mail-mcp criterion 24: HTTPS as
+  # unsub.example.test with the stack's certificate, printing every POST for test.sh.
+  unsub:
+    image: python:3.15.2-slim@sha256:65a65fc7b30b06cb6df4930fd4650697cb23f4c2698ab81fc87e4b031bc36928
+    command: ["python", "-I", "/unsub.py"]
+    depends_on:
+      init:
+        condition: service_completed_successfully
+    volumes:
+      - ./unsub.py:/unsub.py:ro
+      - keys:/keys:ro
+    networks:
+      default:
+        aliases:
+          - unsub.example.test
 
   # Postbox without POSTBOX_CA_FILE: the mail server's certificate comes from an authority it
   # does not know, so every sign-in must fail with "Can't reach the mail server."

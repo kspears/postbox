@@ -48,7 +48,7 @@ func serve() error {
 		return fmt.Errorf("cannot listen on POSTBOX_LISTEN: %w", err)
 	}
 	srv := &http.Server{
-		Handler:           mailmcp.NewHandler(ctx, cfg, pool, clk.Now),
+		Handler:           mailmcp.NewHandler(ctx, cfg, pool, clk),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		IdleTimeout:       2 * time.Minute,

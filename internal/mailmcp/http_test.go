@@ -37,7 +37,7 @@ func testHandler(t *testing.T) (*httptest.Server, *atomic.Int32) {
 	clk := &clock.Clock{}
 	server := &pbmail.Server{IMAPAddr: addr, TLS: &tls.Config{InsecureSkipVerify: true}}
 	pool := pbmail.NewPairPool(t.Context(), server, clk.Now, "postbox-mcp")
-	h := NewHandler(t.Context(), Config{Folder: DefaultFolder}, pool, clk.Now)
+	h := NewHandler(t.Context(), Config{Folder: DefaultFolder}, pool, clk)
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
 	return srv, logins

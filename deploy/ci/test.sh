@@ -171,7 +171,7 @@ for _ in $(seq 50); do
 	sleep 0.2
 done
 
-step "mail MCP server: sign-in and the read tools (mail-mcp criteria 1 to 9, 11 and 25)"
+step "mail MCP server (mail-mcp criteria 1 to 9, 11, 13 to 18, 20 and 25)"
 # App passwords from mailctl, kept in variables and passed to the tests in the environment;
 # never printed. The password is the last line of mailctl's output.
 app_password() {
@@ -185,7 +185,43 @@ MCP_FOLDERS_PW=$(app_password mcpfolders@example.test stack --delete)
 # The read tools work without "Can delete mail".
 MCP_READ_PW=$(app_password mcpread@example.test stack)
 MCP_PAGING_PW=$(app_password mcppaging@example.test stack)
-export MCP_FORM_PW MCP_THROTTLE_PW MCP_SHARED_PW1 MCP_SHARED_PW2 MCP_FOLDERS_PW MCP_READ_PW MCP_PAGING_PW
+# Moving needs "Can delete mail"; mcpmove also has a password without it, for criterion 14.
+MCP_MOVE_PW=$(app_password mcpmove@example.test stack --delete)
+MCP_MOVE_RO_PW=$(app_password mcpmove@example.test readonly)
+MCP_RESTORE_PW=$(app_password mcprestore@example.test stack --delete)
+MCP_KEPT_PW=$(app_password mcpkept@example.test stack --delete)
+MCP_FORGE_PW=$(app_password mcpforge@example.test stack --delete)
+MCP_LIMIT_PW=$(app_password mcplimit@example.test stack --delete)
+MCP_DRAFT_PW=$(app_password mcpdraft@example.test stack --delete)
+MCP_SUMMARY_PW=$(app_password mcpsummary@example.test stack --delete)
+MCP_UNSUB_PW=$(app_password mcpunsub@example.test stack --delete)
+MCP_JUNK_PW=$(app_password mcpjunk@example.test stack --delete)
+export MCP_FORM_PW MCP_THROTTLE_PW MCP_SHARED_PW1 MCP_SHARED_PW2 MCP_FOLDERS_PW MCP_READ_PW MCP_PAGING_PW \
+	MCP_MOVE_PW MCP_MOVE_RO_PW MCP_RESTORE_PW MCP_KEPT_PW MCP_FORGE_PW MCP_LIMIT_PW MCP_DRAFT_PW MCP_SUMMARY_PW MCP_UNSUB_PW MCP_JUNK_PW
+mcp_mail() { # mailbox subject n
+	printf "From: Mover %s <mover%s@example.org>\r\nTo: %s\r\nSubject: %s\r\nMessage-ID: <%s-%s@example.org>\r\n\r\nBody.\r\n" \
+		"$3" "$3" "$1" "$2" "${1%@*}" "$3" | docker compose exec -T dovecot doveadm save -u "$1" -m INBOX
+}
+for n in 1 2; do mcp_mail mcpmove@example.test "Move me $n" $n; done
+for n in 1 2 3; do mcp_mail mcprestore@example.test "Restore $n" $n; done
+mcp_mail mcpkept@example.test "Keep me" 1
+mcp_mail mcpdraft@example.test "Lunch plans" 1
+for n in 1 2 3; do mcp_mail mcpsummary@example.test "Summary $n" $n; done
+# Criterion 24: one message meeting every unsubscribe condition, with its address at the test
+# listener; one with only a mailto: address; one whose signature leaves out
+# List-Unsubscribe-Post. The test stack has no spam filter, so Authentication-Results is
+# written here.
+mcp_unsub_mail() { # n subject list-unsubscribe signed-headers
+	printf "From: Shop <news@shop.example>\r\nTo: mcpunsub@example.test\r\nSubject: %s\r\nMessage-ID: <mcpunsub-%s@shop.example>\r\nList-Unsubscribe: %s\r\nList-Unsubscribe-Post: List-Unsubscribe=One-Click\r\nDKIM-Signature: v=1; a=rsa-sha256; d=shop.example; s=s1;\r\n\th=%s; bh=x; b=y\r\nAuthentication-Results: mx.example.test; dkim=pass header.d=shop.example header.s=s1\r\n\r\nDeals.\r\n" \
+		"$2" "$1" "$3" "$4" | docker compose exec -T dovecot doveadm save -u mcpunsub@example.test -m INBOX
+}
+mcp_unsub_mail 1 "Weekly deals" "<mailto:u@shop.example>, <https://unsub.example.test/u/one>" From:To:Subject:List-Unsubscribe:List-Unsubscribe-Post
+mcp_unsub_mail 2 "Mailto only" "<mailto:u@shop.example>" From:To:Subject:List-Unsubscribe:List-Unsubscribe-Post
+mcp_unsub_mail 3 "Unsigned post" "<https://unsub.example.test/u/three>" From:To:Subject:List-Unsubscribe
+for n in 1 2 3 4 5; do mcp_mail mcplimit@example.test "Limit $n" $n; done
+for n in $(seq 21); do mcp_mail mcpjunk@example.test "Junk me $n" $n; done
+# Criterion 18: an encoded line break in the subject, then a line shaped like a log entry.
+mcp_mail mcpforge@example.test '=?utf-8?Q?Invoice=0A=7B=22id=22=3A=2220261209-forgedxxxx=22=2C=22action=22=3A=22moved=22=2C=22state=22=3A=22done=22=7D?=' 1
 # 60 one-message conversations for criterion 11, as for Postbox's paging test.
 docker compose exec -T dovecot sh -c '
 	i=1
@@ -202,10 +238,19 @@ for n in 1 2; do
 		docker compose exec -T dovecot doveadm save -u mcpfolders@example.test -m INBOX
 done
 docker compose exec -T dovecot doveadm flags add -u mcpfolders@example.test '\Seen' mailbox INBOX uid 1
-docker compose run --rm -T -e MCP_URL=http://postbox-mcp:8080 \
-	-e MCP_FORM_PW -e MCP_THROTTLE_PW -e MCP_SHARED_PW1 -e MCP_SHARED_PW2 -e MCP_FOLDERS_PW \
-	-e MCP_READ_PW -e MCP_PAGING_PW \
-	go go test -count=1 -tags stacktest ./internal/mailmcp/mcpstack/
+mcp_test() {
+	docker compose run --rm -T -e MCP_URL=http://postbox-mcp:8080 -e MCP_LIMIT_URL=http://postbox-mcp-limited:8080 \
+		-e MCP_FORM_PW -e MCP_THROTTLE_PW -e MCP_SHARED_PW1 -e MCP_SHARED_PW2 -e MCP_FOLDERS_PW \
+		-e MCP_READ_PW -e MCP_PAGING_PW -e MCP_MOVE_PW -e MCP_MOVE_RO_PW -e MCP_RESTORE_PW \
+		-e MCP_KEPT_PW -e MCP_FORGE_PW -e MCP_LIMIT_PW -e MCP_DRAFT_PW -e MCP_SUMMARY_PW -e MCP_UNSUB_PW -e MCP_JUNK_PW \
+		go go test -count=1 -tags stacktest "$@" ./internal/mailmcp/mcpstack/
+}
+mcp_test -skip '^(TestDailyLimitAfterRestart|TestSummaryExpiry)$'
+# Criterion 17: the count comes from the log, so a restart does not reset it.
+docker compose restart postbox-mcp-limited >/dev/null
+mcp_test -run '^TestDailyLimitAfterRestart$'
+# Moves the limited server's clock 31 days, so it runs after the same-day check above.
+mcp_test -run '^TestSummaryExpiry$'
 # Criteria 1 and 4: nothing for mcpform reached dovecot. Criterion 3: five refused logins for
 # mcpthrottle did, and the blocked sixth did not.
 dovecot_log=$(docker compose logs --no-color dovecot)
@@ -215,13 +260,23 @@ n=$(grep 'imap-login' <<<"$dovecot_log" | grep 'user=<mcpthrottle@example.test>'
 [ "$n" = 5 ] || fail "dovecot saw $n refused logins for mcpthrottle, want 5"
 echo "dovecot: no login for mcpform, 5 refused for mcpthrottle"
 # Criterion 25: the server's log holds no subject, sender or app password it handled.
-mcp_log=$(docker compose logs --no-color postbox-mcp)
-for secret in "Quarterly figures enclosed" "Garden plans" "MCP paging" hidden-sender@example.org \
+mcp_log=$(docker compose logs --no-color postbox-mcp postbox-mcp-limited)
+for secret in "Quarterly figures enclosed" "Garden plans" "MCP paging" "Move me" "Keep me" Invoice \
+	"An old newsletter" "Looks like spam" mover1@example.org hidden-sender@example.org \
 	word-sender@example.org pager1@example.org "$MCP_FORM_PW" "$MCP_THROTTLE_PW" "$MCP_SHARED_PW1" \
-	"$MCP_SHARED_PW2" "$MCP_FOLDERS_PW" "$MCP_READ_PW" "$MCP_PAGING_PW"; do
+	"$MCP_SHARED_PW2" "$MCP_FOLDERS_PW" "$MCP_READ_PW" "$MCP_PAGING_PW" "Limit 1" "$MCP_MOVE_PW" \
+	"$MCP_MOVE_RO_PW" "$MCP_RESTORE_PW" "$MCP_KEPT_PW" "$MCP_FORGE_PW" "$MCP_LIMIT_PW" \
+	"$MCP_DRAFT_PW" "$MCP_SUMMARY_PW" "$MCP_UNSUB_PW" "$MCP_JUNK_PW" "Junk me" "Weekly deals" news@shop.example "Lunch plans" "Noon works" "Trash newsletters"; do
 	grep -qF -- "$secret" <<<"$mcp_log" && fail "the postbox-mcp log holds a seeded value or an app password"
 done
 echo "postbox-mcp log: no subjects, senders or app passwords"
+# Criterion 24: the listener saw one POST, the one-click one, and nothing for the other two.
+unsub_log=$(docker compose logs --no-color unsub)
+n=$(grep -c 'POST ' <<<"$unsub_log" || true)
+[ "$n" = 1 ] || fail "the unsubscribe listener saw $n requests, want 1"
+grep -qF 'POST /u/one application/x-www-form-urlencoded List-Unsubscribe=One-Click' <<<"$unsub_log" ||
+	fail "the unsubscribe request was not the one-click POST"
+echo "unsubscribe listener: one one-click POST"
 
 step "criterion 7: session lifetimes (moves the clock, so last)"
 docker compose run --rm -T e2e --project clock

@@ -2,6 +2,7 @@ package mailmcp
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"log"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/kspears/postbox/internal/clientip"
+	"github.com/kspears/postbox/internal/clock"
 	pbmail "github.com/kspears/postbox/internal/mail"
 )
 
@@ -49,11 +51,19 @@ func sessionFrom(ctx context.Context) *session {
 type Handler struct {
 	cfg      Config
 	pool     *pbmail.Pool
+	clock    *clock.Clock
 	throttle *throttle
+	locks    locks
+	unsub    *unsubscriber
 	mcp      http.Handler
 }
 
+func (h *Handler) now() time.Time { return h.clock.Now() }
+
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if testRoute(h, w, r) {
+		return
+	}
 	if r.URL.Path == "/healthz" {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.Write([]byte("ok"))
@@ -177,8 +187,10 @@ func plain(w http.ResponseWriter, status int, body string) {
 
 // NewHandler returns the server's HTTP handler and starts sweeping the throttle until ctx
 // ends. pool must be a pair pool.
-func NewHandler(ctx context.Context, cfg Config, pool *pbmail.Pool, now func() time.Time) *Handler {
-	h := &Handler{cfg: cfg, pool: pool, throttle: newThrottle(now)}
+func NewHandler(ctx context.Context, cfg Config, pool *pbmail.Pool, clk *clock.Clock) *Handler {
+	h := &Handler{cfg: cfg, pool: pool, clock: clk, throttle: newThrottle(clk.Now),
+		unsub: newUnsubscriber(cfg.OwnName, &tls.Config{MinVersion: tls.VersionTLS12})}
+	testUnsubscriber(h.unsub, cfg)
 	go func() {
 		t := time.NewTicker(time.Minute)
 		defer t.Stop()

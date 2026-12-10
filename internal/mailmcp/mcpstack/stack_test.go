@@ -69,9 +69,15 @@ func (c callerRT) RoundTrip(r *http.Request) (*http.Response, error) {
 // connect opens an MCP client session for mailbox with password, from caller.
 func connect(t *testing.T, mailbox, password, caller string) *mcp.ClientSession {
 	t.Helper()
+	return connectAt(t, base(t), mailbox, password, caller)
+}
+
+// connectAt is connect to the server at url.
+func connectAt(t *testing.T, url, mailbox, password, caller string) *mcp.ClientSession {
+	t.Helper()
 	client := mcp.NewClient(&mcp.Implementation{Name: "stack", Version: "1"}, nil)
 	cs, err := client.Connect(t.Context(), &mcp.StreamableClientTransport{
-		Endpoint:   base(t) + "/mcp/" + mailbox,
+		Endpoint:   url + "/mcp/" + mailbox,
 		HTTPClient: &http.Client{Transport: callerRT{password, caller}},
 	}, nil)
 	if err != nil {
@@ -331,6 +337,14 @@ func TestServerFolderRefused(t *testing.T) {
 		{"search", map[string]any{"query": "anything", "in": "Claude"}},
 		{"read_conversation", map[string]any{"folder": "Claude", "uid": 1}},
 		{"set_flags", map[string]any{"folder": "Claude", "uids": []int{1}, "read": true}},
+		// Flagging is how the owner puts instructions in force, so nothing here may flag mail
+		// in the server's folder, a subfolder included.
+		{"set_flags", map[string]any{"folder": "Claude", "uids": []int{1}, "flagged": true}},
+		{"set_flags", map[string]any{"folder": "Claude/x", "uids": []int{1}, "flagged": true}},
+		{"move", map[string]any{"folder": "INBOX", "uids": []int{1}, "to": "Claude", "reason": "r"}},
+		{"move", map[string]any{"folder": "Claude", "uids": []int{1}, "to": "trash", "reason": "r"}},
+		{"unsubscribe", map[string]any{"folder": "Claude", "uid": 1}},
+		{"save_draft", map[string]any{"reply_to": map[string]any{"folder": "Claude", "uid": 1}, "body": "b"}},
 	} {
 		if text, isErr := callText(t, cs, c.tool, c.args); !isErr || text != refusal {
 			t.Errorf("%s: %v %q", c.tool, isErr, text)
