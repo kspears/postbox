@@ -145,7 +145,6 @@ func recipients(people []compose.Person) string {
 	return strings.Join(emails, ", ")
 }
 
-// limitCheck refuses an action past today's limits, reading today's log.
 // limitCheck refuses a call that would pass today's limits; see dayCount.check. junkName is the
 // Junk folder, needed only by a call that moves mail.
 func (h *Handler) limitCheck(c *pbmail.Conn, now time.Time, junkName string, n, junk, folders int) error {

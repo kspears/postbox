@@ -3,6 +3,7 @@ package mailmcp
 import (
 	"context"
 	"fmt"
+	"log"
 	"slices"
 	"strings"
 	"time"
@@ -111,10 +112,16 @@ func (h *Handler) doSummary(ctx context.Context, s *session, note string) (any, 
 		out.Message = msgNothingToFile
 	}
 
-	if err := h.pool.Do(ctx, s.account(), func(c *pbmail.Conn) error {
+	err = h.pool.Do(ctx, s.account(), func(c *pbmail.Conn) error {
 		return h.tidy(c, now, filed.ToUID, trash)
-	}); err != nil {
+	})
+	if err != nil && !out.Filed {
 		return nil, err
+	}
+	if err != nil {
+		// The summary is filed and its moved_back list must reach Claude; the next call
+		// tidies again.
+		log.Printf("mailbox=%s could not tidy old summaries and logs: %v", s.mailbox, err)
 	}
 	return out, nil
 }
@@ -235,14 +242,4 @@ func (h *Handler) tidy(c *pbmail.Conn, now time.Time, latest imap.UID, trash str
 		}
 	}
 	return nil
-}
-
-func deleteUID(uids []imap.UID, uid imap.UID) []imap.UID {
-	out := uids[:0]
-	for _, u := range uids {
-		if u != uid {
-			out = append(out, u)
-		}
-	}
-	return out
 }

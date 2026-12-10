@@ -374,8 +374,13 @@ func (h *Handler) doRestore(ctx context.Context, s *session, ids []string, since
 	var todo []*putBack
 	for _, m := range moves {
 		if m.State == stateFailed {
-			// The message never left; marking it kept would only make it unmovable.
-			out = append(out, restoreOut{Entry: m.ID, Result: "not_found", Note: msgNeverMoved})
+			// Marking the message kept where it was would only make it unmovable. When the
+			// mail server stopped answering mid-move, the move may have happened unrecorded.
+			note := msgNeverMoved
+			if m.Reason == msgServerAbsent {
+				note = fmt.Sprintf("It may not have moved; if it did, it is in %s.", m.ToFolder)
+			}
+			out = append(out, restoreOut{Entry: m.ID, Result: "not_found", Note: note})
 			continue
 		}
 		if outOfTime(ctx) {
