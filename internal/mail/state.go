@@ -1,8 +1,10 @@
 package mail
 
 import (
+	"bufio"
 	"bytes"
 	"io"
+	"net/textproto"
 	"slices"
 	"time"
 
@@ -121,6 +123,31 @@ func (c *Conn) Dated(folder string, uids []imap.UID) (map[imap.UID]time.Time, er
 	}
 	for _, m := range msgs {
 		out[m.UID] = m.InternalDate
+	}
+	return out, nil
+}
+
+// Headers returns the named header fields of each of uids in folder, in the order the message
+// gives them, without marking anything read. A UID that is gone is left out.
+func (c *Conn) Headers(folder string, uids []imap.UID, names ...string) (map[imap.UID]textproto.MIMEHeader, error) {
+	out := map[imap.UID]textproto.MIMEHeader{}
+	if len(uids) == 0 {
+		return out, nil
+	}
+	if _, err := c.Client.Select(folder, nil).Wait(); err != nil {
+		return nil, err
+	}
+	section := &imap.FetchItemBodySection{Specifier: imap.PartSpecifierHeader, HeaderFields: names, Peek: true}
+	msgs, err := c.Client.Fetch(imap.UIDSetNum(uids...), &imap.FetchOptions{UID: true, BodySection: []*imap.FetchItemBodySection{section}}).Collect()
+	if err != nil {
+		return nil, err
+	}
+	for _, m := range msgs {
+		h, err := textproto.NewReader(bufio.NewReader(bytes.NewReader(m.FindBodySection(section)))).ReadMIMEHeader()
+		if err != nil && len(h) == 0 {
+			continue
+		}
+		out[m.UID] = h
 	}
 	return out, nil
 }

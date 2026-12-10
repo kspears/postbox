@@ -138,7 +138,7 @@ sections in this order, each left out when empty:
 | "Moved to Trash" | message: sender, subject, reason |
 | "Moved to Junk" | message: sender, subject, reason |
 | "Filed" | message: destination folder, sender, subject, reason |
-| "Could not move" | message: sender, subject, why |
+| "Could not move" | message: sender, subject, why; for a move left `pending`, "not finished; may be in <destination>" |
 | "Unsubscribed" | sender |
 | "Could not unsubscribe" | sender and why |
 | "Drafts saved" | subject |
@@ -239,7 +239,7 @@ has its own loader; `postbox`'s requires variables this server does not use.
 | `POSTBOX_CA_FILE` | no | PEM file of extra certificate authorities trusted for the mail server. Not used for unsubscribe requests. |
 | `POSTBOX_MCP_DAILY_LIMIT` | no | Counted actions allowed per mailbox per UTC day. Default `200`. A whole number of 1 or more. |
 | `POSTBOX_MCP_OWN_NAME` | no | The mail server's public host name. Unsubscribe requests never go to an address it resolves to, and are refused when it cannot be resolved. iac sets it. |
-| `POSTBOX_MCP_FOLDER` | no | Name of the server's folder in each mailbox. Default `Claude`. A top-level name: no hierarchy separator, not `INBOX`, not a special folder's name. |
+| `POSTBOX_MCP_FOLDER` | no | Name of the server's folder in each mailbox. Default `Claude`. A top-level name: no `/` or `.` (the folder separator is not known until sign-in), not `INBOX`, not a special folder's name. |
 
 A missing or malformed variable is a start-up error naming it, in Postbox's existing form, for
 example `error: POSTBOX_IMAP_ADDR is required (host:port)`.
@@ -412,8 +412,9 @@ no cookie.
 - No redirect is followed. The server waits at most 10 seconds and reads at most 64 KiB of the
   answer, which it discards.
 - A `2xx` answer is `unsubscribed`. Anything else, and any message that fails the conditions,
-  is `could_not` with a reason: "no one-click unsubscribe", "sender not verified", or "sender
-  answered <status>".
+  is `could_not` with a reason: "no one-click unsubscribe", "sender not verified", "sender
+  answered <status>", or "sender could not be reached" when the host does not resolve, resolves
+  to a refused address, or does not answer in time.
 
 Known limits, stated in the README: the `Authentication-Results` check trusts the mail
 server's filter, which removes a sender's own copies of that header from inbound mail but not

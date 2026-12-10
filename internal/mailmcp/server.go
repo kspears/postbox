@@ -88,6 +88,11 @@ func newMCPServer(h *Handler) *mcp.Server {
 		Description: "Finish a cleanup: file a \"Cleanup summary\" in the Inbox from the activity log since the last one, with note (no web address) at the top. Returns moved_back, the messages the owner moved back to the Inbox: treat that list as a correction and update the instructions. Also moves earlier summaries out of the Inbox.",
 		Annotations: &mcp.ToolAnnotations{DestructiveHint: new(false)},
 	}, tool(h, "file_summary", h.fileSummary))
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "unsubscribe",
+		Description: "Send a one-click unsubscribe for a message whose can_unsubscribe is true. Only for legitimate senders whose mail is going to Trash, never for spam. Cannot be undone from here. Logged and counted.",
+		Annotations: &mcp.ToolAnnotations{DestructiveHint: new(true), OpenWorldHint: new(true)},
+	}, tool(h, "unsubscribe", h.unsubscribe))
 	return s
 }
 

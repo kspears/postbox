@@ -2,6 +2,7 @@ package mailmcp
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"log"
 	"net/http"
@@ -53,6 +54,7 @@ type Handler struct {
 	clock    *clock.Clock
 	throttle *throttle
 	locks    locks
+	unsub    *unsubscriber
 	mcp      http.Handler
 }
 
@@ -186,7 +188,9 @@ func plain(w http.ResponseWriter, status int, body string) {
 // NewHandler returns the server's HTTP handler and starts sweeping the throttle until ctx
 // ends. pool must be a pair pool.
 func NewHandler(ctx context.Context, cfg Config, pool *pbmail.Pool, clk *clock.Clock) *Handler {
-	h := &Handler{cfg: cfg, pool: pool, clock: clk, throttle: newThrottle(clk.Now)}
+	h := &Handler{cfg: cfg, pool: pool, clock: clk, throttle: newThrottle(clk.Now),
+		unsub: newUnsubscriber(cfg.OwnName, &tls.Config{MinVersion: tls.VersionTLS12})}
+	testUnsubscriber(h.unsub, cfg)
 	go func() {
 		t := time.NewTicker(time.Minute)
 		defer t.Stop()

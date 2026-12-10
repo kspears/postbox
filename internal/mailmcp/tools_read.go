@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/textproto"
 	"slices"
 	"strconv"
 	"strings"
@@ -331,6 +332,17 @@ func (h *Handler) readConversation(ctx context.Context, s *session, in readArgs)
 			return folderError(err, in.Folder)
 		}
 		out.Messages = make([]messageOut, len(msgs))
+		// The unsubscribe headers, one fetch per folder (the conversation's own and Sent).
+		byFolder := map[string][]imap.UID{}
+		for _, m := range msgs {
+			byFolder[m.Folder] = append(byFolder[m.Folder], m.UID)
+		}
+		headers := map[string]map[imap.UID]textproto.MIMEHeader{}
+		for folder, uids := range byFolder {
+			if headers[folder], err = c.Headers(folder, uids, unsubscribeHeaders...); err != nil {
+				return err
+			}
+		}
 		total := 0
 		// Bodies newest first, until the total is spent.
 		for i := len(msgs) - 1; i >= 0; i-- {
@@ -342,6 +354,9 @@ func (h *Handler) readConversation(ctx context.Context, s *session, in readArgs)
 			}
 			for _, a := range m.Attachments {
 				o.Attachments = append(o.Attachments, attachmentOut{Name: a.Name, Type: a.Type, Size: a.Size})
+			}
+			if target, _ := oneClick(headers[m.Folder][m.UID]); target != nil {
+				o.CanUnsubscribe = true
 			}
 			if total >= totalLimit {
 				o.BodyOmitted = true

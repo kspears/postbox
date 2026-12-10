@@ -3,8 +3,11 @@
 package mailmcp
 
 import (
+	"crypto/x509"
 	"encoding/json"
 	"net/http"
+	"net/netip"
+	"os"
 	"time"
 )
 
@@ -25,4 +28,15 @@ func testRoute(h *Handler, w http.ResponseWriter, r *http.Request) bool {
 	h.clock.Advance(time.Duration(req.Seconds) * time.Second)
 	w.WriteHeader(http.StatusNoContent)
 	return true
+}
+
+// testUnsubscriber lets unsubscribe requests reach the test listener: it trusts the test
+// stack's authority and allows private addresses, though never loopback or unspecified ones.
+func testUnsubscriber(u *unsubscriber, cfg Config) {
+	if pem, err := os.ReadFile(cfg.CAFile); err == nil {
+		roots := x509.NewCertPool()
+		roots.AppendCertsFromPEM(pem)
+		u.tls.RootCAs = roots
+	}
+	u.allow = func(a netip.Addr) bool { return !a.IsLoopback() && !a.IsUnspecified() && !a.IsMulticast() }
 }
