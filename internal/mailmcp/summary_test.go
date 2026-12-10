@@ -32,7 +32,7 @@ func TestBuildSummary(t *testing.T) {
 		{Action: actMovedBack, State: stateDone, Sender: "e@school.example", Subject: "Trip"},
 	}, "Trash", "Junk")
 	want := `Claude's note:
-Cleared the newsletters.
+    Cleared the newsletters.
 
 Moved to Trash
 - Shop <a@shop.example> | Sale | advert

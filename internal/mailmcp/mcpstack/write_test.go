@@ -318,7 +318,8 @@ func TestDailyLimitAfterRestart(t *testing.T) {
 	}
 }
 
-// The Junk limit counts moves into Junk through move and restore, and unsubscribe refuses Junk.
+// The Junk limit counts moves into Junk, restore still undoes today's, and unsubscribe refuses
+// Junk.
 func TestJunkLimit(t *testing.T) {
 	const box = "mcpjunk@example.test"
 	cs := connect(t, box, env(t, "MCP_JUNK_PW"), "198.51.100.34")
@@ -358,15 +359,24 @@ func TestJunkLimit(t *testing.T) {
 	if uid, _ := find(t, box, "INBOX", "Junk me 21"); uid == 0 {
 		t.Error("the refused move moved the 21st")
 	}
-	// Putting one back out of Junk trains the filter too, so it is refused at the limit.
-	if text, isErr := callText(t, cs, "restore", map[string]any{"entries": []string{res[0].ID}}); !isErr || text != limit {
-		t.Errorf("restore out of Junk: %q", text)
+	// Undoing a bad run works at the limit: restore is not counted, and reaches back only to
+	// yesterday.
+	var out struct {
+		Results []struct{ Result string } `json:"results"`
+	}
+	call(t, cs, "restore", map[string]any{"entries": []string{res[0].ID}}, &out)
+	if len(out.Results) != 1 || out.Results[0].Result != "put_back" {
+		t.Errorf("restore out of Junk at the limit: %+v", out)
 	}
 	if text, isErr := callText(t, cs, "restore", map[string]any{"since": time.Now().AddDate(0, 0, -3).Format(time.RFC3339)}); !isErr ||
-		text != "since can go back no further than 00:00 UTC yesterday. Name older moves by their entries." {
+		text != "since can go back no further than 00:00 UTC yesterday." {
 		t.Errorf("restore since three days ago: %q", text)
 	}
-	inJunk, _ := find(t, box, "Junk", "Junk me 1")
+	old := "20200101-aaaaaaaaaa"
+	if text, _ := callText(t, cs, "restore", map[string]any{"entries": []string{old}}); !strings.Contains(text, "Moved before yesterday") {
+		t.Errorf("restore of an old entry: %q", text)
+	}
+	inJunk, _ := find(t, box, "Junk", "Junk me 2")
 	if text, isErr := callText(t, cs, "unsubscribe", map[string]any{"folder": "Junk", "uid": inJunk}); !isErr ||
 		text != "Mail in Junk is never unsubscribed from: it would tell the sender the address is read." {
 		t.Errorf("unsubscribe in Junk: %q", text)

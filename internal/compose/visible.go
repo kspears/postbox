@@ -19,8 +19,9 @@ import (
 //
 // The cascade is applied simply: rules in order of specificity, then of appearance, then the
 // style attribute, !important after the rest; visibility and font size are inherited, display
-// and opacity are not but hide what is inside. Rules inside @media apply as forScreen says,
-// however deep.
+// and opacity are not but hide what is inside. Inside @media for a screen, however deep, only
+// declarations that hide count: its conditions are not read, so a rule there can hide more
+// from Claude than a person sees, never show Claude what a person does not.
 func VisibleText(html, sheet string) string {
 	root, err := nethtml.Parse(strings.NewReader(html))
 	if err != nil {
@@ -71,7 +72,9 @@ var simpleSelector = regexp.MustCompile(`^([a-zA-Z][a-zA-Z0-9]*|[.#][a-zA-Z_-][a
 func indexSheet(sheet string) ruleIndex {
 	idx := ruleIndex{}
 	p := css.NewParser(parse.NewInputString(sheet), false)
-	applies := []bool{true} // for each open block, whether its rules apply
+	// For each open block: whether its rules apply, and whether it is inside @media.
+	type block struct{ applies, media bool }
+	blocks := []block{{applies: true}}
 	var prelude strings.Builder
 	var selectors []string
 	var rule [nProps][2]*decl
@@ -84,10 +87,12 @@ func indexSheet(sheet string) ruleIndex {
 			}
 			continue
 		}
-		open := applies[len(applies)-1]
+		top := blocks[len(blocks)-1]
+		open := top.applies
 		switch gt {
 		case css.BeginAtRuleGrammar:
-			applies = append(applies, open && strings.EqualFold(string(data), "@media") && forScreen(tokenText(p.Values())))
+			media := strings.EqualFold(string(data), "@media")
+			blocks = append(blocks, block{open && media && forScreen(tokenText(p.Values())), top.media || media})
 		case css.QualifiedRuleGrammar:
 			prelude.Write(data)
 			prelude.WriteString(tokenText(p.Values()))
@@ -98,9 +103,9 @@ func indexSheet(sheet string) ruleIndex {
 			selectors = strings.Split(prelude.String(), ",")
 			prelude.Reset()
 			rule = [nProps][2]*decl{}
-			applies = append(applies, open)
+			blocks = append(blocks, block{open, top.media})
 		case css.DeclarationGrammar:
-			if d, ok := declaration(data, p.Values()); ok {
+			if d, ok := declaration(data, p.Values()); ok && (!top.media || hides(d)) {
 				rule[d.prop][boolIndex(d.important)] = &d
 			}
 		case css.EndRulesetGrammar, css.EndAtRuleGrammar:
@@ -108,8 +113,8 @@ func indexSheet(sheet string) ruleIndex {
 				position++
 				file(idx, selectors, rule, position)
 			}
-			if len(applies) > 1 {
-				applies = applies[:len(applies)-1]
+			if len(blocks) > 1 {
+				blocks = blocks[:len(blocks)-1]
 			}
 		}
 	}
@@ -147,51 +152,36 @@ func file(idx ruleIndex, selectors []string, rule [nProps][2]*decl, position int
 	}
 }
 
-// viewport is the window width, in CSS pixels, media queries are read against: a desktop mail
-// reader. Claude is shown what a person at this width sees.
-const viewport = 1024
-
-// widthFeature is a media condition on the window's width, in px, em or rem.
-var widthFeature = regexp.MustCompile(`^\(((?:min-|max-)?(?:device-)?width):([0-9]*\.?[0-9]+)(px|em|rem)\)$`)
-
-// forScreen reports whether a media query list applies on a screen viewport pixels wide: one
-// of its queries has the type screen or all, or none, and only width conditions that hold
-// there. Any other condition counts as false: ignoring it could also apply a rule that shows
-// text no person sees.
+// forScreen reports whether a media query list can apply on a screen: one of its queries has
+// the type screen or all, or none, or is negated. Conditions are not read (see VisibleText).
 func forScreen(list string) bool {
 	for _, q := range strings.Split(strings.ToLower(list), ",") {
-		if queryHolds(strings.Join(strings.Fields(q), " ")) {
+		words := strings.Fields(strings.ReplaceAll(q, "(", " ("))
+		if len(words) > 0 && words[0] == "only" {
+			words = words[1:]
+		}
+		if len(words) == 0 {
+			continue
+		}
+		if t := words[0]; t == "screen" || t == "all" || t == "not" || strings.HasPrefix(t, "(") {
 			return true
 		}
 	}
 	return false
 }
 
-func queryHolds(q string) bool {
-	parts := strings.Split(q, " and ")
-	if t := strings.TrimPrefix(parts[0], "only "); !strings.HasPrefix(t, "(") {
-		if t != "screen" && t != "all" {
-			return false
-		}
-		parts = parts[1:]
+// hides reports whether a declaration's value hides.
+func hides(d decl) bool {
+	switch d.prop {
+	case display:
+		return d.value == "none"
+	case visibility:
+		return d.value == "hidden" || d.value == "collapse"
+	case fontSize:
+		return zeroSize(d.value)
+	default:
+		return faint(d.value)
 	}
-	for _, cond := range parts {
-		m := widthFeature.FindStringSubmatch(strings.ReplaceAll(cond, " ", ""))
-		if m == nil {
-			return false
-		}
-		v, _ := strconv.ParseFloat(m[2], 64)
-		if m[3] != "px" {
-			v *= 16
-		}
-		switch {
-		case strings.HasPrefix(m[1], "min-") && viewport < v,
-			strings.HasPrefix(m[1], "max-") && viewport > v,
-			!strings.Contains(m[1], "-") && viewport != v:
-			return false
-		}
-	}
-	return true
 }
 
 func tokenText(tokens []css.Token) string {

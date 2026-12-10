@@ -75,7 +75,7 @@ func (h *Handler) doSummary(ctx context.Context, s *session, note string) (any, 
 		if err != nil {
 			return err
 		}
-		since, err := h.lastSummary(c, now)
+		since, found, err := h.lastSummary(c, now)
 		if err != nil {
 			return err
 		}
@@ -96,6 +96,10 @@ func (h *Handler) doSummary(ctx context.Context, s *session, note string) (any, 
 			c.SetFlag("INBOX", backUIDs, kwKept, true)
 		}
 		body := buildSummary(note, cover, trash, junk)
+		if !found {
+			// After the note, which is indented, so the first blank line ends it.
+			body = strings.Replace(body, "\n\n", "\n\n"+msgSummaryWindow+"\n\n", 1)
+		}
 		msg := plainMessage(s.mailbox, "Mail cleanup", summarySubject, body, now)
 		filed.ToFolder = "INBOX"
 		filed.ToUID, filed.ToUIDValidity, err = c.AppendMessage("INBOX", msg, []imap.Flag{kwSummary}, now)
@@ -181,22 +185,28 @@ func hasLink(v string) bool {
 	return false
 }
 
+// summaryWindow is the most a summary covers: the log it reads all runs in one command's time.
+const (
+	summaryWindow    = 7 * 24 * time.Hour
+	msgSummaryWindow = "This summary covers at most the last 7 days; ask Claude for activity to see earlier changes."
+)
+
 // lastSummary returns where to start reading the log for a summary: the newest "summary filed"
-// entry, or the log's whole lifetime when there is none. It reads the log a day at a time from
-// the newest, so a summary reads about a day of log however long the log is. Summary messages
-// cannot mark the place: the owner may delete them.
-func (h *Handler) lastSummary(c *pbmail.Conn, now time.Time) (time.Time, error) {
-	oldest := now.Add(-logKeep)
+// entry, found true, or the start of summaryWindow when there is none in it. It reads the log
+// a day at a time from the newest. Summary messages cannot mark the place: the owner may
+// delete them.
+func (h *Handler) lastSummary(c *pbmail.Conn, now time.Time) (time.Time, bool, error) {
+	oldest := now.Add(-summaryWindow)
 	uids, err := c.WithFlag(h.cfg.Folder, kwLog, oldest.AddDate(0, 0, -1), time.Time{})
 	if pbmail.IsMissingFolder(err) {
-		return oldest, nil
+		return oldest, false, nil
 	}
 	if err != nil {
-		return time.Time{}, err
+		return time.Time{}, false, err
 	}
 	dates, err := c.Dated(h.cfg.Folder, uids)
 	if err != nil {
-		return time.Time{}, err
+		return time.Time{}, false, err
 	}
 	byDay := map[time.Time][]imap.UID{}
 	for u, d := range dates {
@@ -208,7 +218,7 @@ func (h *Handler) lastSummary(c *pbmail.Conn, now time.Time) (time.Time, error) 
 		slices.Sort(day)
 		texts, err := c.Texts(h.cfg.Folder, day)
 		if err != nil {
-			return time.Time{}, err
+			return time.Time{}, false, err
 		}
 		bodies := make([][]byte, len(day))
 		for i, u := range day {
@@ -221,10 +231,10 @@ func (h *Handler) lastSummary(c *pbmail.Conn, now time.Time) (time.Time, error) 
 			}
 		}
 		if !last.IsZero() {
-			return last, nil
+			return last, true, nil
 		}
 	}
-	return oldest, nil
+	return oldest, false, nil
 }
 
 // scanMovedBack finds every Inbox message the owner moved back that is not yet marked kept,

@@ -132,7 +132,8 @@ A run, following the example prompt:
 
 Filed in the Inbox, unread, carrying `$MailMCPSummary`. The From name is "Mail cleanup" and
 the From and To addresses are the mailbox's own. Subject: "Cleanup summary". One plain-text
-part. Times are in UTC. The body is the line "Claude's note:" and the note, then these
+part. Times are in UTC. The body is the line "Claude's note:" and the note, each of its lines indented four spaces so
+none can pass for a heading, then these
 sections in this order, each left out when empty:
 
 | Heading | One line per |
@@ -153,7 +154,10 @@ The last line is "To undo, move a message back to the Inbox, or ask Claude to pu
 
 The summary covers every log entry since the previous "summary filed" entry, which the server
 finds by reading the log back a day at a time from the newest, not from summary messages,
-which the owner may delete. When there are none, nothing is filed and the tool answers "Nothing changed. No summary filed."
+which the owner may delete. It reaches back 7 days at most, since it reads the log within one
+command's time; when it finds no earlier summary in them, the line after Claude's note is
+"This summary covers at most the last 7 days; ask Claude for activity to see earlier
+changes." When there are no entries, nothing is filed and the tool answers "Nothing changed. No summary filed."
 
 `file_summary` also tidies, whether or not it files: every earlier summary in the Inbox moves
 to the server's folder (when nothing is filed, the newest stays); every summary in the server's folder filed more than 30 days ago moves
@@ -264,7 +268,7 @@ mail". Each tool carries MCP annotations saying whether it only reads.
 | `set_flags` | `folder`, `uids`, `read` and/or `flagged` (true or false) | The number changed. | no |
 | `save_draft` | `to`, `cc`, `subject`, `body`; or `reply_to` (`folder`, `uid`), `all` (true for reply-all), `body` | The draft's `folder` and `uid`. | yes |
 | `move` | `folder`, `uids`, `to` (a destination), `reason` (one line, at most 200 characters) | One result per message: `moved`, `kept`, `not_found` or `failed`, with the log entry's `id`. | yes |
-| `restore` | `entries` (log entry ids, at most 50) or `since` (a time no earlier than 00:00 UTC yesterday) | One result per entry: `put_back` with the folder, or `not_found`. | yes |
+| `restore` | `entries` (log entry ids, at most 50) or `since` (a time no earlier than 00:00 UTC yesterday); only moves since 00:00 UTC yesterday | One result per entry: `put_back` with the folder, or `not_found`. | yes |
 | `unsubscribe` | `folder`, `uid` | `unsubscribed`, or `could_not` with the reason. | yes |
 | `create_folder` | `name`, `reason` | The folder's name. | yes |
 | `get_instructions` | none | The instructions in force: `text` (empty when there are none) and `changed`, the time it was saved. When newer text waits for the owner's flag, also `pending`, its save time. The waiting text is not returned: a message may have prompted it, so it never reaches Claude as the server's words; the owner reads it in the summary. A new save replaces it. Claude builds a new save on `text` alone, so unflagged text never rides along with a correction the owner flags. | no |
@@ -290,12 +294,12 @@ and `body`.
   leaving out what that rendering would hide from a person: elements with the `hidden`
   attribute or styled `display:none`, `visibility:hidden`, a font size of zero or an opacity
   under 0.1, by a style attribute or by a style sheet rule whose selector is a plain tag, class
-  or id, with a later or more specific visible value winning as in a browser. `@media` rules
-  apply as on a screen 1,024 pixels wide: a query applies when its type is `screen`, `all` or
-  absent and its only conditions are widths that hold at that size; any other condition counts
-  as false, since ignoring it could also apply a rule that shows text no person sees. Text
-  hidden any other way (compound or descendant selectors, colour, zero height with hidden
-  overflow, positioning) is kept; the README says so. The style sheet is read in one pass by the parser that filters
+  or id, with a later or more specific visible value winning as in a browser. Inside an
+  `@media` whose type is `screen`, `all`, absent or negated, only declarations that hide count,
+  and its conditions are not read: a rule there may hide more from Claude than a person sees,
+  but no rule shows Claude text that a person would see only at some window size. Text hidden
+  any other way (compound or descendant selectors, colour, zero height with hidden overflow,
+  positioning, nested or `calc()` opacity) is kept; the README says so. The style sheet is read in one pass by the parser that filters
   it, each rule keeping only its last declaration of each hiding property, and rules are
   looked up by selector, so the work grows with the body's size, never with rules times
   elements or selectors times declarations: a crafted style sheet cannot hold the server's
@@ -384,11 +388,12 @@ the folder, UID validity and UID the log recorded for where it went, moves it ba
 folder it came from, sets `$MailMCPKept`, and logs "put back". When the folder it came from no
 longer exists the message goes to the Inbox and the answer says so. A message that is no
 longer where the log says is `not_found`; the server does not search for it by `Message-ID`.
-An earlier `since` is refused with "since can go back no further than 00:00 UTC yesterday.
-Name older moves by their entries." `restore` is never counted against the daily limit, but a
-message it puts back into or out of Junk counts toward the 20 Junk moves, since it trains the
-spam filter just as a move does; a call that would pass that limit does nothing and answers
-its text. A move that failed is `not_found` with "It
+`restore` undoes only moves made since 00:00 UTC yesterday: an earlier `since` is refused with
+"since can go back no further than 00:00 UTC yesterday.", and an older entry is `not_found`
+with "Moved before yesterday: the owner can move it back in a mail app." A put back that
+crosses Junk trains the spam filter every mailbox shares, and `restore` is never counted
+against the daily limit, so this keeps a prompted call from undoing older filing; the owner
+moves older mail back by hand, which the server then treats as moved back. A move that failed is `not_found` with "It
 was never moved.", and nothing is marked kept. A call that runs short of time starts no new
 message, answers "Not tried: the call ran out of time." for the rest, and still writes its
 final log lines.
@@ -397,7 +402,7 @@ final log lines.
 
 - Counted: each message `move` attempts to move, each `unsubscribe` attempt whatever its
   outcome, each draft saved, each folder created, each instructions change. Not counted:
-  `restore` (but see Junk below), `file_summary` and its tidying.
+  `restore`, `file_summary` and its tidying.
 - The count is the number of such entries in the log for the current UTC day, so a restart
   does not reset it.
 - A call that would pass the limit does nothing and answers "Only <n> of today's <limit>
@@ -406,8 +411,8 @@ final log lines.
 - Within the limit, new folders and moves into or out of Junk each have a smaller limit of
   their own per mailbox per UTC day: 2 new folders and 20 moves into or out of Junk (into
   Junk trains the spam filter every mailbox shares as spam, out of it as ham; out to Trash
-  trains nothing but counts too). A message `restore` puts back into or out of Junk counts
-  toward the 20 as well; nothing else `restore` does is counted. Neither is a setting. Past either: "Daily limit
+  trains nothing but counts too). Putting mail back with `restore` is not counted: it only
+  undoes moves made since 00:00 UTC yesterday. Neither is a setting. Past either: "Daily limit
   of 2 new folders reached." or "Daily limit of 20 moves into or out of Junk reached."
 
 ### Unsubscribe
@@ -614,7 +619,7 @@ Untrusted mail:
   new draft's subject cannot contain a web address. Name a sender's domain as @example.com.",
   since the summary shows them too. In the summary, each line of new instructions is
   indented four spaces, so none can pass for one of the summary's own headings.
-- `unsubscribe` refuses a message in the Junk folder with "Mail in Junk is never unsubscribed
+- `unsubscribe` refuses a message in the Junk folder or a folder inside it with "Mail in Junk is never unsubscribed
   from: it would tell the sender the address is read." Any domain can sign its own mail, so a
   signature proves nothing there.
 - The server cannot stop a Claude session's other tools from passing on what it read. The
@@ -816,7 +821,8 @@ Live, by hand, after the deploy:
 | Limits inside it | 2 new folders and 20 moves into or out of Junk per mailbox per day, fixed | Kevin dislikes folder sprawl; Junk trains the filter every mailbox shares, both ways (out of Junk was added after the 2026-12-10 risk review) | user |
 | Caller addresses | Not passed to the mail server; this server's throttle is the only limit | Ten refused sign-ins would otherwise ban one of Anthropic's shared addresses for everyone | user |
 | Unattended instructions changes | Saved by any run, in force only once the owner flags them (changed 2026-12-10 from "Allowed") | A risk review found one injected message could otherwise rewrite what every later run follows; the cost is a flag per correction | agent, after the 2026-12-10 risk review; awaiting Kevin |
-| What counts toward it | Every logged action but restore and summary, failed unsubscribes included; restore's moves into or out of Junk count toward the Junk limit, and its `since` reaches back to 00:00 UTC yesterday at most | Nothing unbounded: a review on 2026-12-10 found one prompted `restore since` could undo months of Junk filing and retrain the shared filter | agent default |
+| What counts toward it | Every logged action but restore and summary, failed unsubscribes included | Nothing unbounded but putting mail back | agent default |
+| How far back `restore` reaches | Moves since 00:00 UTC yesterday; older mail the owner moves back by hand | A review on 2026-12-10 found one prompted `restore` could undo months of Junk filing and retrain the shared filter as ham; counting put backs instead blocked undoing a bad run | agent, after the 2026-12-10 review; awaiting Kevin |
 | Day boundary | UTC, counted from the log | Survives a restart with no state | agent default |
 | A call over the limit | Does nothing | Simpler to explain than a partial move | agent default |
 | Messages per call | 50 | One page of conversations | agent default |

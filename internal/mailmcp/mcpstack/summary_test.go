@@ -109,7 +109,7 @@ func TestFileSummary(t *testing.T) {
 	body := bodyOf(t, summaryBox, "INBOX", first)
 	trashSection, _, _ := strings.Cut(body[strings.Index(body, "Moved to Trash"):]+"\n\n", "\n\n")
 	backSection, _, _ := strings.Cut(body[max(strings.Index(body, "You moved these back"), 0):]+"\n\n", "\n\n")
-	if !strings.HasPrefix(body, "Claude's note:\nTwo adverts.\n") || strings.Count(trashSection, "Summary ") != 2 ||
+	if !strings.HasPrefix(body, "Claude's note:\n    Two adverts.\n") || strings.Count(trashSection, "Summary ") != 2 ||
 		!strings.HasPrefix(backSection, "You moved these back\n") || !strings.Contains(backSection, "Summary 2") {
 		t.Errorf("summary body:\n%s", body)
 	}

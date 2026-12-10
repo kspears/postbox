@@ -92,7 +92,7 @@ func buildSummary(note string, entries []entry, trash, junk string) string {
 		}
 	}
 	var b strings.Builder
-	b.WriteString("Claude's note:\n" + strings.TrimSpace(note) + "\n")
+	b.WriteString("Claude's note:\n" + indent(strings.TrimSpace(note)) + "\n") // indented like instructions, so it cannot fake a heading
 	for _, h := range headings {
 		if len(lines[h]) == 0 {
 			continue

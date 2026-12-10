@@ -155,7 +155,7 @@ removes mail that has been in Trash for 180 days.
 | `set_flags` | Marks mail read or unread, flagged or not. |
 | `save_draft` | Saves a new message or a reply in Drafts. |
 | `move` | Moves mail to Trash, Junk, the archive or a folder, with a one-line reason. |
-| `restore` | Puts moved mail back where it was. |
+| `restore` | Puts mail moved since 00:00 UTC yesterday back where it was; move older mail back yourself. |
 | `unsubscribe` | Sends a one-click unsubscribe, when the sender offers one and its signature checks out. |
 | `create_folder` | Makes a top-level folder. |
 | `get_instructions`, `update_instructions` | Read the cleanup instructions, and save new ones for the owner to put in force. |
@@ -234,10 +234,11 @@ in place of the caller's, so one mailbox's wrong passwords slow only that mailbo
 Body text sent to Claude leaves out what Postbox's rendering hides from a person: the `hidden`
 attribute, and `display:none`, `visibility:hidden`, a zero font size or an opacity under 0.1
 set in a style attribute or by a style sheet rule whose selector is a plain tag, class or id.
-Media queries are read as a 1024-pixel-wide screen would read them. Text is still sent when it
-is hidden another way: by a compound or descendant selector (`div.x`, `.a .b`), white on
-white, a zero height with hidden overflow, positioning off screen, or a media condition other
-than width. The untrusted-content wrapper, not this filter, is what keeps such text from being
+Inside `@media` for screens only rules that hide count, whatever the window size they are for,
+so Claude can miss a variant of a responsive message but never sees text a rule shows only at
+some size. Text is still sent when it is hidden another way: by a compound or descendant
+selector (`div.x`, `.a .b`), white on white, a zero height with hidden overflow, positioning
+off screen, opacity nested to under 0.1 or set with `calc()`. The untrusted-content wrapper, not this filter, is what keeps such text from being
 taken as instructions. A conversation's `snippet` is the one Postbox shows in its list, which can include text
 the message hides.
 

@@ -55,7 +55,7 @@ func newMCPServer(h *Handler) *mcp.Server {
 	}, tool(h, "move", h.move))
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "restore",
-		Description: "Put moved messages back where they came from, by the ids of their moved entries in activity, or every message moved after since, no earlier than 00:00 UTC yesterday. Marks them kept. Logged; not counted against the daily limit, except that putting mail into or out of Junk counts toward the 20 Junk moves.",
+		Description: "Put moved messages back where they came from, by the ids of their moved entries in activity, or every message moved after since. Only moves since 00:00 UTC yesterday; the owner moves older mail back by hand. Marks them kept. Logged, never counted against the daily limit.",
 	}, tool(h, "restore", h.restore))
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "activity",

@@ -286,7 +286,7 @@ func failure(err error) string {
 }
 
 type restoreArgs struct {
-	Entries []string `json:"entries,omitempty" jsonschema:"ids of moved entries from activity, at most 50"`
+	Entries []string `json:"entries,omitempty" jsonschema:"ids of moved entries from activity, at most 50, moved since 00:00 UTC yesterday"`
 	Since   string   `json:"since,omitempty" jsonschema:"an RFC 3339 time no earlier than 00:00 UTC yesterday: put back every message moved after it"`
 }
 
@@ -309,7 +309,7 @@ func (h *Handler) restore(ctx context.Context, s *session, in restoreArgs) (any,
 	if err != nil {
 		return nil, err
 	}
-	if in.Since != "" && since.Before(dayStart(h.now()).AddDate(0, 0, -1)) {
+	if in.Since != "" && since.Before(restoreFrom(h.now())) {
 		return nil, userError(msgRestoreSince)
 	}
 	return h.logged(ctx, s, func(ctx context.Context) (any, error) { return h.doRestore(ctx, s, in.Entries, since) })
@@ -348,7 +348,7 @@ func (h *Handler) doRestore(ctx context.Context, s *session, ids []string, since
 		read := map[time.Time]bool{}
 		for _, id := range ids {
 			day, ok := entryDay(id)
-			if !ok || read[day] {
+			if !ok || read[day] || day.Before(restoreFrom(now)) {
 				continue
 			}
 			read[day] = true
@@ -361,8 +361,10 @@ func (h *Handler) doRestore(ctx context.Context, s *session, ids []string, since
 			}
 		}
 		for _, id := range ids {
-			if e, ok := byID[id]; ok && e.Action == actMoved {
+			if e, ok := byID[id]; ok && e.Action == actMoved && !e.at().Before(restoreFrom(now)) {
 				moves = append(moves, e)
+			} else if day, ok := entryDay(id); ok && day.Before(restoreFrom(now)) {
+				out = append(out, restoreOut{Entry: id, Result: "not_found", Note: msgTooOld})
 			} else {
 				out = append(out, restoreOut{Entry: id, Result: "not_found", Note: msgNotAMove})
 			}
@@ -437,20 +439,8 @@ func (h *Handler) doRestore(ctx context.Context, s *session, ids []string, since
 		pending = append(pending, p.log)
 	}
 	if len(pending) > 0 {
-		junkName := roleFolder(folders, pbmail.RoleJunk)
-		err := h.pool.Do(ctx, s.account(), func(c *pbmail.Conn) error {
-			if junk := countDay(pending, junkName).junk; junk > 0 {
-				if err := h.limitCheck(c, now, junkName, 0, junk, 0); err != nil {
-					return err
-				}
-			}
-			if err := h.appendLog(c, s, pending); err != nil {
-				return userError(msgNoLog)
-			}
-			return nil
-		})
-		if err != nil {
-			return nil, err
+		if err := h.pool.Do(ctx, s.account(), func(c *pbmail.Conn) error { return h.appendLog(c, s, pending) }); err != nil {
+			return nil, userError(msgNoLog)
 		}
 	}
 
@@ -496,12 +486,20 @@ func (h *Handler) doRestore(ctx context.Context, s *session, ids []string, since
 
 const (
 	msgBadTime      = "Give times in RFC 3339, such as 2026-12-09T08:00:00Z."
-	msgRestoreSince = "since can go back no further than 00:00 UTC yesterday. Name older moves by their entries."
+	msgRestoreSince = "since can go back no further than 00:00 UTC yesterday."
+	msgTooOld       = "Moved before yesterday: the owner can move it back in a mail app."
 
 	// maxActivityWindow bounds what one activity call reads, all of it in one command's time.
 	maxActivityWindow = 7 * 24 * time.Hour
 	msgActivityWindow = "Ask for at most 7 days of activity at a time."
 )
+
+// restoreFrom is the oldest move restore undoes: since 00:00 UTC yesterday. A put back trains
+// the spam filter every mailbox shares when it crosses Junk, and is not counted, so a prompted
+// call must not be able to undo older filing; the owner moves older mail back by hand.
+func restoreFrom(now time.Time) time.Time {
+	return dayStart(now).AddDate(0, 0, -1)
+}
 
 // parseTime reads an optional RFC 3339 argument, def when it is empty.
 func parseTime(v string, def time.Time) (time.Time, error) {

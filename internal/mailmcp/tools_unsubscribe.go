@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/url"
 	"slices"
+	"strings"
 
 	"github.com/emersion/go-imap/v2"
 
@@ -31,11 +32,11 @@ func (h *Handler) doUnsubscribe(ctx context.Context, s *session, in unsubscribeA
 	var target *url.URL
 	reason := ""
 	err := h.pool.Do(ctx, s.account(), func(c *pbmail.Conn) error {
-		folders, _, err := c.FolderTree()
+		folders, delim, err := c.FolderTree()
 		if err != nil {
 			return err
 		}
-		if junk := roleFolder(folders, pbmail.RoleJunk); junk != "" && in.Folder == junk {
+		if junk := roleFolder(folders, pbmail.RoleJunk); junk != "" && (in.Folder == junk || delim != "" && strings.HasPrefix(in.Folder, junk+delim)) {
 			// Any domain can sign its own mail, so a request would only tell a spammer the
 			// address is read.
 			return userError(msgJunkUnsubscribe)
