@@ -793,8 +793,8 @@ Live, by hand, after the deploy:
     service's address.
 30. Kevin adds a connector for each of his two mailboxes in claude.ai with the address and
     key from "Connect a mailbox", asks "what is unread in my inbox?", and gets his unread mail.
-31. Kevin asks Claude, in Claude Code, for a reply draft to one message, and finds it in
-    Drafts in Postbox.
+31. Kevin asks Claude, in a Claude Code session whose only tools are the mail connector, for a
+    reply draft to one message, and finds it in Drafts in Postbox.
 32. Kevin runs the example prompt once by hand, finds a "Cleanup summary" in each Inbox, drags
     one listed message back to the Inbox, runs it again, and finds that message under "You
     moved these back" and still in the Inbox.
@@ -822,9 +822,10 @@ Live, by hand, after the deploy:
 | Daily limit | 200 per mailbox, a setting | Bounds a run that has gone wrong | user |
 | Limits inside it | 2 new folders and 20 moves into or out of Junk per mailbox per day, fixed | Kevin dislikes folder sprawl; Junk trains the filter every mailbox shares, both ways (out of Junk was added after the 2026-12-10 risk review) | user |
 | Caller addresses | Not passed to the mail server; this server's throttle is the only limit | Ten refused sign-ins would otherwise ban one of Anthropic's shared addresses for everyone | user |
-| Unattended instructions changes | Saved by any run, in force only once the owner flags them (changed 2026-12-10 from "Allowed") | A risk review found one injected message could otherwise rewrite what every later run follows; the cost is a flag per correction | agent, after the 2026-12-10 risk review; awaiting Kevin |
+| Unattended instructions changes | Saved by any run, in force only once the owner flags them (changed 2026-12-10 from "Allowed") | A risk review found one injected message could otherwise rewrite what every later run follows; the cost is a flag per correction | Kevin, 2026-12-10 |
 | What counts toward it | Every logged action but restore and summary, failed unsubscribes included | Nothing unbounded but putting mail back | agent default |
-| How far back `restore` reaches | Moves since 00:00 UTC yesterday; older mail the owner moves back by hand | A review on 2026-12-10 found one prompted `restore` could undo months of Junk filing and retrain the shared filter as ham; counting put backs instead blocked undoing a bad run | agent, after the 2026-12-10 review; awaiting Kevin |
+| How far back `restore` reaches | Moves since 00:00 UTC yesterday; older mail the owner moves back by hand | A review on 2026-12-10 found one prompted `restore` could undo months of Junk filing and retrain the shared filter as ham; counting put backs instead blocked undoing a bad run | Kevin, 2026-12-10 |
+| Untrusted mail that still reaches Claude | Accepted: text hidden in ways the README lists, and unsubscribe trusting a DKIM signature whose domain need not match From; the server's limits are the guarantee, and Claude sessions holding a mail connector hold no other tools | Removing every way to hide text, or requiring DKIM alignment, adds complexity for little gain once a fooled Claude can do only reversible things | Kevin, 2026-12-10 |
 | Day boundary | UTC, counted from the log | Survives a restart with no state | agent default |
 | A call over the limit | Does nothing | Simpler to explain than a partial move | agent default |
 | Messages per call | 50 | One page of conversations | agent default |
