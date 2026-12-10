@@ -27,7 +27,7 @@ mailstack_image_postbox: {OLD}
 class RepinTest(unittest.TestCase):
     def test_moves_the_pin_and_rewrites_the_release_sentence(self):
         sentence = describe("1.0.0-beta.11", "2026-12-11", [("x", "Kevin", "Add write tools to the MCP server (#33)")])
-        text, replaced = repin(CORE, NEW, sentence)
+        text, _, replaced = repin(CORE, NEW, sentence)
         self.assertEqual(text, f"""\
 mailstack_image_rspamd: rspamd/rspamd:4.3.2@sha256:{"d" * 64}
 # kspears/postbox release (multi-platform index digest from its release run). The package
@@ -46,9 +46,9 @@ mailstack_image_postbox: {NEW}
 
     def test_its_own_output_can_be_repinned(self):
         long = describe("1.0.0-beta.11", "2026-12-11", [("x", "Kevin", "word " * 60)])
-        once, _ = repin(CORE, NEW, long)
+        once, _, _ = repin(CORE, NEW, long)
         self.assertTrue(all(len(line) <= WIDTH for line in once.split("\n") if "sha256:" not in line))
-        twice, replaced = repin(once, OLD, "postbox moved to again.")
+        twice, _, replaced = repin(once, OLD, "postbox moved to again.")
         self.assertIn(f"#   {NEW}\nmailstack_image_postbox: {OLD}\n", twice)
         self.assertTrue(replaced.startswith("postbox moved to 1.0.0-beta.11 (2026-12-11): word word"))
 
@@ -124,7 +124,8 @@ class FakeGitHub:
 
 class OpenPrTest(unittest.TestCase):
     def run_with(self, gh, version="1.0.0-beta.11", digest="sha256:" + "c" * 64):
-        args = types.SimpleNamespace(version=version, digest=digest, run_url="https://run", ref="HEAD", date="2026-12-11")
+        args = types.SimpleNamespace(version=version, digest=digest, new_ref=f"{iac_pin.IMAGE}:{version}@{digest}",
+                                     run_url="https://run", ref="HEAD", date="2026-12-11")
         with mock.patch.object(iac_pin, "api", gh), \
                 mock.patch.object(iac_pin, "check_registry", lambda v, d: "checked"), \
                 mock.patch.object(iac_pin, "commits", lambda old, ref: ([], True)), \

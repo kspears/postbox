@@ -62,17 +62,18 @@ def current_pin(text):
 
 
 def repin(text, new_ref, sentence):
-    """Return core.yml with the pin moved to new_ref, and the release text it replaced."""
+    """Return core.yml with the pin moved to new_ref, the old pin, and the release text it replaced."""
     old_ref = current_pin(text)
     lines = text.split("\n")
     i = lines.index(PIN_KEY + old_ref)
-    if i < 2 or lines[i - 2] != PREVIOUS or not REF_RE.fullmatch(lines[i - 1].removeprefix("#   ")):
+    prev = i - 2  # the "# Previous postbox pin:" line
+    if prev < 0 or lines[prev] != PREVIOUS or not REF_RE.fullmatch(lines[i - 1].removeprefix("#   ")):
         raise Refused(f"expected '{PREVIOUS}' and one '#   <image>' line right above the pin")
 
-    start = i - 2
+    start = prev
     while start > 0 and lines[start - 1].startswith("#"):
         start -= 1
-    paragraph = range(start, i - 2)
+    paragraph = range(start, prev)
     if any(not (lines[n] == "#" or lines[n].startswith("# ")) for n in paragraph):
         raise Refused("the comment above the previous pin has a line not starting with '# '")
     hits = [n for n in paragraph if SENTENCE in lines[n]]
@@ -81,7 +82,7 @@ def repin(text, new_ref, sentence):
 
     k = hits[0]
     head = lines[k][: lines[k].index(SENTENCE)]
-    replaced = " ".join([lines[k][len(head):]] + [lines[n][2:] for n in range(k + 1, i - 2)])
+    replaced = " ".join([lines[k][len(head):]] + [lines[n][2:] for n in range(k + 1, prev)])
     wrapped = textwrap.wrap(
         sentence,
         width=WIDTH,
@@ -91,7 +92,7 @@ def repin(text, new_ref, sentence):
         break_on_hyphens=False,
     )
     new = lines[:k] + wrapped + [PREVIOUS, f"#   {old_ref}", PIN_KEY + new_ref] + lines[i + 1 :]
-    return "\n".join(new), replaced.strip()
+    return "\n".join(new), old_ref, replaced.strip()
 
 
 def pinned_version(text):
@@ -110,7 +111,7 @@ def semver_key(version):
     return numbers, 0, tuple((0, int(p), "") if p.isdigit() else (1, 0, p) for p in pre.split("."))
 
 
-def prepare(text, version, digest, ref, date):
+def prepare(text, version, new_ref, ref, date):
     """Return (new core.yml, old pin, replaced text, commits since the old pin, needs)."""
     old_version = pinned_version(text)
     changes, complete = commits(old_version, ref)
@@ -118,8 +119,7 @@ def prepare(text, version, digest, ref, date):
         f"**The previous pin's tag, v{old_version}, is not in {POSTBOX}**, so the release text "
         "and the commit list cover only the release commit. Check what else changed."
     ]
-    new_text, replaced = repin(text, f"{IMAGE}:{version}@{digest}", describe(version, date, changes))
-    return new_text, current_pin(text), replaced, changes, needs
+    return (*repin(text, new_ref, describe(version, date, changes)), changes, needs)
 
 
 def git(*args):
@@ -201,20 +201,19 @@ def check_registry(version, digest):
     except urllib.error.URLError as e:
         sys.exit(f"ghcr.io refused an anonymous pull token for {repo} ({e}). Is the package public?")
     accept = "application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json"
-    for ref in (version, digest):
-        req = urllib.request.Request(
-            f"https://ghcr.io/v2/{repo}/manifests/{ref}",
-            method="HEAD",
-            headers={"Authorization": f"Bearer {token}", "Accept": accept},
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=30) as r:
-                got = r.headers["Docker-Content-Digest"]
-        except urllib.error.URLError as e:
-            sys.exit(f"An anonymous pull of {IMAGE}:{ref} failed ({e}). The mail server pulls the same way: is the package public?")
-        if got != digest:
-            sys.exit(f"{IMAGE}:{ref} resolves to {got}, not the release run's {digest}")
-    return f"`{IMAGE}:{version}` and the digest both resolve to `{digest}` for an anonymous puller (ghcr.io manifest HEAD, HTTP 200), as the mail server pulls."
+    req = urllib.request.Request(
+        f"https://ghcr.io/v2/{repo}/manifests/{version}",
+        method="HEAD",
+        headers={"Authorization": f"Bearer {token}", "Accept": accept},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            got = r.headers["Docker-Content-Digest"]
+    except urllib.error.URLError as e:
+        sys.exit(f"An anonymous pull of {IMAGE}:{version} failed ({e}). The mail server pulls the same way: is the package public?")
+    if got != digest:
+        sys.exit(f"{IMAGE}:{version} resolves to {got}, not the release run's {digest}")
+    return f"`{IMAGE}:{version}` resolves to `{digest}` for an anonymous puller (ghcr.io manifest HEAD, HTTP 200), as the mail server pulls."
 
 
 def api(token, method, path, data=None, missing_ok=False):
@@ -250,7 +249,7 @@ def read_core(token, ref):
 
 def open_pr(args, token):
     branch = f"chore/postbox-{args.version}"
-    new_ref = f"{IMAGE}:{args.version}@{args.digest}"
+    new_ref = args.new_ref
     owner = IAC.split("/")[0]
     head = urllib.parse.quote(f"{owner}:{branch}", safe="")
     rebuilt = f"{IMAGE}:{args.version} was rebuilt as {args.digest}"
@@ -271,13 +270,13 @@ def open_pr(args, token):
         print(f"::notice::{IAC} main already pins {new_ref}; nothing opened.")
         return
     old_version = pinned_version(text)
-    if semver_key(args.version) == semver_key(old_version):
+    if args.version == old_version:
         sys.exit(f"{IAC} main pins {pinned}, but {rebuilt}. Pin the digest to ship by hand.")
     if semver_key(args.version) < semver_key(old_version):
         print(f"::notice::{IAC} main pins {old_version}, later than {args.version}; nothing opened.")
         return
 
-    new_text, old_ref, replaced, changes, needs = prepare(text, args.version, args.digest, args.ref, args.date)
+    new_text, old_ref, replaced, changes, needs = prepare(text, args.version, new_ref, args.ref, args.date)
     registry = check_registry(args.version, args.digest)
     for other in api(token, "GET", f"/repos/{IAC}/pulls?state=open&per_page=100"):
         if other["head"]["ref"].startswith("chore/postbox-"):
@@ -286,24 +285,20 @@ def open_pr(args, token):
                 "whichever merges second conflicts, and its previous pin and release text would be wrong."
             )
 
-    def commit(onto_blob):
+    if api(token, "GET", f"/repos/{IAC}/git/ref/heads/{branch}", missing_ok=True):
+        branch_text = read_core(token, branch)[0]  # left by a run that stopped before the pull request
+    else:
+        api(token, "POST", f"/repos/{IAC}/git/refs", {"ref": f"refs/heads/{branch}", "sha": main_sha})
+        branch_text = text
+    if branch_text == text:
         api(token, "PUT", f"/repos/{IAC}/contents/{CORE}", {
             "message": f"Move Postbox to {args.version}\n\nPins {new_ref}\nfrom {args.run_url}\n",
             "content": base64.b64encode(new_text.encode()).decode(),
-            "sha": onto_blob,
+            "sha": blob,
             "branch": branch,
         })
-
-    if api(token, "GET", f"/repos/{IAC}/git/ref/heads/{branch}", missing_ok=True):
-        # Left by an earlier run that stopped before opening the pull request.
-        branch_text, branch_blob = read_core(token, branch)
-        if branch_text == text:
-            commit(branch_blob)
-        elif current_pin(branch_text) != new_ref:
-            sys.exit(f"{IAC} branch {branch} exists with no pull request and other changes. Delete the branch, then re-run this job.")
-    else:
-        api(token, "POST", f"/repos/{IAC}/git/refs", {"ref": f"refs/heads/{branch}", "sha": main_sha})
-        commit(blob)
+    elif current_pin(branch_text) != new_ref:
+        sys.exit(f"{IAC} branch {branch} exists with no pull request and other changes. Delete the branch, then re-run this job.")
 
     pr = api(token, "POST", f"/repos/{IAC}/pulls", {
         "title": f"Move Postbox to {args.version}",
@@ -329,17 +324,17 @@ def main():
     if not DIGEST_RE.fullmatch(args.digest):
         sys.exit(f"--digest {args.digest!r} is not sha256:<64 lowercase hex>")
     args.ref = args.ref or f"v{args.version}"
+    args.new_ref = f"{IMAGE}:{args.version}@{args.digest}"
 
     try:
         if args.dry_run:
             with open(args.dry_run) as f:
                 text = f.read()
-            new_ref = f"{IMAGE}:{args.version}@{args.digest}"
-            new_text, old_ref, replaced, changes, needs = prepare(text, args.version, args.digest, args.ref, args.date)
+            new_text, old_ref, replaced, changes, needs = prepare(text, args.version, args.new_ref, args.ref, args.date)
             sys.stdout.writelines(difflib.unified_diff(
                 text.splitlines(True), new_text.splitlines(True), f"a/{CORE}", f"b/{CORE}"))
             print("\n----- pull request body -----\n")
-            print(body(args.version, new_ref, old_ref, replaced, changes, args.run_url,
+            print(body(args.version, args.new_ref, old_ref, replaced, changes, args.run_url,
                        "(dry run: the registry was not checked)", needs))
             return
 
