@@ -266,7 +266,7 @@ mail". Each tool carries MCP annotations saying whether it only reads.
 | `create_folder` | `name`, `reason` | The folder's name. | yes |
 | `get_instructions` | none | `text` (empty when there are none) and `changed`, the time it was saved. | no |
 | `update_instructions` | `text`, at most 5,000 characters | `changed`. | yes |
-| `activity` | `since`, `until` (default: the last two UTC days) | Log entries, newest first. | no |
+| `activity` | `since`, `until` (default: the last two UTC days) | Log entries, newest first, at most 500, and `more` when there were more. | no |
 | `file_summary` | `note`, at most 2,000 characters | `filed` (true or false) and `moved_back`: sender, subject, `folder` and `uid` of each message under "You moved these back". | yes |
 
 A conversation in a result: `id`, `uids`, `subject`, `participants`, `snippet`, `date`,
@@ -458,14 +458,18 @@ back as a different entry. Fields:
 | `tagged` | False when the move worked and tagging did not. |
 | `sender`, `subject`, `message_id` | Of the message. For reading, never for finding it. |
 | `reason` | Claude's reason, or the failure. |
+| `text` | The new instructions, on an `instructions_changed` entry. |
 
 - The server writes a `pending` entry before it acts and a second line with the same `id` and
   the final `state` after. The last line for an `id` wins.
 - An action that cannot be logged is not made: "Could not write the activity log. Nothing was
   done."
 - An entry left `pending` (the server stopped between the two lines) counts toward the daily
-  limit and is shown by `activity` as `pending`. `restore` looks for its message where it was
-  going, then where it was.
+  limit and is shown by `activity` as `pending`. Its destination UID was never recorded, so
+  `restore` looks for its message only where it was: found there, it is marked kept and logged
+  `put_back`; not there, the answer is `not_found` and names the folder it was headed for.
+- `kept` and `not_found` results of `move` are neither logged nor counted, and carry no
+  entry id.
 - Logged actions for one mailbox are applied one at a time.
 
 ### Process logs
@@ -529,8 +533,8 @@ Sign-in:
 Moving:
 
 - A `uid` that no longer exists: `not_found`. The other messages of the call still move.
-- A folder that cannot hold keywords: `move` answers "This folder cannot tag messages, so
-  nothing was moved from it."
+- A folder that cannot hold keywords, as the source or the destination: `move` answers "This
+  folder cannot tag messages, so nothing was moved from it."
 - The owner empties Trash, or a mail app of the owner's empties it on its own schedule (Apple
   Mail's default is one month): `restore` reports `not_found`. The README says to check that
   setting.

@@ -174,6 +174,25 @@ services:
     volumes:
       - ca:/ca:ro
 
+  # The same server with a daily limit of 3, for criterion 17. test.sh restarts it to show
+  # the count survives, and moves its test clock past 00:00 UTC.
+  postbox-mcp-limited:
+    image: postbox:ci
+    pull_policy: never
+    entrypoint: ["postbox-mcp"]
+    command: []
+    depends_on:
+      - dovecot
+    environment:
+      POSTBOX_IMAP_ADDR: dovecot:993
+      POSTBOX_CA_FILE: /ca/ca.crt
+      POSTBOX_CLIENT_IP_HEADER: X-Test-Client-IP
+      POSTBOX_TRUSTED_PROXY: 172.29.77.11
+      POSTBOX_MCP_DAILY_LIMIT: "3"
+    read_only: true
+    volumes:
+      - ca:/ca:ro
+
   # The Go toolchain on the compose network, for tools that talk to the mail server directly:
   # `docker compose run --rm go go run ./cmd/mailbench check`. The mail MCP stack tests run
   # here too, from the one address postbox-mcp believes X-Test-Client-IP from.

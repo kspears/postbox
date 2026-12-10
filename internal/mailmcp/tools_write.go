@@ -1,0 +1,483 @@
+package mailmcp
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/emersion/go-imap/v2"
+
+	pbmail "github.com/kspears/postbox/internal/mail"
+)
+
+const (
+	msgNoDelete     = `This app password cannot move or delete mail. Create one with "Can delete mail" ticked.`
+	msgUseRestore   = "Use restore to put mail back in the Inbox."
+	msgCannotTag    = "This folder cannot tag messages, so nothing was moved from it."
+	msgBadReason    = "Give a reason of one line, at most 200 characters."
+	msgOutOfInbox   = "The folder it came from no longer exists, so it went to the Inbox."
+	msgNotAMove     = "No move with this id."
+	msgNotThere     = "It is no longer where the log says."
+	maxReason       = 200
+	maxActivity     = 500
+	loggedTimeout   = 2 * time.Minute
+	msgServerAbsent = "The mail server is not answering."
+)
+
+// logged runs a logged tool's body under the mailbox's lock, once the Inbox shows that the
+// app password may delete. The body runs apart from the request's cancellation, with a
+// deadline of its own: a caller that gives up mid-call must not leave a move with no final
+// log line.
+func (h *Handler) logged(ctx context.Context, s *session, body func(context.Context) (any, error)) (any, error) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), loggedTimeout)
+	defer cancel()
+	unlock := h.locks.lock(s.mailbox)
+	defer unlock()
+	var state pbmail.FolderState
+	err := h.pool.Do(ctx, s.account(), func(c *pbmail.Conn) (err error) {
+		state, err = c.FolderState("INBOX")
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	if !state.CanDelete {
+		return nil, userError(msgNoDelete)
+	}
+	return body(ctx)
+}
+
+// finishLog appends the final lines of a logged call, trying once more if the first try
+// fails. If both fail the entries stay pending, which activity shows.
+func (h *Handler) finishLog(ctx context.Context, s *session, entries []entry) {
+	for range 2 {
+		err := h.pool.Do(ctx, s.account(), func(c *pbmail.Conn) error { return h.appendLog(c, s, entries) })
+		if err == nil {
+			return
+		}
+	}
+}
+
+type moveArgs struct {
+	Folder string     `json:"folder" jsonschema:"the folder the messages are in"`
+	UIDs   []imap.UID `json:"uids" jsonschema:"the messages, at most 50"`
+	To     string     `json:"to" jsonschema:"trash, junk, archive or a folder's full name"`
+	Reason string     `json:"reason" jsonschema:"why, in one line of at most 200 characters"`
+}
+
+type moveOut struct {
+	UID    imap.UID `json:"uid"`
+	Result string   `json:"result"`
+	ID     string   `json:"id,omitempty"`
+	Reason string   `json:"reason,omitempty"`
+}
+
+func (h *Handler) move(ctx context.Context, s *session, in moveArgs) (any, error) {
+	if h.ownFolder(in.Folder) || h.ownFolder(in.To) {
+		return nil, userError(msgOwnFolder)
+	}
+	if strings.EqualFold(in.To, "INBOX") {
+		return nil, userError(msgUseRestore)
+	}
+	if len(in.UIDs) == 0 || len(in.UIDs) > maxUIDs {
+		return nil, userError("Give between 1 and 50 uids.")
+	}
+	in.Reason = strings.TrimSpace(in.Reason)
+	if in.Reason == "" || strings.ContainsAny(in.Reason, "\r\n") || utf8.RuneCountInString(in.Reason) > maxReason {
+		return nil, userError(msgBadReason)
+	}
+	return h.logged(ctx, s, func(ctx context.Context) (any, error) { return h.doMove(ctx, s, in) })
+}
+
+func (h *Handler) doMove(ctx context.Context, s *session, in moveArgs) (any, error) {
+	now := h.now()
+	results := map[imap.UID]moveOut{}
+	var dest string
+	var pending []entry
+	var movable []imap.UID
+	err := h.pool.Do(ctx, s.account(), func(c *pbmail.Conn) error {
+		folders, err := c.Folders()
+		if err != nil {
+			return err
+		}
+		if dest, err = destination(c, folders, in.To); err != nil {
+			return err
+		}
+		if dest == in.Folder {
+			return userError(fmt.Sprintf("The messages are already in %s.", dest))
+		}
+		for _, f := range []string{in.Folder, dest} {
+			state, err := c.FolderState(f)
+			if err != nil {
+				return folderError(err, f)
+			}
+			if !state.CanTag {
+				return userError(msgCannotTag)
+			}
+		}
+		msgs, err := c.Messages(in.Folder, in.UIDs)
+		if err != nil {
+			return folderError(err, in.Folder)
+		}
+		found := map[imap.UID]pbmail.Message{}
+		for _, m := range msgs {
+			found[m.UID] = m
+		}
+		var back []entry
+		var backUIDs []imap.UID
+		for _, uid := range in.UIDs {
+			m, ok := found[uid]
+			switch {
+			case !ok:
+				results[uid] = moveOut{UID: uid, Result: "not_found"}
+			case slices.Contains(m.Flags, kwSummary):
+				results[uid] = moveOut{UID: uid, Result: "failed", Reason: msgOwnFolder}
+			case movedBack(in.Folder, m.Flags):
+				e := newEntry(now, actMovedBack)
+				e.State, e.FromFolder, e.FromUID = stateDone, in.Folder, uid
+				e.describe(m)
+				back = append(back, e)
+				backUIDs = append(backUIDs, uid)
+				results[uid] = moveOut{UID: uid, Result: "kept"}
+			case isKept(in.Folder, m.Flags):
+				results[uid] = moveOut{UID: uid, Result: "kept"}
+			default:
+				e := newEntry(now, actMoved)
+				e.FromFolder, e.FromUID, e.ToFolder, e.Reason = in.Folder, uid, dest, in.Reason
+				e.describe(m)
+				pending = append(pending, e)
+				movable = append(movable, uid)
+			}
+		}
+		log, err := h.readLog(c, dayStart(now), dayStart(now).Add(24*time.Hour))
+		if err != nil {
+			return err
+		}
+		junk := 0
+		if dest == roleFolder(folders, pbmail.RoleJunk) {
+			junk = len(movable)
+		}
+		if err := countDay(log, roleFolder(folders, pbmail.RoleJunk)).check(h.cfg.DailyLimit, len(movable), junk, 0); err != nil {
+			return err
+		}
+		if err := h.appendLog(c, s, slices.Concat(pending, back)); err != nil {
+			return userError(msgNoLog)
+		}
+		if len(backUIDs) > 0 {
+			// Should this fail, the next move or summary finds the message again.
+			c.SetFlag(in.Folder, backUIDs, kwKept, true)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	// One call per message, so that a long batch is not cut off by one command's time limit.
+	for i, uid := range movable {
+		e := &pending[i]
+		err := h.pool.Do(ctx, s.account(), func(c *pbmail.Conn) error {
+			moved, err := c.Move(in.Folder, []imap.UID{uid}, dest)
+			if err != nil || len(moved.UIDs) == 0 {
+				return err
+			}
+			e.ToUID, e.ToUIDValidity = moved.UIDs[0], moved.UIDValidity
+			if e.ToUIDValidity == 0 {
+				if state, err := c.FolderState(dest); err == nil {
+					e.ToUIDValidity = state.UIDValidity
+				}
+			}
+			tagged := c.SetFlag(dest, []imap.UID{e.ToUID}, kwMoved, true) == nil
+			e.Tagged = &tagged
+			return nil
+		})
+		switch {
+		case err != nil:
+			e.State, e.Reason = stateFailed, failure(err)
+			results[uid] = moveOut{UID: uid, Result: "failed", ID: e.ID, Reason: e.Reason}
+		case e.ToUID == 0:
+			e.State, e.Reason = stateFailed, msgNotThere
+			results[uid] = moveOut{UID: uid, Result: "not_found", ID: e.ID}
+		default:
+			e.State = stateDone
+			if !*e.Tagged {
+				e.Reason = in.Reason + " (moved, but could not be tagged)"
+			}
+			results[uid] = moveOut{UID: uid, Result: "moved", ID: e.ID}
+		}
+	}
+	h.finishLog(ctx, s, pending)
+
+	out := make([]moveOut, 0, len(in.UIDs))
+	for _, uid := range in.UIDs {
+		if r, ok := results[uid]; ok {
+			out = append(out, r)
+			delete(results, uid)
+		}
+	}
+	return map[string]any{"results": out}, nil
+}
+
+// movedBack reports whether a message is one the owner moved back to the Inbox that the
+// server has not yet marked kept.
+func movedBack(folder string, flags []imap.Flag) bool {
+	return strings.EqualFold(folder, "INBOX") && slices.Contains(flags, kwMoved) && !slices.Contains(flags, kwKept)
+}
+
+// destination resolves a move's to: a role, or an existing folder's full name.
+func destination(c *pbmail.Conn, folders []pbmail.Folder, to string) (string, error) {
+	roles := map[string]pbmail.Role{"trash": pbmail.RoleTrash, "junk": pbmail.RoleJunk, "archive": pbmail.RoleArchive}
+	if role, ok := roles[strings.ToLower(to)]; ok {
+		if name := roleFolder(folders, role); name != "" {
+			return name, nil
+		}
+		return c.RoleFolder(role)
+	}
+	for _, f := range folders {
+		if f.Name == to && f.Selectable {
+			return to, nil
+		}
+	}
+	return "", userError(fmt.Sprintf("No folder named %s.", to))
+}
+
+func roleFolder(folders []pbmail.Folder, role pbmail.Role) string {
+	for _, f := range folders {
+		if f.Role == role {
+			return f.Name
+		}
+	}
+	return ""
+}
+
+// failure is a failed action's reason for the log and the result.
+func failure(err error) string {
+	if errors.Is(err, pbmail.ErrUnreachable) {
+		return msgServerAbsent
+	}
+	return err.Error()
+}
+
+type restoreArgs struct {
+	Entries []string `json:"entries,omitempty" jsonschema:"ids of moved entries from activity, at most 50"`
+	Since   string   `json:"since,omitempty" jsonschema:"an RFC 3339 time: put back every message moved after it"`
+}
+
+type restoreOut struct {
+	Entry  string `json:"entry"`
+	Result string `json:"result"`
+	Folder string `json:"folder,omitempty"`
+	Note   string `json:"note,omitempty"`
+}
+
+func (h *Handler) restore(ctx context.Context, s *session, in restoreArgs) (any, error) {
+	if (len(in.Entries) == 0) == (in.Since == "") {
+		return nil, userError("Give either entries or since.")
+	}
+	if len(in.Entries) > maxUIDs {
+		return nil, userError("Give at most 50 entries.")
+	}
+	var since time.Time
+	if in.Since != "" {
+		var err error
+		if since, err = time.Parse(time.RFC3339, in.Since); err != nil {
+			return nil, userError(msgBadTime)
+		}
+	}
+	return h.logged(ctx, s, func(ctx context.Context) (any, error) { return h.doRestore(ctx, s, in.Entries, since) })
+}
+
+// putBack is one message restore will move: where it is now and where it goes.
+type putBack struct {
+	moved  entry
+	folder string
+	uid    imap.UID
+	dest   string
+	note   string
+	log    entry
+}
+
+func (h *Handler) doRestore(ctx context.Context, s *session, ids []string, since time.Time) (any, error) {
+	now := h.now()
+	var out []restoreOut
+	var moves []entry
+	var folders []pbmail.Folder
+	err := h.pool.Do(ctx, s.account(), func(c *pbmail.Conn) error {
+		var err error
+		if folders, err = c.Folders(); err != nil {
+			return err
+		}
+		if len(ids) == 0 {
+			log, err := h.readLog(c, since, now.Add(time.Second))
+			for _, e := range log {
+				if e.Action == actMoved && e.at().After(since) {
+					moves = append(moves, e)
+				}
+			}
+			return err
+		}
+		byID := map[string]entry{}
+		read := map[time.Time]bool{}
+		for _, id := range ids {
+			day, ok := entryDay(id)
+			if !ok || read[day] {
+				continue
+			}
+			read[day] = true
+			log, err := h.readLog(c, day, day.Add(24*time.Hour))
+			if err != nil {
+				return err
+			}
+			for _, e := range log {
+				byID[e.ID] = e
+			}
+		}
+		for _, id := range ids {
+			if e, ok := byID[id]; ok && e.Action == actMoved {
+				moves = append(moves, e)
+			} else {
+				out = append(out, restoreOut{Entry: id, Result: "not_found", Note: msgNotAMove})
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	// Find each message where the log says it is: where it went, or, for a move that never
+	// finished, where it was.
+	var todo []*putBack
+	for _, m := range moves {
+		p := &putBack{moved: m, folder: m.ToFolder, uid: m.ToUID, dest: m.FromFolder}
+		if m.State != stateDone {
+			p.folder, p.uid = m.FromFolder, m.FromUID
+		}
+		found := false
+		err := h.pool.Do(ctx, s.account(), func(c *pbmail.Conn) error {
+			state, err := c.FolderState(p.folder)
+			if pbmail.IsMissingFolder(err) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			if m.State == stateDone && state.UIDValidity != m.ToUIDValidity {
+				return nil
+			}
+			msgs, err := c.Messages(p.folder, []imap.UID{p.uid})
+			found = len(msgs) == 1
+			return err
+		})
+		if err != nil {
+			return nil, err
+		}
+		if !found {
+			note := msgNotThere
+			if m.State != stateDone {
+				note = fmt.Sprintf("Not where it was; it may be in %s.", m.ToFolder)
+			}
+			out = append(out, restoreOut{Entry: m.ID, Result: "not_found", Note: note})
+			continue
+		}
+		if !slices.ContainsFunc(folders, func(f pbmail.Folder) bool { return f.Name == p.dest && f.Selectable }) {
+			p.dest, p.note = "INBOX", msgOutOfInbox
+		}
+		p.log = newEntry(now, actPutBack)
+		p.log.FromFolder, p.log.FromUID, p.log.ToFolder = p.folder, p.uid, p.dest
+		p.log.Sender, p.log.Subject, p.log.MessageID = m.Sender, m.Subject, m.MessageID
+		p.log.Reason = "restore of " + m.ID
+		todo = append(todo, p)
+	}
+	var pending []entry
+	for _, p := range todo {
+		pending = append(pending, p.log)
+	}
+	if len(pending) > 0 {
+		if err := h.pool.Do(ctx, s.account(), func(c *pbmail.Conn) error { return h.appendLog(c, s, pending) }); err != nil {
+			return nil, userError(msgNoLog)
+		}
+	}
+
+	for i, p := range todo {
+		e := &pending[i]
+		err := h.pool.Do(ctx, s.account(), func(c *pbmail.Conn) error {
+			uid := p.uid
+			if p.folder != p.dest {
+				moved, err := c.Move(p.folder, []imap.UID{p.uid}, p.dest)
+				if err != nil || len(moved.UIDs) == 0 {
+					return err
+				}
+				uid = moved.UIDs[0]
+			}
+			e.ToUID = uid
+			tagged := c.SetFlag(p.dest, []imap.UID{uid}, kwKept, true) == nil
+			e.Tagged = &tagged
+			return nil
+		})
+		switch {
+		case err != nil:
+			e.State, e.Reason = stateFailed, failure(err)
+			out = append(out, restoreOut{Entry: p.moved.ID, Result: "not_found", Note: e.Reason})
+		case e.ToUID == 0:
+			e.State = stateFailed
+			out = append(out, restoreOut{Entry: p.moved.ID, Result: "not_found", Note: msgNotThere})
+		default:
+			e.State = stateDone
+			out = append(out, restoreOut{Entry: p.moved.ID, Result: "put_back", Folder: p.dest, Note: p.note})
+		}
+	}
+	h.finishLog(ctx, s, pending)
+	if out == nil {
+		out = []restoreOut{}
+	}
+	return map[string]any{"results": out}, nil
+}
+
+const msgBadTime = "Give times in RFC 3339, such as 2026-12-09T08:00:00Z."
+
+type activityArgs struct {
+	Since string `json:"since,omitempty" jsonschema:"an RFC 3339 time; default the start of yesterday, UTC"`
+	Until string `json:"until,omitempty" jsonschema:"an RFC 3339 time; default now"`
+}
+
+func (h *Handler) activity(ctx context.Context, s *session, in activityArgs) (any, error) {
+	now := h.now()
+	since, until := dayStart(now).AddDate(0, 0, -1), now.Add(time.Second)
+	for _, t := range []struct {
+		in  string
+		out *time.Time
+	}{{in.Since, &since}, {in.Until, &until}} {
+		if t.in == "" {
+			continue
+		}
+		v, err := time.Parse(time.RFC3339, t.in)
+		if err != nil {
+			return nil, userError(msgBadTime)
+		}
+		*t.out = v
+	}
+	var log []entry
+	err := h.pool.Do(ctx, s.account(), func(c *pbmail.Conn) (err error) {
+		log, err = h.readLog(c, since, until)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	slices.Reverse(log)
+	slices.SortStableFunc(log, func(a, b entry) int { return cmp.Compare(b.Time, a.Time) })
+	more := len(log) > maxActivity
+	if more {
+		log = log[:maxActivity]
+	}
+	if log == nil {
+		log = []entry{}
+	}
+	return wrapped{map[string]any{"entries": log, "more": more}}, nil
+}

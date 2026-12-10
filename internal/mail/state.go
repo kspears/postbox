@@ -1,0 +1,101 @@
+package mail
+
+import (
+	"bytes"
+	"io"
+	"slices"
+	"time"
+
+	"github.com/emersion/go-imap/v2"
+)
+
+// FolderState is what the mail server reports about a folder when it is selected.
+type FolderState struct {
+	UIDValidity uint32
+	// CanDelete is false when \Deleted is not among the folder's permanent flags: the login
+	// may not remove mail from it, and a move out of it would be refused.
+	CanDelete bool
+	// CanTag is false when the folder cannot keep new keywords.
+	CanTag bool
+}
+
+// FolderState selects folder and reports its state.
+func (c *Conn) FolderState(folder string) (FolderState, error) {
+	data, err := c.Client.Select(folder, nil).Wait()
+	if err != nil {
+		return FolderState{}, err
+	}
+	return FolderState{
+		UIDValidity: data.UIDValidity,
+		CanDelete:   slices.Contains(data.PermanentFlags, imap.FlagDeleted),
+		CanTag:      slices.Contains(data.PermanentFlags, imap.FlagWildcard),
+	}, nil
+}
+
+// WithFlag returns the UIDs in folder carrying flag whose internal date falls on or after
+// since's day and before until's day, as the mail server counts days. A zero time leaves that
+// end open.
+func (c *Conn) WithFlag(folder string, flag imap.Flag, since, until time.Time) ([]imap.UID, error) {
+	if _, err := c.Client.Select(folder, nil).Wait(); err != nil {
+		return nil, err
+	}
+	data, err := c.Client.UIDSearch(&imap.SearchCriteria{Flag: []imap.Flag{flag}, Since: since, Before: until}, nil).Wait()
+	if err != nil {
+		return nil, err
+	}
+	return data.AllUIDs(), nil
+}
+
+// Texts returns the undecoded body text of each of uids in folder, without marking them read.
+// A UID that is gone is left out.
+func (c *Conn) Texts(folder string, uids []imap.UID) (map[imap.UID][]byte, error) {
+	out := map[imap.UID][]byte{}
+	if len(uids) == 0 {
+		return out, nil
+	}
+	if _, err := c.Client.Select(folder, nil).Wait(); err != nil {
+		return nil, err
+	}
+	text := &imap.FetchItemBodySection{Specifier: imap.PartSpecifierText, Peek: true}
+	msgs, err := c.Client.Fetch(imap.UIDSetNum(uids...), &imap.FetchOptions{UID: true, BodySection: []*imap.FetchItemBodySection{text}}).Collect()
+	if err != nil {
+		return nil, err
+	}
+	for _, m := range msgs {
+		out[m.UID] = m.FindBodySection(text)
+	}
+	return out, nil
+}
+
+// AppendMessage stores msg in folder with flags and the given internal date, and returns its
+// UID and the folder's UID validity. The mail server must report the UID (UIDPLUS).
+func (c *Conn) AppendMessage(folder string, msg []byte, flags []imap.Flag, date time.Time) (imap.UID, uint32, error) {
+	cmd := c.Append(folder, int64(len(msg)), &imap.AppendOptions{Flags: flags, Time: date})
+	if _, err := io.Copy(cmd, bytes.NewReader(msg)); err != nil {
+		cmd.Close()
+		return 0, 0, err
+	}
+	if err := cmd.Close(); err != nil {
+		return 0, 0, err
+	}
+	data, err := cmd.Wait()
+	if err != nil {
+		return 0, 0, err
+	}
+	return data.UID, data.UIDValidity, nil
+}
+
+// EnsureFolder creates and subscribes to the top-level folder name unless it exists.
+func (c *Conn) EnsureFolder(name string) error {
+	list, err := c.Client.List("", name, nil).Collect()
+	if err != nil {
+		return err
+	}
+	if len(list) > 0 {
+		return nil
+	}
+	if err := c.Client.Create(name, nil).Wait(); err != nil && !isAlreadyExists(err) {
+		return err
+	}
+	return c.Client.Subscribe(name).Wait()
+}

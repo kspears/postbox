@@ -48,6 +48,21 @@ func newMCPServer(h *Handler) *mcp.Server {
 		Description: "Mark messages read or unread, flagged or unflagged. Not logged.",
 		Annotations: &mcp.ToolAnnotations{IdempotentHint: true, DestructiveHint: new(false)},
 	}, tool(h, "set_flags", h.setFlags))
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "move",
+		Description: "Move messages to trash, junk, archive or a folder, with a one-line reason. Logged and counted against the daily limit. Each message's result is moved, kept (the owner put it back; never moved again), not_found or failed, with its log entry's id. Use restore to put mail back in the Inbox.",
+		Annotations: &mcp.ToolAnnotations{},
+	}, tool(h, "move", h.move))
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "restore",
+		Description: "Put moved messages back where they came from, by the ids of their moved entries in activity, or every message moved after since. Marks them kept. Logged, never counted against the daily limit.",
+		Annotations: &mcp.ToolAnnotations{DestructiveHint: new(false)},
+	}, tool(h, "restore", h.restore))
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "activity",
+		Description: "The activity log between since and until (default: the last two UTC days), newest first, at most 500 entries. Each entry has an id, time, action, state, the message's folders and uids, sender, subject and reason.",
+		Annotations: readOnly,
+	}, tool(h, "activity", h.activity))
 	return s
 }
 

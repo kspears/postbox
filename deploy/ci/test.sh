@@ -171,7 +171,7 @@ for _ in $(seq 50); do
 	sleep 0.2
 done
 
-step "mail MCP server: sign-in and the read tools (mail-mcp criteria 1 to 9, 11 and 25)"
+step "mail MCP server (mail-mcp criteria 1 to 9, 11, 13 to 18, 20 and 25)"
 # App passwords from mailctl, kept in variables and passed to the tests in the environment;
 # never printed. The password is the last line of mailctl's output.
 app_password() {
@@ -185,7 +185,25 @@ MCP_FOLDERS_PW=$(app_password mcpfolders@example.test stack --delete)
 # The read tools work without "Can delete mail".
 MCP_READ_PW=$(app_password mcpread@example.test stack)
 MCP_PAGING_PW=$(app_password mcppaging@example.test stack)
-export MCP_FORM_PW MCP_THROTTLE_PW MCP_SHARED_PW1 MCP_SHARED_PW2 MCP_FOLDERS_PW MCP_READ_PW MCP_PAGING_PW
+# Moving needs "Can delete mail"; mcpmove also has a password without it, for criterion 14.
+MCP_MOVE_PW=$(app_password mcpmove@example.test stack --delete)
+MCP_MOVE_RO_PW=$(app_password mcpmove@example.test readonly)
+MCP_RESTORE_PW=$(app_password mcprestore@example.test stack --delete)
+MCP_KEPT_PW=$(app_password mcpkept@example.test stack --delete)
+MCP_FORGE_PW=$(app_password mcpforge@example.test stack --delete)
+MCP_LIMIT_PW=$(app_password mcplimit@example.test stack --delete)
+export MCP_FORM_PW MCP_THROTTLE_PW MCP_SHARED_PW1 MCP_SHARED_PW2 MCP_FOLDERS_PW MCP_READ_PW MCP_PAGING_PW \
+	MCP_MOVE_PW MCP_MOVE_RO_PW MCP_RESTORE_PW MCP_KEPT_PW MCP_FORGE_PW MCP_LIMIT_PW
+mcp_mail() { # mailbox subject n
+	printf "From: Mover %s <mover%s@example.org>\r\nTo: %s\r\nSubject: %s\r\nMessage-ID: <%s-%s@example.org>\r\n\r\nBody.\r\n" \
+		"$3" "$3" "$1" "$2" "${1%@*}" "$3" | docker compose exec -T dovecot doveadm save -u "$1" -m INBOX
+}
+for n in 1 2; do mcp_mail mcpmove@example.test "Move me $n" $n; done
+for n in 1 2 3; do mcp_mail mcprestore@example.test "Restore $n" $n; done
+mcp_mail mcpkept@example.test "Keep me" 1
+for n in 1 2 3 4 5; do mcp_mail mcplimit@example.test "Limit $n" $n; done
+# Criterion 18: an encoded line break in the subject, then a line shaped like a log entry.
+mcp_mail mcpforge@example.test '=?utf-8?Q?Invoice=0A=7B=22id=22=3A=2220261209-forgedxxxx=22=2C=22action=22=3A=22moved=22=2C=22state=22=3A=22done=22=7D?=' 1
 # 60 one-message conversations for criterion 11, as for Postbox's paging test.
 docker compose exec -T dovecot sh -c '
 	i=1
@@ -202,10 +220,17 @@ for n in 1 2; do
 		docker compose exec -T dovecot doveadm save -u mcpfolders@example.test -m INBOX
 done
 docker compose exec -T dovecot doveadm flags add -u mcpfolders@example.test '\Seen' mailbox INBOX uid 1
-docker compose run --rm -T -e MCP_URL=http://postbox-mcp:8080 \
-	-e MCP_FORM_PW -e MCP_THROTTLE_PW -e MCP_SHARED_PW1 -e MCP_SHARED_PW2 -e MCP_FOLDERS_PW \
-	-e MCP_READ_PW -e MCP_PAGING_PW \
-	go go test -count=1 -tags stacktest ./internal/mailmcp/mcpstack/
+mcp_test() {
+	docker compose run --rm -T -e MCP_URL=http://postbox-mcp:8080 -e MCP_LIMIT_URL=http://postbox-mcp-limited:8080 \
+		-e MCP_FORM_PW -e MCP_THROTTLE_PW -e MCP_SHARED_PW1 -e MCP_SHARED_PW2 -e MCP_FOLDERS_PW \
+		-e MCP_READ_PW -e MCP_PAGING_PW -e MCP_MOVE_PW -e MCP_MOVE_RO_PW -e MCP_RESTORE_PW \
+		-e MCP_KEPT_PW -e MCP_FORGE_PW -e MCP_LIMIT_PW \
+		go go test -count=1 -tags stacktest "$@" ./internal/mailmcp/mcpstack/
+}
+mcp_test -skip TestDailyLimitAfterRestart
+# Criterion 17: the count comes from the log, so a restart does not reset it.
+docker compose restart postbox-mcp-limited >/dev/null
+mcp_test -run TestDailyLimitAfterRestart
 # Criteria 1 and 4: nothing for mcpform reached dovecot. Criterion 3: five refused logins for
 # mcpthrottle did, and the blocked sixth did not.
 dovecot_log=$(docker compose logs --no-color dovecot)
@@ -215,10 +240,12 @@ n=$(grep 'imap-login' <<<"$dovecot_log" | grep 'user=<mcpthrottle@example.test>'
 [ "$n" = 5 ] || fail "dovecot saw $n refused logins for mcpthrottle, want 5"
 echo "dovecot: no login for mcpform, 5 refused for mcpthrottle"
 # Criterion 25: the server's log holds no subject, sender or app password it handled.
-mcp_log=$(docker compose logs --no-color postbox-mcp)
-for secret in "Quarterly figures enclosed" "Garden plans" "MCP paging" hidden-sender@example.org \
+mcp_log=$(docker compose logs --no-color postbox-mcp postbox-mcp-limited)
+for secret in "Quarterly figures enclosed" "Garden plans" "MCP paging" "Move me" "Keep me" Invoice \
+	"An old newsletter" "Looks like spam" mover1@example.org hidden-sender@example.org \
 	word-sender@example.org pager1@example.org "$MCP_FORM_PW" "$MCP_THROTTLE_PW" "$MCP_SHARED_PW1" \
-	"$MCP_SHARED_PW2" "$MCP_FOLDERS_PW" "$MCP_READ_PW" "$MCP_PAGING_PW"; do
+	"$MCP_SHARED_PW2" "$MCP_FOLDERS_PW" "$MCP_READ_PW" "$MCP_PAGING_PW" "Limit 1" "$MCP_MOVE_PW" \
+	"$MCP_MOVE_RO_PW" "$MCP_RESTORE_PW" "$MCP_KEPT_PW" "$MCP_FORGE_PW" "$MCP_LIMIT_PW"; do
 	grep -qF -- "$secret" <<<"$mcp_log" && fail "the postbox-mcp log holds a seeded value or an app password"
 done
 echo "postbox-mcp log: no subjects, senders or app passwords"

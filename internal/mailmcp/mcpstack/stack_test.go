@@ -69,9 +69,15 @@ func (c callerRT) RoundTrip(r *http.Request) (*http.Response, error) {
 // connect opens an MCP client session for mailbox with password, from caller.
 func connect(t *testing.T, mailbox, password, caller string) *mcp.ClientSession {
 	t.Helper()
+	return connectAt(t, base(t), mailbox, password, caller)
+}
+
+// connectAt is connect to the server at url.
+func connectAt(t *testing.T, url, mailbox, password, caller string) *mcp.ClientSession {
+	t.Helper()
 	client := mcp.NewClient(&mcp.Implementation{Name: "stack", Version: "1"}, nil)
 	cs, err := client.Connect(t.Context(), &mcp.StreamableClientTransport{
-		Endpoint:   base(t) + "/mcp/" + mailbox,
+		Endpoint:   url + "/mcp/" + mailbox,
 		HTTPClient: &http.Client{Transport: callerRT{password, caller}},
 	}, nil)
 	if err != nil {

@@ -47,6 +47,8 @@ func (c *Conn) RoleFolder(role Role) (string, error) {
 type Moved struct {
 	Folder string     `json:"folder"`
 	UIDs   []imap.UID `json:"uids"`
+	// UIDValidity is the destination's, when the mail server reports it.
+	UIDValidity uint32 `json:"-"`
 }
 
 // Move moves uids from folder to dest.
@@ -61,7 +63,7 @@ func (c *Conn) Move(folder string, uids []imap.UID, dest string) (Moved, error) 
 	if err != nil {
 		return Moved{}, err
 	}
-	moved := Moved{Folder: dest, UIDs: []imap.UID{}}
+	moved := Moved{Folder: dest, UIDs: []imap.UID{}, UIDValidity: data.UIDValidity}
 	if set, ok := data.DestUIDs.(imap.UIDSet); ok {
 		if nums, ok := set.Nums(); ok {
 			moved.UIDs = nums
