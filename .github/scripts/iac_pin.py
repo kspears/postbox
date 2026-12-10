@@ -240,6 +240,8 @@ def api(token, method, path, data=None, missing_ok=False):
         except ValueError:
             message = ""
         sys.exit(f"GitHub API {method} {path}: HTTP {e.code} {message}. Check that IAC_PIN_TOKEN has not expired and still has Contents and Pull requests write on {IAC}.")
+    except (urllib.error.URLError, TimeoutError) as e:
+        sys.exit(f"GitHub API {method} {path} could not be reached ({e}). Re-run this job.")
 
 
 def read_core(token, ref):
