@@ -20,6 +20,7 @@ import (
 	"github.com/go-webauthn/webauthn/protocol"
 	"github.com/go-webauthn/webauthn/webauthn"
 
+	"github.com/kspears/postbox/internal/clientip"
 	"github.com/kspears/postbox/internal/mail"
 	"github.com/kspears/postbox/internal/secret"
 	"github.com/kspears/postbox/internal/store"
@@ -313,7 +314,7 @@ func (a *Authenticator) SignInOptions(clientIP netip.Addr) (string, *protocol.Cr
 	if err != nil {
 		return "", nil, err
 	}
-	nonce, err := a.pending.put(a.clock.Now(), ceremony{kind: signIn, data: *data, visitor: throttleKey(clientIP)})
+	nonce, err := a.pending.put(a.clock.Now(), ceremony{kind: signIn, data: *data, visitor: clientip.Key(clientIP)})
 	return nonce, options, err
 }
 
@@ -321,7 +322,7 @@ func (a *Authenticator) SignInOptions(clientIP netip.Addr) (string, *protocol.Cr
 // against the throttle like a password sign-in. When the mail server refuses the stored
 // password the error is a NewPasswordNeeded.
 func (a *Authenticator) SignIn(ctx context.Context, clientIP netip.Addr, nonce string, response, prf []byte) (string, string, error) {
-	ip := throttleKey(clientIP)
+	ip := clientip.Key(clientIP)
 	unlock := a.inFlight.lock(ip)
 	defer unlock()
 

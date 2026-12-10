@@ -1,0 +1,73 @@
+package compose
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestVisibleText(t *testing.T) {
+	html := `<p>Shown</p>
+<p style="display: none">inline none</p>
+<p style="visibility:hidden">inline hidden</p>
+<p style="font-size:0px">zero size</p>
+<p style="font-size: 0 !important">zero important</p>
+<p class="a sneaky">by class</p>
+<p id="secret">by id</p>
+<span>by tag</span>
+<div class="x"><p>nested under complex</p></div>
+<p style="font-size:10px">Also shown</p>`
+	css := `.sneaky{display:none}#secret{visibility:hidden}span{font-size:0}@media all{.other{display:none}}div p{display:none}`
+	got := VisibleText(html, css)
+	for _, gone := range []string{"inline none", "inline hidden", "zero size", "zero important", "by class", "by id", "by tag"} {
+		if strings.Contains(got, gone) {
+			t.Errorf("%q left in: %q", gone, got)
+		}
+	}
+	for _, kept := range []string{"Shown", "Also shown", "nested under complex"} {
+		if !strings.Contains(got, kept) {
+			t.Errorf("%q missing: %q", kept, got)
+		}
+	}
+}
+
+func TestVisibleTextHides(t *testing.T) {
+	for _, c := range []struct{ html, css string }{
+		{`<p style="font:0/0 a">x</p>`, ""},
+		{`<p class="i" style="display:block">x</p>`, `.i{display:none ! important}`},
+		{`<p style="font: bold 0 serif">x</p>`, ""},
+		{`<p style="font-size:0mm">x</p>`, ""},
+		{`<p style="font-size:calc(0px)">x</p>`, ""},
+		{`<p style="font-size:clamp(0px,0vw,0px)">x</p>`, ""},
+		{`<p style="font-size:+0px">x</p>`, ""},
+		{`<p style="font-size:0e0px">x</p>`, ""},
+		{`<p style="font-size:0.5px">x</p>`, ""},
+		{`<div style="font-size:0"><p style="font-size:2em">x</p></div>`, ""},
+		{`<p class="a">x</p>`, `@media screen{.a{display:none}}`},
+		{`<p class="a">x</p>`, `.a{display:block}.a{display:none}`},
+		{`<p class="a" style="display:block">x</p>`, `.a{display:none!important}`},
+	} {
+		if got := VisibleText(c.html, c.css); strings.Contains(got, "x") {
+			t.Errorf("%s with %q: kept %q", c.html, c.css, got)
+		}
+	}
+}
+
+func TestVisibleTextKeeps(t *testing.T) {
+	for _, c := range []struct{ html, css string }{
+		{`<p class="c">x</p>`, `@media print{.c{display:none}}`},
+		{`<p style="font-size:-5px">x</p>`, ""},
+		{`<p class="d">x</p>`, `@media (max-width:600px){.d{display:none}}`},
+		{`<p class="a">x</p>`, `.a{display:none}.a{display:block}`},
+		{`<p class="b" style="display:block">x</p>`, `.b{display:none}`},
+		{`<p style="display:none;display:block">x</p>`, ""},
+		{`<div style="visibility:hidden"><p style="visibility:visible">x</p></div>`, ""},
+		{`<div style="font-size:0"><p style="font-size:14px">x</p></div>`, ""},
+		{`<p id="i">x</p>`, `p{display:none}#i{display:block}`},
+		{`<p style="font:12px/1.5 Arial">x</p>`, ""},
+		{`<p style="font: 700 14px serif">x</p>`, ""},
+	} {
+		if got := VisibleText(c.html, c.css); !strings.Contains(got, "x") {
+			t.Errorf("%s with %q: dropped, got %q", c.html, c.css, got)
+		}
+	}
+}

@@ -27,6 +27,12 @@ type Results struct {
 	Next     int     `json:"next,omitempty"`
 }
 
+// MaxSearchQuery caps the text searched for, in bytes.
+const MaxSearchQuery = 500
+
+// maxSearchOffset is the furthest a search pages: 200 pages of PageSize.
+const maxSearchOffset = 10000
+
 // hit is a matching message before its summary is fetched.
 type hit struct {
 	folder string
@@ -38,12 +44,22 @@ type hit struct {
 // starting at offset. From inside Junk or Trash it searches that folder only; elsewhere it
 // searches every folder but those two and their subfolders (spec, "Search scope").
 func (p *Pool) Search(ctx context.Context, acct Account, from, query string, offset int) (*Results, error) {
+	return p.SearchExcluding(ctx, acct, from, query, offset, nil)
+}
+
+// SearchExcluding is Search leaving out every folder for which exclude reports true. A nil
+// exclude leaves out none.
+func (p *Pool) SearchExcluding(ctx context.Context, acct Account, from, query string, offset int, exclude func(folder string) bool) (*Results, error) {
 	criteria := searchCriteria(query)
 	out := &Results{Messages: []Found{}}
 	if criteria == nil {
 		return out, nil
 	}
 	offset = max(offset, 0)
+	// Past this the page is empty. It also keeps offset+PageSize from overflowing.
+	if offset > maxSearchOffset {
+		return out, nil
+	}
 	var folders []string
 	err := p.Do(ctx, acct, func(c *Conn) (err error) {
 		folders, err = c.searchScope(from)
@@ -51,6 +67,9 @@ func (p *Pool) Search(ctx context.Context, acct Account, from, query string, off
 	})
 	if err != nil {
 		return nil, err
+	}
+	if exclude != nil {
+		folders = slices.DeleteFunc(folders, exclude)
 	}
 
 	// Each folder's newest offset+PageSize matches are enough to make the merged page.

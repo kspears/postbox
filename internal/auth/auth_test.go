@@ -143,19 +143,6 @@ func TestIPv6CountsByPrefix(t *testing.T) {
 	}
 }
 
-func TestThrottleKey(t *testing.T) {
-	for in, want := range map[string]string{
-		"203.0.113.5":          "203.0.113.5",
-		"::ffff:203.0.113.5":   "203.0.113.5",
-		"2001:db8:1:2:3:4:5:6": "2001:db8:1:2::/64",
-		"fe80::1%eth0":         "fe80::/64",
-	} {
-		if got := throttleKey(netip.MustParseAddr(in)); got != want {
-			t.Errorf("%s: got %s, want %s", in, got, want)
-		}
-	}
-}
-
 func TestUnreachableIsNotAFailure(t *testing.T) {
 	a, _ := newAuth(t, &mail.Server{IMAPAddr: "127.0.0.1:1", TLS: &tls.Config{}})
 	for range 6 {
@@ -191,7 +178,7 @@ func TestIsAppPasswordForm(t *testing.T) {
 		"abcd-efgh-ijkl":       false,
 		"xabcd-efgh-ijkl-mnop": false,
 	} {
-		if got := IsAppPasswordForm(p); got != want {
+		if got := mail.IsAppPasswordForm(p); got != want {
 			t.Errorf("%q: got %v", p, got)
 		}
 	}

@@ -155,8 +155,28 @@ services:
       POSTBOX_SMTP_ADDR: postfix:465
       POSTBOX_PUBLIC_URL: https://mail.example.test
 
+  # The mail MCP server (docs/specs/mail-mcp.md), from the same image as Postbox.
+  postbox-mcp:
+    image: postbox:ci
+    pull_policy: never # built by the postbox service above
+    entrypoint: ["postbox-mcp"]
+    command: []
+    depends_on:
+      - dovecot
+    environment:
+      POSTBOX_IMAP_ADDR: dovecot:993
+      POSTBOX_CA_FILE: /ca/ca.crt
+      # The stack tests in the go container name each request's caller address, so the
+      # per-caller limit is tested and never tripped by accident.
+      POSTBOX_CLIENT_IP_HEADER: X-Test-Client-IP
+      POSTBOX_TRUSTED_PROXY: 172.29.77.11
+    read_only: true
+    volumes:
+      - ca:/ca:ro
+
   # The Go toolchain on the compose network, for tools that talk to the mail server directly:
-  # `docker compose run --rm go go run ./cmd/mailbench check`.
+  # `docker compose run --rm go go run ./cmd/mailbench check`. The mail MCP stack tests run
+  # here too, from the one address postbox-mcp believes X-Test-Client-IP from.
   go:
     image: golang:1.27.4-trixie@sha256:0265811751813d84b20ece57dc7af6c2f9832595c5e8dc3d138f05aca9f9bf28
     profiles: [tools]
@@ -174,6 +194,9 @@ services:
       - ca:/ca:ro
       - go_cache:/root/.cache/go-build
       - go_mod:/go/pkg/mod
+    networks:
+      default:
+        ipv4_address: 172.29.77.11
 
   # Stands in for every remote server a message may point at. Test messages send their remote
   # images and hostile references here, and test.sh reads its log: a request it did not expect
@@ -252,10 +275,13 @@ services:
       - ca:/ca:ro
 
 networks:
+  # Addresses Docker hands out come from the upper half, clear of the fixed ones below it
+  # (the browser tests' and the go container's).
   default:
     ipam:
       config:
         - subnet: 172.29.77.0/24
+          ip_range: 172.29.77.128/25
   # The account API's network: mailctl, Postbox and the browser tests. Internal, so it has no
   # route out; addresses Docker hands out come from the upper half, clear of mailctl's.
   account:

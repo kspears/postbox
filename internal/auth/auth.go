@@ -11,13 +11,13 @@ import (
 	"log"
 	"net/netip"
 	"net/url"
-	"regexp"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/go-webauthn/webauthn/webauthn"
 
+	"github.com/kspears/postbox/internal/clientip"
 	"github.com/kspears/postbox/internal/clock"
 	"github.com/kspears/postbox/internal/mail"
 	"github.com/kspears/postbox/internal/store"
@@ -73,24 +73,6 @@ func Account(email string) string {
 	return strings.ToLower(strings.TrimSpace(email))
 }
 
-// throttleKey is the address the limits count against. An IPv6 address counts as its /64,
-// because one ordinary connection is given a whole /64 and could otherwise use a fresh address
-// for every attempt.
-func throttleKey(ip netip.Addr) string {
-	ip = ip.Unmap().WithZone("")
-	if ip.Is6() {
-		return netip.PrefixFrom(ip, 64).Masked().String()
-	}
-	return ip.String()
-}
-
-// appPasswordForm is the form mailctl gives every app password: 16 lower-case letters in four
-// hyphenated groups. mailctl refuses an account password of this form.
-var appPasswordForm = regexp.MustCompile(`^[a-z]{4}(-[a-z]{4}){3}$`)
-
-// IsAppPasswordForm reports whether password has the form of an app password.
-func IsAppPasswordForm(password string) bool { return appPasswordForm.MatchString(password) }
-
 // CheckPassword confirms account and password with the mail server. The error is
 // ErrThrottled, ErrWrongPassword, or wraps mail.ErrUnreachable.
 //
@@ -98,14 +80,14 @@ func IsAppPasswordForm(password string) bool { return appPasswordForm.MatchStrin
 // server, which would accept it: Postbox seals what it signs in with and sends it to the
 // account API as the account password, and an app password must never take that place.
 func (a *Authenticator) CheckPassword(ctx context.Context, clientIP netip.Addr, account, password string) error {
-	ip := throttleKey(clientIP)
+	ip := clientip.Key(clientIP)
 	unlock := a.inFlight.lock(ip)
 	defer unlock()
 
 	if err := a.checkBlocked(ctx, account, ip); err != nil {
 		return err
 	}
-	if account == "" || password == "" || IsAppPasswordForm(password) {
+	if account == "" || password == "" || mail.IsAppPasswordForm(password) {
 		return a.fail(ctx, account, ip)
 	}
 
@@ -157,7 +139,7 @@ func (a *Authenticator) ConfirmPassword(ctx context.Context, clientIP netip.Addr
 // wrong counts as a failed attempt and returns ErrWrongPassword. Any error of check's own is
 // returned as it is and counts for nothing. what names the check in the log.
 func (a *Authenticator) CheckedElsewhere(ctx context.Context, clientIP netip.Addr, what, account string, check func() (wrong bool, err error)) error {
-	ip := throttleKey(clientIP)
+	ip := clientip.Key(clientIP)
 	unlock := a.inFlight.lock(ip)
 	defer unlock()
 	if err := a.checkBlocked(ctx, account, ip); err != nil {

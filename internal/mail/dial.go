@@ -4,6 +4,7 @@ package mail
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
@@ -13,6 +14,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"regexp"
 	"strings"
 	"time"
 
@@ -65,10 +67,35 @@ func (s *Server) Login(ctx context.Context, clientIP netip.Addr, account, passwo
 	return s.login(ctx, clientIP, account, password, nil)
 }
 
+// LoginAs opens an IMAP connection for program and logs in, giving the server
+// AccountAddress(account) as the client's address instead of the caller's. It is for a program
+// whose callers' addresses the server must not act on: the mail jails would ban them on every
+// port. Dovecot charges its delay after refused logins to that address, so one mailbox's wrong
+// passwords slow only that mailbox's sign-ins. The error is ErrRefused or wraps ErrUnreachable.
+func (s *Server) LoginAs(ctx context.Context, program, account, password string) (*imapclient.Client, error) {
+	return s.loginAs(ctx, program, AccountAddress(account), account, password, nil)
+}
+
+// AccountAddress is a made-up address standing for account: the first address of a /64 in
+// fd00::/8, a private range nothing on the mail server connects from, picked by a hash of the
+// account name. Banning it blocks nobody.
+func AccountAddress(account string) netip.Addr {
+	sum := sha256.Sum256([]byte(account))
+	var a [16]byte
+	a[0] = 0xfd
+	copy(a[1:8], sum[:7])
+	return netip.AddrFrom16(a)
+}
+
 // login is Login with a handler for the server's unsolicited news (new mail, changed flags),
 // which only a connection waiting in IDLE needs.
 func (s *Server) login(ctx context.Context, clientIP netip.Addr, account, password string, news *imapclient.UnilateralDataHandler) (*imapclient.Client, error) {
-	c, err := s.dial(ctx, clientIP, news)
+	return s.loginAs(ctx, "Postbox", clientIP, account, password, news)
+}
+
+// loginAs logs in, naming program in ID, and clientIP too when it is valid.
+func (s *Server) loginAs(ctx context.Context, program string, clientIP netip.Addr, account, password string, news *imapclient.UnilateralDataHandler) (*imapclient.Client, error) {
+	c, err := s.dial(ctx, program, clientIP, news)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrUnreachable, err)
 	}
@@ -111,7 +138,7 @@ func serverSide(code imap.ResponseCode) bool {
 // to the IMAP library. The library's ID command has no room for x-originating-ip, so Postbox
 // sends that one command itself. A server that trusts Postbox's address then applies its own
 // login penalties and logs to the person's address instead of Postbox's.
-func (s *Server) dial(ctx context.Context, clientIP netip.Addr, news *imapclient.UnilateralDataHandler) (*imapclient.Client, error) {
+func (s *Server) dial(ctx context.Context, program string, clientIP netip.Addr, news *imapclient.UnilateralDataHandler) (*imapclient.Client, error) {
 	dialer := &tls.Dialer{NetDialer: &net.Dialer{Timeout: 10 * time.Second}, Config: s.TLS}
 	conn, err := dialer.DialContext(ctx, "tcp", s.IMAPAddr)
 	if err != nil {
@@ -133,7 +160,7 @@ func (s *Server) dial(ctx context.Context, clientIP netip.Addr, news *imapclient
 		conn.Close()
 		return nil, fmt.Errorf("greeting: %q", strings.TrimSpace(greeting))
 	}
-	if err := sendID(conn, r, clientIP); err != nil {
+	if err := sendID(conn, r, program, clientIP); err != nil {
 		conn.Close()
 		return nil, err
 	}
@@ -149,13 +176,17 @@ func (s *Server) dial(ctx context.Context, clientIP netip.Addr, news *imapclient
 	}), nil
 }
 
-// sendID sends `ID` with the client's address and waits for the server's tagged answer. A
-// server without ID support answers BAD, which is fine: it just does not learn the address.
-func sendID(w io.Writer, r *bufio.Reader, clientIP netip.Addr) error {
-	// Without its zone (which may hold any text), an address prints as digits, dots and colons
-	// only, so it is safe inside a quoted string.
-	cmd := fmt.Sprintf("pbid ID (\"name\" \"Postbox\" \"x-originating-ip\" \"%s\")\r\n", clientIP.Unmap().WithZone(""))
-	if _, err := io.WriteString(w, cmd); err != nil {
+// sendID sends `ID` with the program's name and, when valid, the client's address, and waits
+// for the server's tagged answer. A server without ID support answers BAD, which is fine: it
+// just does not learn them. program is a constant of the caller's, never outside input.
+func sendID(w io.Writer, r *bufio.Reader, program string, clientIP netip.Addr) error {
+	fields := fmt.Sprintf("\"name\" %q", program)
+	if clientIP.IsValid() {
+		// Without its zone (which may hold any text), an address prints as digits, dots and
+		// colons only, so it is safe inside a quoted string.
+		fields += fmt.Sprintf(" \"x-originating-ip\" \"%s\"", clientIP.Unmap().WithZone(""))
+	}
+	if _, err := io.WriteString(w, "pbid ID ("+fields+")\r\n"); err != nil {
 		return fmt.Errorf("ID: %w", err)
 	}
 	for range 20 {
@@ -197,3 +228,10 @@ func waitCtx(ctx context.Context, c *imapclient.Client, wait func() error) error
 	}
 	return err
 }
+
+// appPasswordForm is the form mailctl gives every app password: 16 lower-case letters in four
+// hyphenated groups. mailctl refuses an account password of this form.
+var appPasswordForm = regexp.MustCompile(`^[a-z]{4}(-[a-z]{4}){3}$`)
+
+// IsAppPasswordForm reports whether password has the form of an app password.
+func IsAppPasswordForm(password string) bool { return appPasswordForm.MatchString(password) }

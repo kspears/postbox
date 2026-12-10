@@ -326,6 +326,11 @@ func HTMLToText(doc string) string {
 	if err != nil {
 		return ""
 	}
+	return treeToText(root)
+}
+
+// treeToText is HTMLToText for a parsed document.
+func treeToText(root *nethtml.Node) string {
 	var w textWriter
 	w.walk(root)
 	w.endLine()

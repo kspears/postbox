@@ -1,0 +1,162 @@
+package mailmcp
+
+import (
+	"crypto/tls"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/kspears/postbox/internal/clock"
+	pbmail "github.com/kspears/postbox/internal/mail"
+	"github.com/kspears/postbox/internal/mail/mailtest"
+)
+
+const goodPW = "abcd-efgh-ijkl-mnop"
+
+// testHandler serves the handler in front of a scripted IMAP server that accepts goodPW and
+// counts logins.
+func testHandler(t *testing.T) (*httptest.Server, *atomic.Int32) {
+	t.Helper()
+	logins := &atomic.Int32{}
+	addr := mailtest.Listen(t, "* OK ready\r\n", func(tag, verb, line string) (string, bool) {
+		switch verb {
+		case "LOGIN":
+			logins.Add(1)
+			if strings.HasSuffix(line, `"`+goodPW+`"`) || strings.HasSuffix(line, " "+goodPW) {
+				return tag + " OK logged in\r\n", false
+			}
+			return tag + " NO [AUTHENTICATIONFAILED] no\r\n", false
+		case "LOGOUT":
+			return "* BYE\r\n" + tag + " OK\r\n", true
+		}
+		return tag + " OK\r\n", false
+	})
+	clk := &clock.Clock{}
+	server := &pbmail.Server{IMAPAddr: addr, TLS: &tls.Config{InsecureSkipVerify: true}}
+	pool := pbmail.NewPairPool(t.Context(), server, clk.Now, "postbox-mcp")
+	h := NewHandler(t.Context(), Config{Folder: DefaultFolder}, pool, clk.Now)
+	srv := httptest.NewServer(h)
+	t.Cleanup(srv.Close)
+	return srv, logins
+}
+
+const initialize = `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}`
+
+func post(t *testing.T, url, auth string) (int, string) {
+	t.Helper()
+	req, _ := http.NewRequest(http.MethodPost, url, strings.NewReader(initialize))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	if auth != "" {
+		req.Header.Set("Authorization", auth)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, string(b)
+}
+
+func TestRefusalsBeforeTheMailServer(t *testing.T) {
+	srv, logins := testHandler(t)
+	tests := []struct {
+		name, path, auth string
+		status           int
+		body             string
+	}{
+		{"no mailbox", "/mcp", "Bearer " + goodPW, 404, msgNoMailbox},
+		{"empty mailbox", "/mcp/", "Bearer " + goodPW, 404, msgNoMailbox},
+		{"two segments", "/mcp/a@example.test/x", "Bearer " + goodPW, 404, msgNoMailbox},
+		{"not an address", "/mcp/nobody", "Bearer " + goodPW, 404, msgNoMailbox},
+		{"named address", "/mcp/Bob%20%3Cb@example.test%3E", "Bearer " + goodPW, 404, msgNoMailbox},
+		{"address literal", "/mcp/a@%5B1.2.3.4%5D", "Bearer " + goodPW, 404, msgNoMailbox},
+		{"line separator", "/mcp/a%E2%80%A8b@example.test", "Bearer " + goodPW, 404, msgNoMailbox},
+		{"direction override", "/mcp/a%E2%80%AEb@example.test", "Bearer " + goodPW, 404, msgNoMailbox},
+		{"no header", "/mcp/a@example.test", "", 401, msgNoBearer},
+		{"lower-case scheme", "/mcp/a@example.test", "bearer correct horse battery", 401, msgNotAppPassword},
+		{"basic auth", "/mcp/a@example.test", "Basic eDp5", 401, msgNoBearer},
+		{"account password", "/mcp/a@example.test", "Bearer correct horse battery", 401, msgNotAppPassword},
+		{"upper case", "/mcp/a@example.test", "Bearer ABCD-EFGH-IJKL-MNOP", 401, msgNotAppPassword},
+	}
+	for _, tt := range tests {
+		status, body := post(t, srv.URL+tt.path, tt.auth)
+		if status != tt.status || body != tt.body {
+			t.Errorf("%s: %d %q, want %d %q", tt.name, status, body, tt.status, tt.body)
+		}
+	}
+	if n := logins.Load(); n != 0 {
+		t.Errorf("%d logins, want none", n)
+	}
+	for _, p := range []string{"/", "/.well-known/oauth-protected-resource", "/mcpx"} {
+		if status, _ := post(t, srv.URL+p, "Bearer "+goodPW); status != 404 {
+			t.Errorf("%s: %d, want 404", p, status)
+		}
+	}
+}
+
+func TestOtherMethodsAre405(t *testing.T) {
+	srv, _ := testHandler(t)
+	resp, err := http.Get(srv.URL + "/mcp/a@example.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 405 || resp.Header.Get("Allow") != "POST" {
+		t.Errorf("GET: %d Allow=%q", resp.StatusCode, resp.Header.Get("Allow"))
+	}
+}
+
+func TestSignIn(t *testing.T) {
+	srv, logins := testHandler(t)
+	if status, body := post(t, srv.URL+"/mcp/a@example.test", "Bearer aaaa-bbbb-cccc-dddd"); status != 401 || body != msgRefused {
+		t.Errorf("wrong password: %d %q", status, body)
+	}
+	status, body := post(t, srv.URL+"/mcp/A%40Example.test", "Bearer "+goodPW)
+	if status != 200 || !strings.Contains(body, `"postbox-mcp"`) || !strings.Contains(body, "This server reads and tidies one mailbox.") {
+		t.Errorf("initialize: %d %s", status, body)
+	}
+	before := logins.Load()
+	if status, _ := post(t, srv.URL+"/mcp/a@example.test", "Bearer "+goodPW); status != 200 {
+		t.Errorf("second request: %d", status)
+	}
+	if logins.Load() != before {
+		t.Error("the second request logged in again; %40 and @ must share a pair")
+	}
+}
+
+func TestThrottledSignInIs429(t *testing.T) {
+	srv, logins := testHandler(t)
+	post(t, srv.URL+"/mcp/a@example.test", "Bearer "+goodPW)
+	for i := range perMailboxFails {
+		pw := "aaaa-bbbb-cccc-" + strings.Repeat(string(rune('a'+i)), 4)
+		post(t, srv.URL+"/mcp/a@example.test", "Bearer "+pw)
+	}
+	before := logins.Load()
+	if status, body := post(t, srv.URL+"/mcp/a@example.test", "Bearer zzzz-zzzz-zzzz-zzzz"); status != 429 || body != msgThrottled {
+		t.Errorf("sixth: %d %q", status, body)
+	}
+	if logins.Load() != before {
+		t.Error("the blocked attempt reached the mail server")
+	}
+	if status, _ := post(t, srv.URL+"/mcp/a@example.test", "Bearer "+goodPW); status != 200 {
+		t.Errorf("known-good pair: %d", status)
+	}
+}
+
+func TestHealthz(t *testing.T) {
+	srv, _ := testHandler(t)
+	resp, err := http.Get(srv.URL + "/healthz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != 200 || string(b) != "ok" {
+		t.Errorf("%d %q", resp.StatusCode, b)
+	}
+}
