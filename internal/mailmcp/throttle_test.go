@@ -91,3 +91,27 @@ func TestThrottleUnansweredLoginsCountNothing(t *testing.T) {
 	}
 	_ = time.Second
 }
+
+// At the cap, a sweep must not drop a window an attempt has just been given: its place in
+// flight would be lost and a later done would release another attempt's.
+func TestThrottleSweepAtTheCapKeepsInFlight(t *testing.T) {
+	defer func(n int) { maxThrottleEntries = n }(maxThrottleEntries)
+	maxThrottleEntries = 3
+	clk := &clock.Clock{}
+	th := newThrottle(clk.Now)
+	// Fill the maps with two windows that the next sweep will drop.
+	a, _ := th.admit("old@example.test", callerA, th.pair("old@example.test", "x"))
+	a.done(noAnswer)
+	callerB := netip.MustParseAddr("198.51.100.9")
+	first, ok := th.admit("m@example.test", callerB, th.pair("m@example.test", "1"))
+	if !ok {
+		t.Fatal("first attempt refused")
+	}
+	if w := th.mailbox["m@example.test"]; w == nil || w.inFlight != 1 {
+		t.Fatalf("the mailbox's window does not hold the attempt: %+v", w)
+	}
+	first.done(noAnswer)
+	if w := th.mailbox["m@example.test"]; w != nil && w.inFlight != 0 {
+		t.Fatalf("in flight after done: %d", w.inFlight)
+	}
+}

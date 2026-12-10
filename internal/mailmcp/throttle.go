@@ -72,6 +72,8 @@ type attempt struct {
 	mailbox, caller string
 	pair            [32]byte
 	good            bool
+	// The windows this attempt holds a place in, kept so done releases those very windows.
+	mw, cw *window
 }
 
 // admit decides whether a sign-in may reach the mail server. When it may, the attempt holds a
@@ -85,27 +87,34 @@ func (t *throttle) admit(mailbox string, caller netip.Addr, pair [32]byte) (*att
 		return a, true
 	}
 	now := t.now()
-	m := t.windowLocked(t.mailbox, a.mailbox, now)
-	c := t.windowLocked(t.caller, a.caller, now)
+	t.roomLocked(now)
+	m := t.windowLocked(t.mailbox, a.mailbox)
+	c := t.windowLocked(t.caller, a.caller)
 	if m == nil || c == nil || m.blocked(now, perMailboxFails) || c.blocked(now, perCallerFails) {
 		return nil, false
 	}
 	m.inFlight++
 	c.inFlight++
+	a.mw, a.cw = m, c
 	return a, true
 }
 
-// windowLocked returns key's window in m, making one if the maps have room after a sweep, or nil
-// when they are full.
-func (t *throttle) windowLocked(m map[string]*window, key string, now time.Time) *window {
+// roomLocked sweeps when the maps lack room for the two windows a sign-in may need. It runs
+// before any window is looked up, so a sweep never drops a window the caller has just been given.
+func (t *throttle) roomLocked(now time.Time) {
+	if len(t.mailbox)+len(t.caller)+2 > maxThrottleEntries {
+		t.sweepLocked(now)
+	}
+}
+
+// windowLocked returns key's window in m, making one if the maps have room, or nil when they
+// are full.
+func (t *throttle) windowLocked(m map[string]*window, key string) *window {
 	if w := m[key]; w != nil {
 		return w
 	}
 	if len(t.mailbox)+len(t.caller) >= maxThrottleEntries {
-		t.sweepLocked(now)
-		if len(t.mailbox)+len(t.caller) >= maxThrottleEntries {
-			return nil
-		}
+		return nil
 	}
 	w := &window{}
 	m[key] = w
@@ -146,12 +155,8 @@ func (a *attempt) done(outcome int) {
 	defer t.mu.Unlock()
 	now := t.now()
 	if !a.good {
-		if w := t.mailbox[a.mailbox]; w != nil {
-			w.inFlight--
-		}
-		if w := t.caller[a.caller]; w != nil {
-			w.inFlight--
-		}
+		a.mw.inFlight--
+		a.cw.inFlight--
 	}
 	switch outcome {
 	case signedIn:
@@ -173,10 +178,11 @@ func (t *throttle) refusedLater(mailbox string, caller netip.Addr, pair [32]byte
 
 func (t *throttle) refusedLocked(now time.Time, mailbox, caller string, pair [32]byte) {
 	delete(t.good, pair)
-	if w := t.windowLocked(t.mailbox, mailbox, now); w != nil {
+	t.roomLocked(now)
+	if w := t.windowLocked(t.mailbox, mailbox); w != nil {
 		w.fail(now, perMailboxFails)
 	}
-	if w := t.windowLocked(t.caller, caller, now); w != nil {
+	if w := t.windowLocked(t.caller, caller); w != nil {
 		w.fail(now, perCallerFails)
 	}
 }

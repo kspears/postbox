@@ -33,6 +33,7 @@ func TestVisibleText(t *testing.T) {
 func TestVisibleTextHides(t *testing.T) {
 	for _, c := range []struct{ html, css string }{
 		{`<p style="font:0/0 a">x</p>`, ""},
+		{`<p class="i" style="display:block">x</p>`, `.i{display:none ! important}`},
 		{`<p style="font: bold 0 serif">x</p>`, ""},
 		{`<p style="font-size:0mm">x</p>`, ""},
 		{`<p style="font-size:calc(0px)">x</p>`, ""},
@@ -54,6 +55,7 @@ func TestVisibleTextHides(t *testing.T) {
 func TestVisibleTextKeeps(t *testing.T) {
 	for _, c := range []struct{ html, css string }{
 		{`<p class="c">x</p>`, `@media print{.c{display:none}}`},
+		{`<p style="font-size:-5px">x</p>`, ""},
 		{`<p class="d">x</p>`, `@media (max-width:600px){.d{display:none}}`},
 		{`<p class="a">x</p>`, `.a{display:none}.a{display:block}`},
 		{`<p class="b" style="display:block">x</p>`, `.b{display:none}`},

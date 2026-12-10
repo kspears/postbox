@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/emersion/go-imap/v2"
 
@@ -232,7 +233,7 @@ func (h *Handler) search(ctx context.Context, s *session, in searchArgs) (any, e
 	if h.ownFolder(from) {
 		return nil, userError(msgOwnFolder)
 	}
-	if len(in.Query) > pbmail.MaxSearchQuery {
+	if utf8.RuneCountInString(in.Query) > pbmail.MaxSearchQuery {
 		return nil, userError(fmt.Sprintf("The query can be at most %d characters.", pbmail.MaxSearchQuery))
 	}
 	res, err := h.pool.SearchExcluding(ctx, s.account(), from, in.Query, in.Offset, h.ownFolder)

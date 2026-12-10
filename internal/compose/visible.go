@@ -93,6 +93,9 @@ func parseRules(css string) []cssRule {
 	return rules
 }
 
+// importantSuffix is !important, with the space CSS allows after the bang.
+var importantSuffix = regexp.MustCompile(`!\s*important$`)
+
 func parseDecls(s string) []decl {
 	var out []decl
 	for _, d := range strings.Split(s, ";") {
@@ -101,7 +104,10 @@ func parseDecls(s string) []decl {
 			continue
 		}
 		value = strings.ToLower(strings.TrimSpace(value))
-		value, important := strings.CutSuffix(value, "!important")
+		important := false
+		if loc := importantSuffix.FindStringIndex(value); loc != nil {
+			value, important = value[:loc[0]], true
+		}
 		out = append(out, decl{strings.ToLower(strings.TrimSpace(prop)), strings.TrimSpace(value), important})
 	}
 	return out
@@ -200,6 +206,9 @@ func zeroSize(v string) bool {
 		f, err := strconv.ParseFloat(m[1], 64)
 		if err != nil {
 			return false
+		}
+		if f < 0 {
+			return false // a negative size is invalid, so the browser ignores it
 		}
 		if len(nums) == 1 && (m[2] == "px" || m[2] == "pt") && f < 1 {
 			return true
