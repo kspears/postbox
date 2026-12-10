@@ -8,9 +8,13 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/emersion/go-imap/v2"
+	"golang.org/x/net/idna"
+	"golang.org/x/net/publicsuffix"
+	"golang.org/x/text/unicode/norm"
 
 	pbmail "github.com/kspears/postbox/internal/mail"
 )
@@ -18,10 +22,10 @@ import (
 const (
 	maxNote          = 2000
 	summarySubject   = "Cleanup summary"
-	msgNoteHasLink   = "The note cannot contain a web address."
-	msgReasonHasLink = "A reason or folder name cannot contain a web address."
+	msgNoteHasLink   = "The note cannot contain a web address. Name a sender's domain as @example.com."
+	msgReasonHasLink = "A reason or folder name cannot contain a web address. Name a sender's domain as @example.com."
 	// msgInstructionsHaveLink: the summary shows the owner new instructions in full.
-	msgInstructionsHaveLink = "Instructions cannot contain a web address."
+	msgInstructionsHaveLink = "Instructions cannot contain a web address. Name a sender's domain as @example.com."
 	msgNothingToFile        = "Nothing changed. No summary filed."
 )
 
@@ -130,34 +134,47 @@ func (h *Handler) doSummary(ctx context.Context, s *session, note string) (any, 
 	return out, nil
 }
 
-// domainLike matches a host name: labels joined by dots, ending in one of letters.
-var domainLike = regexp.MustCompile(`[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}`)
+// hostLike matches a host name: labels of letters, digits and hyphens joined by dots, the last
+// all letters or punycode.
+var hostLike = regexp.MustCompile(`[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)*\.(?:\p{L}{2,}|xn--[a-z0-9-]+)`)
+
+// ipv4 matches a dotted IPv4 address.
+var ipv4 = regexp.MustCompile(`(?:^|[^0-9.])[0-9]{1,3}(?:\.[0-9]{1,3}){3}(?:[^0-9.]|$)`)
 
 // hasLink reports whether text Claude writes, which a summary shows the owner, holds a web
-// address: a scheme, or a bare host name such as example.com/login, which mail apps make a
-// link. The domain of an email address does not count: a reason often names the sender.
+// address: a scheme, an IPv4 address, or a host name in a real top-level domain such as
+// example.com/login, which mail apps make a link. The domain of an email address does not
+// count unless a path follows it: a reason often names the sender. Compatibility forms such as
+// a fullwidth dot, and invisible format characters, are read as a mail app would show them.
 func hasLink(v string) bool {
-	v = strings.ToLower(v)
-	if strings.Contains(v, "://") {
+	v = strings.Map(func(r rune) rune {
+		switch {
+		case unicode.Is(unicode.Cf, r):
+			return -1
+		case r == '\u3002': // ideographic full stop, a dot in host names
+			return '.'
+		}
+		return r
+	}, norm.NFKC.String(strings.ToLower(v)))
+	if strings.Contains(v, "://") || ipv4.MatchString(v) {
 		return true
 	}
-	for _, m := range domainLike.FindAllStringIndex(v, -1) {
-		before, after := byte(' '), byte(' ')
-		if m[0] > 0 {
-			before = v[m[0]-1]
+	for _, m := range hostLike.FindAllStringIndex(v, -1) {
+		host := v[m[0]:m[1]]
+		tld, err := idna.ToASCII(host[strings.LastIndexByte(host, '.')+1:])
+		if err != nil {
+			continue
 		}
-		if m[1] < len(v) {
-			after = v[m[1]]
+		if _, icann := publicsuffix.PublicSuffix(tld); !icann {
+			continue // invoice.pdf, node.js
 		}
-		if before != '@' && after != '@' && !isWordByte(after) {
+		address := m[0] > 0 && v[m[0]-1] == '@' || m[1] < len(v) && v[m[1]] == '@'
+		path := m[1] < len(v) && v[m[1]] == '/'
+		if !address || path {
 			return true
 		}
 	}
 	return false
-}
-
-func isWordByte(b byte) bool {
-	return b >= 'a' && b <= 'z' || b >= '0' && b <= '9' || b == '_'
 }
 
 // lastSummary returns where to start reading the log for a summary: a day before the newest

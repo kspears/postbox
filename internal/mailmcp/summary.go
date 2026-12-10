@@ -79,7 +79,7 @@ func buildSummary(note string, entries []entry, trash, junk string) string {
 				// The whole text, line breaks kept: the owner reads exactly what changed, and
 				// puts it in force by flagging it.
 				lines["Instructions changed"] = append(lines["Instructions changed"],
-					oneLine(e.Time+unconfirmed(e))+" (in force once you flag its message)\n"+e.Text)
+					oneLine(e.Time+unconfirmed(e))+" (in force once you flag the newest \"Cleanup instructions\" message)\n"+e.Text)
 			}
 		case actMovedBack:
 			add("You moved these back", e.Sender, e.Subject)

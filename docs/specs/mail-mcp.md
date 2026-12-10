@@ -266,7 +266,7 @@ mail". Each tool carries MCP annotations saying whether it only reads.
 | `restore` | `entries` (log entry ids) or `since` (a time) | One result per entry: `put_back` with the folder, or `not_found`. | yes |
 | `unsubscribe` | `folder`, `uid` | `unsubscribed`, or `could_not` with the reason. | yes |
 | `create_folder` | `name`, `reason` | The folder's name. | yes |
-| `get_instructions` | none | The instructions in force: `text` (empty when there are none) and `changed`, the time it was saved; `pending`, the save time of newer text waiting for the owner's flag, when there is one. | no |
+| `get_instructions` | none | The instructions in force: `text` (empty when there are none) and `changed`, the time it was saved. When newer text waits for the owner's flag, also `pending`, its save time, and `pending_text`, the text, which is not in force and which a new save replaces. | no |
 | `update_instructions` | `text`, at most 5,000 characters, no web address | `saved`, `in_force: false` and `message`: "Saved, not yet in force. Tell the owner to flag the newest \"Cleanup instructions\" message in the <folder> folder to put it in force." | yes |
 | `activity` | `since`, `until` (default: the last two UTC days) | Log entries, newest first, at most 500, and `more` when there were more. | no |
 | `file_summary` | `note`, at most 2,000 characters | `filed` (true or false) and `moved_back`: `folder` and `uid` of each message under "You moved these back", and nothing its sender wrote, since the answer is not wrapped. Claude reads them with `read_conversation`. | yes |
@@ -291,9 +291,11 @@ and `body`.
   attribute or by a style sheet rule whose selector is a plain tag, class or id, outside
   `@media` or under `@media screen` or `all`, with a later or more specific visible value
   winning as in a browser. Text hidden by a more complex selector or another media query is
-  kept; the README says so. Rules are looked up by selector, keeping only each property's
-  last declaration, so the work grows with the body's size, never with rules times elements:
-  a crafted style sheet cannot hold the server's CPU. `snippet` is Postbox's own. Remote content is never fetched.
+  kept; the README says so, as is text hidden by rules under more than three nested `@media`
+  blocks. Each rule block keeps only the last declaration of each hiding property and rules
+  are looked up by selector, so the work grows with the body's size, never with rules times
+  elements or selectors times declarations: a crafted style sheet cannot hold the server's
+  CPU. `snippet` is Postbox's own. Remote content is never fetched.
 - One body is cut at 20,000 characters with `truncated: true`; `uid` and `offset` read on.
 - Bodies are given newest message first until 40,000 characters in total. Older messages come
   with `body_omitted: true` and are read one at a time with `uid`.
@@ -393,8 +395,10 @@ final log lines.
   actions are left. Nothing was done." At the limit: "Daily limit of <limit> reached for this
   mailbox. It resets at 00:00 UTC. Putting mail back still works."
 - Within the limit, new folders and moves into or out of Junk each have a smaller limit of
-  their own per mailbox per UTC day: 2 new folders and 20 moves into or out of Junk (both
-  train the spam filter every mailbox shares). Neither is a setting. Past either: "Daily limit
+  their own per mailbox per UTC day: 2 new folders and 20 moves into or out of Junk (into
+  Junk trains the spam filter every mailbox shares as spam, out of it as ham; out to Trash
+  trains nothing but counts too). Putting mail back with `restore` is not counted: it only
+  undoes moves that were. Neither is a setting. Past either: "Daily limit
   of 2 new folders reached." or "Daily limit of 20 moves into or out of Junk reached."
 
 ### Unsubscribe
@@ -448,7 +452,10 @@ never read or touched.
 
 **Cleanup instructions.** A message with subject "Cleanup instructions" carrying
 `$MailMCPInstructions`, one plain-text part. `update_instructions` saves a new one, unflagged,
-and moves earlier ones to Trash, except the one in force. The instructions in force are the
+and moves earlier ones to Trash, except the one in force, so only the newest unflagged one
+waits for the owner. If the owner flags a waiting one in the moment between a save reading
+the folder and moving the earlier ones, the flagged one goes to Trash and the owner flags the
+newest again. The instructions in force are the
 message carrying the keyword and `\Flagged` with the latest internal date: the owner puts new
 text in force by flagging its message in a mail app. Nothing this server offers can flag mail
 in its own folder, so a message read during a cleanup cannot change what later cleanups
@@ -586,11 +593,14 @@ Untrusted mail:
   - an unsubscribe is logged, counted, and has to be undone by hand;
   - marking mail read or unflagged is not logged.
 - Claude's note in a summary is labelled "Claude's note:" and is refused, with "The note
-  cannot contain a web address.", when it contains a scheme (`://`) or a host name such as
-  `example.com/login`, which mail apps make a link; the domain of an email address does not
-  count. A `move` or `create_folder` reason and a folder name are refused the same way, with
-  "A reason or folder name cannot contain a web address.", and new instructions with
-  "Instructions cannot contain a web address.", since the summary shows them too.
+  cannot contain a web address. Name a sender's domain as @example.com.", when it contains a
+  scheme (`://`) or a host name such as `example.com/login` in a real top-level domain, which mail apps make a link, or an IPv4
+  address. The domain of an email address does not count unless a path follows it. Text is
+  read after Unicode compatibility folding, with an ideographic full stop read as a dot and
+  invisible format characters dropped. A `move` or `create_folder` reason and a folder name are
+  refused the same way, with "A reason or folder name cannot contain a web address. Name a
+  sender's domain as @example.com.", and new instructions with "Instructions cannot contain a
+  web address. Name a sender's domain as @example.com.", since the summary shows them too.
 - The server cannot stop a Claude session's other tools from passing on what it read. The
   README says to give an unattended task the mail connectors only.
 
@@ -717,11 +727,15 @@ Moving:
 Instructions, log and summary:
 
 21. `get_instructions` on a fresh mailbox returns empty text. After `update_instructions`
-    twice, it still returns empty text with `pending` set, and the first instructions message
-    is in Trash. Once the second is flagged with the account password, it returns the second
-    text and no `pending`. A third update leaves it returning the second text, with `pending`.
-    A message with the subject "Cleanup instructions" and no keyword, put in the server's
-    folder with the account password, does not change what `get_instructions` returns.
+    twice, it still returns empty text, with `pending_text` the second text, and the first
+    instructions message is in Trash. Once the second is flagged with the account password,
+    it returns the second text and no `pending`. Two more updates leave it returning the
+    second text, with `pending_text` the fourth, and two instructions messages in the
+    server's folder. A flagged message with the subject "Cleanup instructions" and no keyword,
+    put in the server's folder with the account password, does not change what
+    `get_instructions` returns. `set_flags` refuses to flag mail in the server's folder or a
+    subfolder of it, and `move`, `unsubscribe` and a reply draft refuse it, with the folder
+    refusal.
 22. Given two messages moved to Trash and one of them copied back to the Inbox with the
     account password, `file_summary` files one unread message in the Inbox with subject
     "Cleanup summary" that lists both under "Moved to Trash" and the copied-back one under

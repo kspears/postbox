@@ -337,6 +337,14 @@ func TestServerFolderRefused(t *testing.T) {
 		{"search", map[string]any{"query": "anything", "in": "Claude"}},
 		{"read_conversation", map[string]any{"folder": "Claude", "uid": 1}},
 		{"set_flags", map[string]any{"folder": "Claude", "uids": []int{1}, "read": true}},
+		// Flagging is how the owner puts instructions in force, so nothing here may flag mail
+		// in the server's folder, a subfolder included.
+		{"set_flags", map[string]any{"folder": "Claude", "uids": []int{1}, "flagged": true}},
+		{"set_flags", map[string]any{"folder": "Claude/x", "uids": []int{1}, "flagged": true}},
+		{"move", map[string]any{"folder": "INBOX", "uids": []int{1}, "to": "Claude", "reason": "r"}},
+		{"move", map[string]any{"folder": "Claude", "uids": []int{1}, "to": "trash", "reason": "r"}},
+		{"unsubscribe", map[string]any{"folder": "Claude", "uid": 1}},
+		{"save_draft", map[string]any{"reply_to": map[string]any{"folder": "Claude", "uid": 1}, "body": "b"}},
 	} {
 		if text, isErr := callText(t, cs, c.tool, c.args); !isErr || text != refusal {
 			t.Errorf("%s: %v %q", c.tool, isErr, text)

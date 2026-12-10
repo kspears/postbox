@@ -135,7 +135,7 @@ func TestFileSummary(t *testing.T) {
 			t.Errorf("move of the summary: %+v", res)
 		}
 	}
-	if text, isErr := callText(t, cs, "file_summary", map[string]any{"note": "See www.example.com"}); !isErr || text != "The note cannot contain a web address." {
+	if text, isErr := callText(t, cs, "file_summary", map[string]any{"note": "See www.example.com"}); !isErr || text != "The note cannot contain a web address. Name a sender's domain as @example.com." {
 		t.Errorf("note with a link: %q", text)
 	}
 }

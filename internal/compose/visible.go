@@ -24,7 +24,7 @@ func VisibleText(html, css string) string {
 	if err != nil {
 		return ""
 	}
-	rules := parseRules(css)
+	rules := parseRules(css, 0)
 	slices.SortStableFunc(rules, func(a, b cssRule) int { return cmp.Compare(a.specificity, b.specificity) })
 	prune(root, indexRules(rules), false, false)
 	return treeToText(root)
@@ -44,8 +44,13 @@ type cssRule struct {
 // simpleSelector is a selector the cascade understands: a tag, a class or an id.
 var simpleSelector = regexp.MustCompile(`^([a-zA-Z][a-zA-Z0-9]*|[.#][a-zA-Z_-][a-zA-Z0-9_-]*)$`)
 
-// parseRules returns css's rules with simple selectors, in order.
-func parseRules(css string) []cssRule {
+// maxMediaDepth is how deep @media blocks nest before their rules are ignored. Each level
+// rescans its block, so without a limit a block nested thousands deep costs depth times length.
+const maxMediaDepth = 3
+
+// parseRules returns css's rules with simple selectors, in order. nesting is how many @media
+// blocks enclose css.
+func parseRules(css string, nesting int) []cssRule {
 	var rules []cssRule
 	for css != "" {
 		open := strings.IndexByte(css, '{')
@@ -67,12 +72,14 @@ func parseRules(css string) []cssRule {
 		css = css[min(end+1, len(css)):]
 		if strings.HasPrefix(prelude, "@") {
 			media, ok := strings.CutPrefix(strings.ToLower(prelude), "@media")
-			if ok && slices.Contains([]string{"screen", "all", "only screen"}, strings.TrimSpace(media)) {
-				rules = append(rules, parseRules(body)...)
+			if ok && nesting < maxMediaDepth && slices.Contains([]string{"screen", "all", "only screen"}, strings.TrimSpace(media)) {
+				rules = append(rules, parseRules(body, nesting+1)...)
 			}
 			continue
 		}
-		decls := parseDecls(body)
+		// Only the last declaration of each hiding property can count, so a rule's selectors
+		// share at most six: a long selector list over a long block cannot multiply.
+		decls := hiding(parseDecls(body))
 		for _, sel := range strings.Split(prelude, ",") {
 			sel = strings.TrimSpace(sel)
 			if !simpleSelector.MatchString(sel) {
@@ -91,6 +98,26 @@ func parseRules(css string) []cssRule {
 		}
 	}
 	return rules
+}
+
+// hiding keeps, of decls, the last declaration of each hiding property, normal and
+// !important.
+func hiding(decls []decl) []decl {
+	var last [3][2]*decl
+	for i, d := range decls {
+		if p := property(d); p >= 0 {
+			last[p][boolIndex(d.important)] = &decls[i]
+		}
+	}
+	var out []decl
+	for _, byImportance := range last {
+		for _, d := range byImportance {
+			if d != nil {
+				out = append(out, *d)
+			}
+		}
+	}
+	return out
 }
 
 // importantSuffix is !important, with the space CSS allows after the bang.

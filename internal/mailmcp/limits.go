@@ -41,8 +41,9 @@ func countDay(entries []entry, junk string) dayCount {
 }
 
 // check refuses a call that would take n actions, junk of them moves into or out of Junk
-// (both train the spam filter every mailbox shares) and folders of them new folders, past a
-// limit. Nothing is done when it refuses.
+// and folders of them new folders, past a limit. Nothing is done when it refuses. Moves into
+// Junk train the spam filter every mailbox shares as spam, and out of it as ham; out of Junk
+// to Trash trains nothing but counts too, since cleanups work in the Inbox.
 func (d dayCount) check(limit, n, junk, folders int) error {
 	switch {
 	case d.actions >= limit:

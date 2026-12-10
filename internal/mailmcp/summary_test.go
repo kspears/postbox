@@ -47,7 +47,7 @@ Could not move
 - b@example.org | Stuck | not finished; may be in Trash
 
 Instructions changed
-- 2026-12-09T10:00:00Z (in force once you flag its message)
+- 2026-12-09T10:00:00Z (in force once you flag the newest "Cleanup instructions" message)
 Trash adverts.
 Keep school mail.
 
@@ -70,7 +70,7 @@ func TestBuildSummaryUnconfirmed(t *testing.T) {
 		{Action: actUnsubscribed, State: statePending, Sender: "news@shop.example"},
 	}, "Trash", "Junk")
 	for _, want := range []string{
-		"- 2026-12-09T10:00:00Z (not confirmed) (in force once you flag its message)\nNew rule.",
+		"- 2026-12-09T10:00:00Z (not confirmed) (in force once you flag the newest \"Cleanup instructions\" message)\nNew rule.",
 		"Could not unsubscribe\n- news@shop.example | not finished; the request may have been sent",
 	} {
 		if !strings.Contains(got, want) {
@@ -84,18 +84,29 @@ func TestBuildSummaryUnconfirmed(t *testing.T) {
 
 func TestHasLink(t *testing.T) {
 	for v, want := range map[string]bool{
-		"https://example.com":             true,
-		"see HTTP://x":                    true,
-		"www.example.com":                 true,
-		"log in at evil.com/login":        true,
-		"Evil.Example.COM":                true,
-		"paypal.com-verify.net now":       true,
-		"from news@shop.example":          false,
-		"from john.smith@example.com":     false,
-		"a newsletter, unread for a year": false,
-		"e.g. receipts":                   false,
-		"version 2.5":                     false,
-		"Receipts 2026":                   false,
+		"https://example.com":       true,
+		"see HTTP://x":              true,
+		"www.example.com":           true,
+		"log in at evil.com/login":  true,
+		"Evil.Example.COM":          true,
+		"paypal.com-verify.net now": true,
+		"Amazon.com orders":         true,
+		"x@evil.com/login":          true,
+		"@evil.com/path":            true,
+		"192.168.1.1/login":         true,
+		"evil\u3002com/login":       true,
+		"evil\uff0ecom":             true,
+		"evil.c\u200bom/login":      true,
+		"\u043f\u0440\u0438\u043c\u0435\u0440.\u0440\u0444/login": true,
+		"from news@shop.example":                                  false,
+		"from john.smith@example.com":                             false,
+		"mail from @school.org":                                   false,
+		"a newsletter, unread for a year":                         false,
+		"e.g. receipts":                                           false,
+		"version 2.5":                                             false,
+		"Receipts 2026":                                           false,
+		"invoice.pdf attached":                                    false,
+		"node.js weekly":                                          false,
 	} {
 		if got := hasLink(v); got != want {
 			t.Errorf("hasLink(%q) = %v, want %v", v, got, want)

@@ -78,7 +78,7 @@ func TestVisibleTextKeeps(t *testing.T) {
 // carrying it, or one element carrying many classes. Matching each rule against each element
 // would take minutes; the index keeps it linear.
 func TestVisibleTextLargeStyleSheet(t *testing.T) {
-	const n = 50000
+	const n = 150000
 	css := strings.Repeat(".a{display:block}", n) + ".a{display:none}"
 	html := strings.Repeat(`<p class="a">x</p>`, n) + "<p>kept</p>"
 	var classes strings.Builder
@@ -93,5 +93,28 @@ func TestVisibleTextLargeStyleSheet(t *testing.T) {
 	}
 	if strings.TrimSpace(got) != "kept" {
 		t.Fatalf("got %q, want only the unstyled paragraph", got)
+	}
+}
+
+// A long selector list over a long declaration block, and @media nested deep: shapes the
+// style sheet filter keeps, each about 2 MB.
+func TestVisibleTextCraftedStyleSheet(t *testing.T) {
+	const n = 150000
+	for name, css := range map[string]string{
+		"selectors times declarations": strings.Repeat("p,", n) + "p{" + strings.Repeat("color:red;", n) + "display:none}",
+		"nested @media":                strings.Repeat("@media screen{", n) + "p{display:none}" + strings.Repeat("}", n),
+	} {
+		start := time.Now()
+		got := VisibleText("<p>text</p>", css)
+		if d := time.Since(start); d > 2*time.Second {
+			t.Errorf("%s: took %v", name, d)
+		}
+		if name == "selectors times declarations" && strings.TrimSpace(got) != "" {
+			t.Errorf("%s: got %q, want the paragraph hidden", name, got)
+		}
+	}
+	// Rules nested within the limit still apply.
+	if got := VisibleText("<p>text</p>", "@media screen{@media all{p{display:none}}}"); strings.TrimSpace(got) != "" {
+		t.Errorf("nested twice: got %q", got)
 	}
 }

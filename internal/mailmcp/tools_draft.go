@@ -220,14 +220,13 @@ func (h *Handler) createFolder(ctx context.Context, s *session, in createFolderA
 }
 
 // instructionsState is what the server's folder holds: the instructions in force, the newest
-// instructions message the owner has flagged (uid 0 when there is none), and the save time of
-// a newer one waiting for the owner's flag (zero when there is none).
+// instructions message the owner has flagged (uid 0 when there is none), and the newest one
+// waiting for the owner's flag (pendingUID 0 when there is none).
 type instructionsState struct {
-	uid     imap.UID
-	text    string
-	saved   time.Time
-	pending time.Time
-	all     []imap.UID
+	uid, pendingUID   imap.UID
+	text, pendingText string
+	saved, pending    time.Time
+	all               []imap.UID
 }
 
 // instructions reads the cleanup instructions. Text Claude saves takes effect only once the
@@ -262,16 +261,14 @@ func (h *Handler) instructions(c *pbmail.Conn) (instructionsState, error) {
 		}
 	}
 	if newest != st.uid {
-		st.pending = newestAt
+		st.pendingUID, st.pending = newest, newestAt
 	}
-	if st.uid == 0 {
-		return st, nil
-	}
-	texts, err := c.Texts(h.cfg.Folder, []imap.UID{st.uid})
+	texts, err := c.Texts(h.cfg.Folder, slices.DeleteFunc([]imap.UID{st.uid, st.pendingUID}, func(u imap.UID) bool { return u == 0 }))
 	if err != nil {
 		return st, err
 	}
 	st.text = strings.TrimRight(plainText(texts[st.uid]), "\n")
+	st.pendingText = strings.TrimRight(plainText(texts[st.pendingUID]), "\n")
 	return st, nil
 }
 
@@ -293,8 +290,9 @@ func (h *Handler) getInstructions(ctx context.Context, s *session, _ noArgs) (an
 	if st.uid != 0 {
 		out["changed"] = rfc3339(st.saved)
 	}
-	if !st.pending.IsZero() {
+	if st.pendingUID != 0 {
 		out["pending"] = rfc3339(st.pending)
+		out["pending_text"] = st.pendingText
 	}
 	return out, nil
 }
@@ -355,7 +353,7 @@ func (h *Handler) updateInstructions(ctx context.Context, s *session, in instruc
 			return nil, err
 		}
 		if saved {
-			err = nil // the text is in force; see above
+			err = nil // the text is saved; see above
 		}
 		e.settle(err)
 		h.finishLog(ctx, s, []entry{e})
