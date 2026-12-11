@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/emersion/go-imap/v2"
 
@@ -113,8 +114,31 @@ func TestFileSummary(t *testing.T) {
 		!strings.HasPrefix(backSection, "You moved these back\n") || !strings.Contains(backSection, "Summary 2") {
 		t.Errorf("summary body:\n%s", body)
 	}
+	// A summary whose final log line was lost is settled by the next call, not summarized again.
+	var filed logEntry
+	for _, e := range activity(t, cs) {
+		if e.Action == "summary_filed" {
+			filed = e
+		}
+	}
+	if filed.State != "done" {
+		t.Fatalf("summary_filed entry: %+v", filed)
+	}
+	lost := fmt.Sprintf("From: test@example.test\r\nSubject: Activity log\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n"+
+		`{"id":%q,"time":%q,"action":"summary_filed","state":"pending"}`+"\r\n", filed.ID, filed.Time)
+	if err := pool.Do(t.Context(), acct, func(c *pbmail.Conn) error {
+		_, _, err := c.AppendMessage("Claude", []byte(lost), []imap.Flag{"$MailMCPLog", imap.FlagSeen}, time.Now())
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
 	if text, _ := callText(t, cs, "file_summary", map[string]any{"note": "Again."}); !strings.Contains(text, "Nothing changed. No summary filed.") {
 		t.Errorf("second file_summary: %s", text)
+	}
+	for _, e := range activity(t, cs) {
+		if e.ID == filed.ID && e.State != "done" {
+			t.Errorf("the lost summary entry is %s after file_summary, want done", e.State)
+		}
 	}
 
 	// Criterion 23: a new summary sends the earlier one to the server's folder.

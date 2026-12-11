@@ -85,7 +85,9 @@ func (h *Handler) doSummary(ctx context.Context, s *session, note string) (any, 
 		}
 		settled, err := h.confirmSummaries(c, entries)
 		if err != nil {
-			return err
+			// Settling is retried by the next summary; this one may repeat what an unsettled
+			// one covered.
+			log.Printf("mailbox=%s could not look for unsettled summaries: %v", s.mailbox, err)
 		}
 		// A summary just settled is where this one starts, not the window's start.
 		found = found || len(settled) > 0
@@ -199,8 +201,11 @@ func hasLink(v string) bool {
 // userinfo reports whether the word that ends before, lower case, reads as a link's user name
 // and password: it holds a colon that does not follow a header name, as in from:news@.
 func userinfo(before string) bool {
-	word := before[strings.LastIndexFunc(before, unicode.IsSpace)+1:]
-	name, _, ok := strings.Cut(word, ":")
+	fields := strings.Fields(before)
+	if len(fields) == 0 {
+		return false
+	}
+	name, _, ok := strings.Cut(fields[len(fields)-1], ":")
 	return ok && !headerNames[name]
 }
 
@@ -303,7 +308,7 @@ func settleSummaries(log []entry, filed map[int64]bool) []entry {
 	var out []entry
 	for i := range log {
 		if unsettledSummary(log[i]) && filed[log[i].at().Unix()] {
-			log[i].State = stateDone
+			log[i].State, log[i].Reason = stateDone, ""
 			out = append(out, log[i])
 		}
 	}
