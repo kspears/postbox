@@ -322,8 +322,8 @@ and drafts keep the original. Redaction is best effort:
 
 - A one-time code, 4 to 8 digits or two groups of 3 or 4, within 40 characters of a word such
   as code, OTP, passcode, PIN, verification, security, sign-in or login, becomes `[code]`;
-  a year (19xx or 20xx), part of a phone number or ZIP+4 code, and an amount (a currency sign
-  before it, or one or two decimals or a group of three thousands after it) are kept.
+  a year (19xx or 20xx), part of a phone number or ZIP+4 code, and an amount (led by a
+  currency sign, or written with thousands separators or one or two decimals) are kept.
 - A run of 13 to 19 digits, spaces or dashes allowed between them, that passes the Luhn check
   becomes `[card ••1234]`, keeping the last four.
 - `###-##-####` becomes `[ssn]`.

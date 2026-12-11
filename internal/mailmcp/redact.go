@@ -2,6 +2,7 @@ package mailmcp
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -33,14 +34,21 @@ var (
 	// 3 or 4 digits split by a space or a dash.
 	reCode = regexp.MustCompile(`\b(?:\d{4,8}|\d{3,4}[ -]\d{3,4})\b`)
 	// reNotSecret finds written forms of numbers that are not secrets: a North American phone
-	// number with separators, the area code in parentheses or not, and a ZIP+4 code.
-	reNotSecret = regexp.MustCompile(`(?:\b(?:1[ .-])?\d{3}[ .-]|\(\d{3}\) ?)\d{3}[ .-]\d{4}\b|\b\d{5}-\d{4}\b`)
-	// reAmountAfter is what follows the digits of an amount: one or two decimals, or a group of
-	// thousands. Codes joined by a comma or a dot do not match it.
-	reAmountAfter = regexp.MustCompile(`^(?:\.\d{1,2}|,\d{3})\b`)
+	// number with separators, the area code in parentheses or not; a ZIP+4 code; and an amount,
+	// led by a currency sign or written with thousands or one or two decimals. Codes joined by
+	// a comma or a dot ("12345678,23456789") are none of these.
+	reNotSecret = regexp.MustCompile(notSecret)
+	// reNotSecretAll matches a whole string that reNotSecret would find.
+	reNotSecretAll = regexp.MustCompile(`^(?:` + notSecret + `)$`)
 	// reCodeWord finds a word that names a one-time code.
 	reCodeWord = regexp.MustCompile(`(?i)\b(?:code|codes|otp|passcode|pin|verification|verify|one[- ]time|2fa|mfa|two[- ]factor|security|sign[- ]in|login|log[- ]in|authenticat\w*)\b`)
 )
+
+const notSecret = `(?:\b(?:1[ .-])?\d{3}[ .-]|\(\d{3}\) ?)\d{3}[ .-]\d{4}\b` +
+	`|\b\d{5}-\d{4}\b` +
+	`|[$€£¥]\d+(?:,\d{3})*(?:\.\d{1,2})?\b` +
+	`|\b\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?\b` +
+	`|\b\d+\.\d{1,2}\b`
 
 // codeWindow is how many characters either side of a short number a code word may stand.
 const codeWindow = 40
@@ -52,20 +60,21 @@ func redactCodes(s string) string {
 	if len(words) == 0 {
 		return s
 	}
-	keep := reNotSecret.FindAllStringIndex(s, -1)
-	near := func(spans [][]int, start, end, window int) bool {
-		for _, w := range spans {
-			if w[1] >= start-window && w[0] <= end+window {
+	near := func(start, end int) bool {
+		for _, w := range words {
+			if w[1] >= start-codeWindow && w[0] <= end+codeWindow {
 				return true
 			}
 		}
 		return false
 	}
+	keep := reNotSecret.FindAllStringIndex(s, -1)
 	var b strings.Builder
 	last := 0
 	for _, m := range reCode.FindAllStringIndex(s, -1) {
-		if !near(words, m[0], m[1], codeWindow) || near(keep, m[0]+1, m[1]-1, 0) ||
-			isYear(s[m[0]:m[1]]) || isAmount(s, m[0], m[1]) || strings.HasSuffix(s[:m[0]], "••") {
+		overlaps := func(k []int) bool { return k[0] < m[1] && k[1] > m[0] }
+		if !near(m[0], m[1]) || slices.ContainsFunc(keep, overlaps) ||
+			isYear(s[m[0]:m[1]]) || strings.HasSuffix(s[:m[0]], "••") {
 			continue
 		}
 		b.WriteString(s[last:m[0]])
@@ -77,13 +86,6 @@ func redactCodes(s string) string {
 	}
 	b.WriteString(s[last:])
 	return b.String()
-}
-
-// isAmount reports whether the number at s[start:end] is a sum of money: a currency sign before
-// it, or decimals or thousands after it.
-func isAmount(s string, start, end int) bool {
-	r, _ := utf8.DecodeLastRuneInString(s[:start])
-	return strings.ContainsRune("$€£¥", r) || reAmountAfter.MatchString(s[end:])
 }
 
 // isYear reports whether v is a plausible year, which "valid until 2027" should keep.
@@ -100,7 +102,7 @@ func redactNumber(v string) string {
 		}
 		return -1
 	}, v)
-	if loc := reNotSecret.FindStringIndex(v); loc != nil && loc[0] == 0 && loc[1] == len(v) {
+	if reNotSecretAll.MatchString(v) {
 		return v
 	}
 	last4 := digits[len(digits)-4:]

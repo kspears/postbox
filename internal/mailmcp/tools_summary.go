@@ -196,18 +196,12 @@ func hasLink(v string) bool {
 	return false
 }
 
-// userinfo reports whether the word that ends before reads as a link's user name and
-// password: it holds a colon, and is not a header name such as From: put before an address.
+// userinfo reports whether the word that ends before, lower case, reads as a link's user name
+// and password: it holds a colon that does not follow a header name, as in from:news@.
 func userinfo(before string) bool {
-	fields := strings.Fields(before)
-	if len(fields) == 0 {
-		return false
-	}
-	name, rest, ok := strings.Cut(fields[len(fields)-1], ":")
-	if !ok {
-		return false
-	}
-	return rest != "" || !headerNames[strings.ToLower(name)]
+	word := before[strings.LastIndexFunc(before, unicode.IsSpace)+1:]
+	name, _, ok := strings.Cut(word, ":")
+	return ok && !headerNames[name]
 }
 
 var headerNames = map[string]bool{
@@ -268,10 +262,13 @@ func (h *Handler) lastSummary(c *pbmail.Conn, now time.Time) (time.Time, bool, e
 }
 
 // confirmSummaries settles each "summary filed" entry of log not done, left pending with its
-// last log line never written or failed on a lost APPEND reply, by looking for its summary in the Inbox and the server's folder by the time it
-// was filed. A summary found marks the entry done in log, so the next summary does not repeat
-// what that one covered, and the entry is returned to be logged. A summary the owner deleted or
-// moved elsewhere is not found, and what it covered is summarized again.
+// last log line never written or failed on a lost APPEND reply, by looking for its summary in
+// the Inbox and the server's folder. A summary's internal date is its entry's time (both are
+// doSummary's now, to the second), and logged actions for a mailbox run one at a time, so no
+// two summaries share a second. A summary found marks the entry done in log, so the next
+// summary does not repeat what that one covered, and the entry is returned to be logged. A
+// summary moved to another folder or expunged is not found, and what it covered is summarized
+// again.
 func (h *Handler) confirmSummaries(c *pbmail.Conn, log []entry) ([]entry, error) {
 	if !slices.ContainsFunc(log, unsettledSummary) {
 		return nil, nil
