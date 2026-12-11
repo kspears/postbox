@@ -79,16 +79,22 @@ func (h *Handler) doSummary(ctx context.Context, s *session, note string) (any, 
 		if err != nil {
 			return err
 		}
-		log, err := h.readLog(c, since, now.Add(24*time.Hour))
+		entries, err := h.readLog(c, since, now.Add(24*time.Hour))
 		if err != nil {
 			return err
 		}
-		settled, err := h.confirmSummaries(c, log)
+		settled, err := h.confirmSummaries(c, entries)
 		if err != nil {
 			return err
 		}
-		cover = append(covered(log), back...)
+		// A summary just settled is where this one starts, not the window's start.
+		found = found || len(settled) > 0
+		cover = append(covered(entries), back...)
 		if len(cover) == 0 {
+			if err := h.appendLog(c, s, settled); err != nil {
+				// The next summary settles them again.
+				log.Printf("mailbox=%s could not log %d settled summaries: %v", s.mailbox, len(settled), err)
+			}
 			return nil
 		}
 		if err := h.appendLog(c, s, slices.Concat(settled, back, []entry{filed})); err != nil {
@@ -191,10 +197,22 @@ func hasLink(v string) bool {
 }
 
 // userinfo reports whether the word that ends before reads as a link's user name and
-// password: it holds a colon.
+// password: it holds a colon, and is not a header name such as From: put before an address.
 func userinfo(before string) bool {
-	word := before[strings.LastIndexFunc(before, unicode.IsSpace)+1:]
-	return strings.Contains(word, ":")
+	fields := strings.Fields(before)
+	if len(fields) == 0 {
+		return false
+	}
+	name, rest, ok := strings.Cut(fields[len(fields)-1], ":")
+	if !ok {
+		return false
+	}
+	return rest != "" || !headerNames[strings.ToLower(name)]
+}
+
+var headerNames = map[string]bool{
+	"from": true, "to": true, "cc": true, "bcc": true, "sender": true, "reply-to": true,
+	"re": true, "fw": true, "fwd": true,
 }
 
 // summaryWindow is the most a summary covers: the log it reads all runs in one command's time.
@@ -249,13 +267,13 @@ func (h *Handler) lastSummary(c *pbmail.Conn, now time.Time) (time.Time, bool, e
 	return oldest, false, nil
 }
 
-// confirmSummaries settles each "summary filed" entry of log left pending, its last log line
-// never written, by looking for its summary in the Inbox and the server's folder by the time it
+// confirmSummaries settles each "summary filed" entry of log not done, left pending with its
+// last log line never written or failed on a lost APPEND reply, by looking for its summary in the Inbox and the server's folder by the time it
 // was filed. A summary found marks the entry done in log, so the next summary does not repeat
 // what that one covered, and the entry is returned to be logged. A summary the owner deleted or
 // moved elsewhere is not found, and what it covered is summarized again.
 func (h *Handler) confirmSummaries(c *pbmail.Conn, log []entry) ([]entry, error) {
-	if !slices.ContainsFunc(log, pendingSummary) {
+	if !slices.ContainsFunc(log, unsettledSummary) {
 		return nil, nil
 	}
 	filed := map[int64]bool{}
@@ -278,16 +296,16 @@ func (h *Handler) confirmSummaries(c *pbmail.Conn, log []entry) ([]entry, error)
 	return settleSummaries(log, filed), nil
 }
 
-func pendingSummary(e entry) bool {
-	return e.Action == actSummaryFiled && e.State == statePending
+func unsettledSummary(e entry) bool {
+	return e.Action == actSummaryFiled && e.State != stateDone
 }
 
-// settleSummaries marks done each pending "summary filed" entry of log whose time, in Unix
+// settleSummaries marks done each "summary filed" entry not done of log whose time, in Unix
 // seconds, is in filed, and returns those entries.
 func settleSummaries(log []entry, filed map[int64]bool) []entry {
 	var out []entry
 	for i := range log {
-		if pendingSummary(log[i]) && filed[log[i].at().Unix()] {
+		if unsettledSummary(log[i]) && filed[log[i].at().Unix()] {
 			log[i].State = stateDone
 			out = append(out, log[i])
 		}

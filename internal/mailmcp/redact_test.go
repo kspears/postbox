@@ -32,6 +32,10 @@ func TestRedact(t *testing.T) {
 		{"https://user:hunter2@example.com/x", "https://[…]@example.com/x"},
 		{"Your login link: https://example.com/magic/AbCdEfGhIjKlMnOpQrStUv", "Your login link: https://example.com/magic/[token]"},
 		{"https://example.com/Products/MensRunningShoesBlueEdition", "https://example.com/Products/MensRunningShoesBlueEdition"},
+		{"https://example.com/wiki/NASA_JPL_Mars_Rover_News_Today", "https://example.com/wiki/NASA_JPL_Mars_Rover_News_Today"},
+		{"Your backup codes: 12345678,23456789,34567890", "Your backup codes: [code],[code],[code]"},
+		{"Your backup codes: 1234.5678 and 2345.6789", "Your backup codes: [code].[code] and [code].[code]"},
+		{"Security deposit: 1,500 due", "Security deposit: 1,500 due"},
 	}
 	for _, c := range cases {
 		if got := redact(c.in); got != c.want {

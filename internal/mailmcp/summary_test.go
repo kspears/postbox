@@ -26,23 +26,25 @@ func TestCovered(t *testing.T) {
 func TestSettleSummaries(t *testing.T) {
 	filedAt := time.Date(2026, 12, 11, 9, 0, 0, 0, time.UTC)
 	lostAt := filedAt.Add(time.Hour)
+	replyLostAt := filedAt.Add(2 * time.Hour)
 	log := []entry{
 		{ID: "a", Action: actMoved, State: stateDone},
 		{ID: "s1", Time: rfc3339(filedAt), Action: actSummaryFiled, State: statePending},
 		{ID: "b", Action: actMoved, State: stateDone},
 		{ID: "s2", Time: rfc3339(lostAt), Action: actSummaryFiled, State: statePending},
+		{ID: "s3", Time: rfc3339(replyLostAt), Action: actSummaryFiled, State: stateFailed},
 		{ID: "c", Action: actMoved, State: stateDone},
 	}
-	settled := settleSummaries(log, map[int64]bool{filedAt.Unix(): true})
-	if len(settled) != 1 || settled[0].ID != "s1" || settled[0].State != stateDone {
-		t.Fatalf("settled %+v, want s1 done", settled)
+	settled := settleSummaries(log, map[int64]bool{filedAt.Unix(): true, replyLostAt.Unix(): true})
+	if len(settled) != 2 || settled[0].ID != "s1" || settled[1].ID != "s3" || settled[1].State != stateDone {
+		t.Fatalf("settled %+v, want s1 and s3 done: a failed APPEND whose summary exists counts", settled)
 	}
 	var ids []string
 	for _, e := range covered(log) {
 		ids = append(ids, e.ID)
 	}
-	if got := strings.Join(ids, ","); got != "b,c" {
-		t.Errorf("covered %s, want b,c: a summary found is a boundary, one not found is none", got)
+	if got := strings.Join(ids, ","); got != "c" {
+		t.Errorf("covered %s, want c: a summary found is a boundary, one not found is none", got)
 	}
 }
 
@@ -130,6 +132,8 @@ func TestHasLink(t *testing.T) {
 		"log in as user:pw@evil.com":                              true,
 		"user:pw@evil.com":                                        true,
 		"from news@shop.example":                                  false,
+		"From:news@shop.example sale":                             false,
+		"Re:news@shop.example":                                    false,
 		"from john.smith@example.com":                             false,
 		"mail from @school.org":                                   false,
 		"a newsletter, unread for a year":                         false,

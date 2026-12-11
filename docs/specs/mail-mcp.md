@@ -323,7 +323,7 @@ and drafts keep the original. Redaction is best effort:
 - A one-time code, 4 to 8 digits or two groups of 3 or 4, within 40 characters of a word such
   as code, OTP, passcode, PIN, verification, security, sign-in or login, becomes `[code]`;
   a year (19xx or 20xx), part of a phone number or ZIP+4 code, and an amount (a currency sign
-  before it, or decimals or thousands after it) are kept.
+  before it, or one or two decimals or a group of three thousands after it) are kept.
 - A run of 13 to 19 digits, spaces or dashes allowed between them, that passes the Luhn check
   becomes `[card ••1234]`, keeping the last four.
 - `###-##-####` becomes `[ssn]`.
@@ -331,8 +331,8 @@ and drafts keep the original. Redaction is best effort:
   number written with separators (the area code in parentheses or not) and a ZIP+4 code.
 - A link loses its query and fragment, written `?[…]`, and any user name and password, written
   `[…]@`. A path segment of 20 or more characters that mixes letters with at least 3 digits,
-  or whose letters are each at least a quarter upper and a quarter lower case, becomes
-  `[token]`. Unsubscribe reads headers, not body links, so it is unaffected.
+  or that has no `-`, `_`, `.` or `~` and whose letters are each at least a quarter upper and
+  a quarter lower case, becomes `[token]`; a run-together title of short words can match. Unsubscribe reads headers, not body links, so it is unaffected.
 
 `offset` counts characters of the redacted text, so reading on lines up with what was read.
 
@@ -538,9 +538,11 @@ back as a different entry. Fields:
   limit and is shown by `activity` as `pending`. Its destination UID was never recorded, so
   `restore` looks for its message only where it was: found there, it is marked kept and logged
   `put_back`; not there, the answer is `not_found` and names the folder it was headed for.
-- A `summary_filed` entry left `pending` is settled by the next `file_summary`: a summary
-  message in the Inbox or the server's folder filed at the entry's time makes it `done`, so
-  the next summary starts after it; none found, and what it covered is summarized again.
+- A `summary_filed` entry left `pending`, or `failed` when the reply to its APPEND was lost, is
+  settled by the next `file_summary`: a summary message in the Inbox or the server's folder
+  filed at the entry's time makes it `done` and is logged again, so the next summary starts
+  after it; none found (moved to another folder or expunged), and what it covered is
+  summarized again.
 - `kept` and `not_found` results of `move` are neither logged nor counted, and carry no
   entry id.
 - Logged actions for one mailbox are applied one at a time.
@@ -647,7 +649,8 @@ Untrusted mail:
   scheme (`://`), a host name starting with `www.`, or a host name such as `example.com/login`
   in a real top-level domain, which mail apps make a link, or an IPv4 address. The domain of
   an email address does not count unless a path follows it, or the word before its `@` holds
-  a colon (`user:password@example.com` is a link's sign-in). Text is read after Unicode
+  a colon (`user:password@example.com` is a link's sign-in) other than after a header name
+  such as `From:` or `Re:`. Text is read after Unicode
   compatibility folding, with an ideographic full stop read as a dot and invisible format
   characters dropped. A `move` or `create_folder` reason and a folder name are
   refused the same way, with "A reason or folder name cannot contain a web address. Name a

@@ -35,8 +35,9 @@ var (
 	// reNotSecret finds written forms of numbers that are not secrets: a North American phone
 	// number with separators, the area code in parentheses or not, and a ZIP+4 code.
 	reNotSecret = regexp.MustCompile(`(?:\b(?:1[ .-])?\d{3}[ .-]|\(\d{3}\) ?)\d{3}[ .-]\d{4}\b|\b\d{5}-\d{4}\b`)
-	// reAmountAfter is what follows the digits of an amount: decimals or thousands.
-	reAmountAfter = regexp.MustCompile(`^[.,]\d`)
+	// reAmountAfter is what follows the digits of an amount: one or two decimals, or a group of
+	// thousands. Codes joined by a comma or a dot do not match it.
+	reAmountAfter = regexp.MustCompile(`^(?:\.\d{1,2}|,\d{3})\b`)
 	// reCodeWord finds a word that names a one-time code.
 	reCodeWord = regexp.MustCompile(`(?i)\b(?:code|codes|otp|passcode|pin|verification|verify|one[- ]time|2fa|mfa|two[- ]factor|security|sign[- ]in|login|log[- ]in|authenticat\w*)\b`)
 )
@@ -164,13 +165,14 @@ func redactURL(u string) string {
 	return out + trail
 }
 
-// looksLikeToken reports whether a path segment is long and either mixes letters with digits or
-// mixes upper and lower case throughout, as random tokens do and words, slugs and CamelCase
-// titles mostly do not.
+// looksLikeToken reports whether a path segment is long and either mixes letters with digits or,
+// with no separators in it, mixes upper and lower case throughout, as random tokens do and
+// words, slugs and most CamelCase titles do not.
 func looksLikeToken(seg string) bool {
-	if len(seg) < 20 {
+	if utf8.RuneCountInString(seg) < 20 {
 		return false
 	}
+	separated := strings.ContainsAny(seg, "-_.~")
 	var upper, lower, digits int
 	for _, r := range seg {
 		switch {
@@ -183,5 +185,5 @@ func looksLikeToken(seg string) bool {
 		}
 	}
 	letters := upper + lower
-	return letters > 0 && (digits >= 3 || upper*4 >= letters && lower*4 >= letters)
+	return letters > 0 && (digits >= 3 || !separated && upper*4 >= letters && lower*4 >= letters)
 }
