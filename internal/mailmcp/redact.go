@@ -34,9 +34,10 @@ var (
 	// 3 or 4 digits split by a space or a dash.
 	reCode = regexp.MustCompile(`\b(?:\d{4,8}|\d{3,4}[ -]\d{3,4})\b`)
 	// reNotSecret finds written forms of numbers that are not secrets: a North American phone
-	// number with separators, the area code in parentheses or not; a ZIP+4 code; and an amount,
-	// led by a currency sign or written with thousands or one or two decimals. Codes joined by
-	// a comma or a dot ("12345678,23456789") are none of these.
+	// number with separators, the area code in parentheses or not; a ZIP+4 code; an amount, led
+	// by a currency sign or written with thousands or one or two decimals; and an ISO date, with
+	// the hour when one follows ("2026-12-11 07:15", whose digits run together into ten). Codes
+	// joined by a comma or a dot ("12345678,23456789") are none of these.
 	reNotSecret = regexp.MustCompile(notSecret)
 	// reNotSecretAll matches a whole string that reNotSecret would find.
 	reNotSecretAll = regexp.MustCompile(`^(?:` + notSecret + `)$`)
@@ -48,7 +49,8 @@ const notSecret = `(?:\b(?:1[ .-])?\d{3}[ .-]|\(\d{3}\) ?)\d{3}[ .-]\d{4}\b` +
 	`|\b\d{5}-\d{4}\b` +
 	`|[$€£¥]\d+(?:,\d{3})*(?:\.\d{1,2})?\b` +
 	`|\b\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?\b` +
-	`|\b\d+\.\d{1,2}\b`
+	`|\b\d+\.\d{1,2}\b` +
+	`|\b(?:19|20)\d{2}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])(?:[ T](?:[01]\d|2[0-3]))?\b`
 
 // codeWindow is how many characters either side of a short number a code word may stand.
 const codeWindow = 40

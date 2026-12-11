@@ -328,7 +328,9 @@ and drafts keep the original. Redaction is best effort:
   becomes `[card ••1234]`, keeping the last four.
 - `###-##-####` becomes `[ssn]`.
 - Any other run of 9 or more digits becomes `[number ••1234]`, except a North American phone
-  number written with separators (the area code in parentheses or not) and a ZIP+4 code.
+  number written with separators (the area code in parentheses or not), a ZIP+4 code, an
+  amount, and an ISO date with the hour that follows it (`2026-12-11 07`, as in
+  `2026-12-11 07:15`). A date is also never a code.
 - A link loses its query and fragment, written `?[…]`, and any user name and password, written
   `[…]@`. A path segment of 20 or more characters that mixes letters with at least 3 digits,
   or that has no `-`, `_`, `.` or `~` and whose letters are each at least a quarter upper and
