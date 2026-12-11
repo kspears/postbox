@@ -79,15 +79,27 @@ func (h *Handler) doSummary(ctx context.Context, s *session, note string) (any, 
 		if err != nil {
 			return err
 		}
-		log, err := h.readLog(c, since, now.Add(24*time.Hour))
+		entries, err := h.readLog(c, since, now.Add(24*time.Hour))
 		if err != nil {
 			return err
 		}
-		cover = append(covered(log), back...)
+		settled, err := h.confirmSummaries(c, entries)
+		if err != nil {
+			// Settling is retried by the next summary; this one may repeat what an unsettled
+			// one covered.
+			log.Printf("mailbox=%s could not look for unsettled summaries: %v", s.mailbox, err)
+		}
+		// A summary just settled is where this one starts, not the window's start.
+		found = found || len(settled) > 0
+		cover = append(covered(entries), back...)
 		if len(cover) == 0 {
+			if err := h.appendLog(c, s, settled); err != nil {
+				// The next summary settles them again.
+				log.Printf("mailbox=%s could not log %d settled summaries: %v", s.mailbox, len(settled), err)
+			}
 			return nil
 		}
-		if err := h.appendLog(c, s, append(back, filed)); err != nil {
+		if err := h.appendLog(c, s, slices.Concat(settled, back, []entry{filed})); err != nil {
 			return userError(msgNoLog)
 		}
 		started = true
@@ -176,13 +188,30 @@ func hasLink(v string) bool {
 		if _, icann := publicsuffix.PublicSuffix(tld); !icann {
 			continue // invoice.pdf, node.js
 		}
-		address := m[0] > 0 && v[m[0]-1] == '@' || m[1] < len(v) && v[m[1]] == '@'
+		// user:password@host is a link's user name and password, not an email address.
+		address := m[0] > 0 && v[m[0]-1] == '@' && !userinfo(v[:m[0]-1]) || m[1] < len(v) && v[m[1]] == '@'
 		path := m[1] < len(v) && v[m[1]] == '/'
 		if !address || path {
 			return true
 		}
 	}
 	return false
+}
+
+// userinfo reports whether the word that ends before, lower case, reads as a link's user name
+// and password: it holds a colon that does not follow a header name, as in from:news@.
+func userinfo(before string) bool {
+	fields := strings.Fields(before)
+	if len(fields) == 0 {
+		return false
+	}
+	name, _, ok := strings.Cut(fields[len(fields)-1], ":")
+	return ok && !headerNames[name]
+}
+
+var headerNames = map[string]bool{
+	"from": true, "to": true, "cc": true, "bcc": true, "sender": true, "reply-to": true,
+	"re": true, "fw": true, "fwd": true,
 }
 
 // summaryWindow is the most a summary covers: the log it reads all runs in one command's time.
@@ -235,6 +264,55 @@ func (h *Handler) lastSummary(c *pbmail.Conn, now time.Time) (time.Time, bool, e
 		}
 	}
 	return oldest, false, nil
+}
+
+// confirmSummaries settles each "summary filed" entry of log not done, left pending with its
+// last log line never written or failed on a lost APPEND reply, by looking for its summary in
+// the Inbox and the server's folder. A summary's internal date is its entry's time (both are
+// doSummary's now, to the second), and logged actions for a mailbox run one at a time, so no
+// two summaries share a second. A summary found marks the entry done in log, so the next
+// summary does not repeat what that one covered, and the entry is returned to be logged. A
+// summary moved to another folder or expunged is not found, and what it covered is summarized
+// again.
+func (h *Handler) confirmSummaries(c *pbmail.Conn, log []entry) ([]entry, error) {
+	if !slices.ContainsFunc(log, unsettledSummary) {
+		return nil, nil
+	}
+	filed := map[int64]bool{}
+	for _, folder := range []string{"INBOX", h.cfg.Folder} {
+		uids, err := c.WithFlag(folder, kwSummary, time.Time{}, time.Time{})
+		if pbmail.IsMissingFolder(err) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		dates, err := c.Dated(folder, uids)
+		if err != nil {
+			return nil, err
+		}
+		for _, d := range dates {
+			filed[d.Unix()] = true
+		}
+	}
+	return settleSummaries(log, filed), nil
+}
+
+func unsettledSummary(e entry) bool {
+	return e.Action == actSummaryFiled && e.State != stateDone
+}
+
+// settleSummaries marks done each "summary filed" entry not done of log whose time, in Unix
+// seconds, is in filed, and returns those entries.
+func settleSummaries(log []entry, filed map[int64]bool) []entry {
+	var out []entry
+	for i := range log {
+		if unsettledSummary(log[i]) && filed[log[i].at().Unix()] {
+			log[i].State, log[i].Reason = stateDone, ""
+			out = append(out, log[i])
+		}
+	}
+	return out
 }
 
 // scanMovedBack finds every Inbox message the owner moved back that is not yet marked kept,

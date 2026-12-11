@@ -2,8 +2,10 @@ package mailmcp
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 // redact masks secrets in mail text before it leaves the server: one-time codes, card numbers,
@@ -31,19 +33,28 @@ var (
 	// reCode finds a short number that could be a one-time code: 4 to 8 digits, or two groups of
 	// 3 or 4 digits split by a space or a dash.
 	reCode = regexp.MustCompile(`\b(?:\d{4,8}|\d{3,4}[ -]\d{3,4})\b`)
-	// rePhone and reZip are written forms of numbers that are not secrets: a North American
-	// phone number with separators, and a ZIP+4 code.
-	rePhone = regexp.MustCompile(`^(?:1[ -])?\d{3}[ -]\d{3}[ -]\d{4}$`)
-	reZip   = regexp.MustCompile(`^\d{5}-\d{4}$`)
+	// reNotSecret finds written forms of numbers that are not secrets: a North American phone
+	// number with separators, the area code in parentheses or not; a ZIP+4 code; and an amount,
+	// led by a currency sign or written with thousands or one or two decimals. Codes joined by
+	// a comma or a dot ("12345678,23456789") are none of these.
+	reNotSecret = regexp.MustCompile(notSecret)
+	// reNotSecretAll matches a whole string that reNotSecret would find.
+	reNotSecretAll = regexp.MustCompile(`^(?:` + notSecret + `)$`)
 	// reCodeWord finds a word that names a one-time code.
 	reCodeWord = regexp.MustCompile(`(?i)\b(?:code|codes|otp|passcode|pin|verification|verify|one[- ]time|2fa|mfa|two[- ]factor|security|sign[- ]in|login|log[- ]in|authenticat\w*)\b`)
 )
+
+const notSecret = `(?:\b(?:1[ .-])?\d{3}[ .-]|\(\d{3}\) ?)\d{3}[ .-]\d{4}\b` +
+	`|\b\d{5}-\d{4}\b` +
+	`|[$€£¥]\d+(?:,\d{3})*(?:\.\d{1,2})?\b` +
+	`|\b\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?\b` +
+	`|\b\d+\.\d{1,2}\b`
 
 // codeWindow is how many characters either side of a short number a code word may stand.
 const codeWindow = 40
 
 // redactCodes masks short numbers that stand near a code word, such as "Your code is 123456"
-// or "482 913 is your verification code".
+// or "482 913 is your verification code". Phone numbers, ZIP+4 codes and amounts stay.
 func redactCodes(s string) string {
 	words := reCodeWord.FindAllStringIndex(s, -1)
 	if len(words) == 0 {
@@ -57,10 +68,13 @@ func redactCodes(s string) string {
 		}
 		return false
 	}
+	keep := reNotSecret.FindAllStringIndex(s, -1)
 	var b strings.Builder
 	last := 0
 	for _, m := range reCode.FindAllStringIndex(s, -1) {
-		if !near(m[0], m[1]) || isYear(s[m[0]:m[1]]) || strings.HasSuffix(s[:m[0]], "••") {
+		overlaps := func(k []int) bool { return k[0] < m[1] && k[1] > m[0] }
+		if !near(m[0], m[1]) || slices.ContainsFunc(keep, overlaps) ||
+			isYear(s[m[0]:m[1]]) || strings.HasSuffix(s[:m[0]], "••") {
 			continue
 		}
 		b.WriteString(s[last:m[0]])
@@ -88,7 +102,7 @@ func redactNumber(v string) string {
 		}
 		return -1
 	}, v)
-	if rePhone.MatchString(v) || reZip.MatchString(v) {
+	if reNotSecretAll.MatchString(v) {
 		return v
 	}
 	last4 := digits[len(digits)-4:]
@@ -134,6 +148,9 @@ func redactURL(u string) string {
 	}
 	scheme, rest, _ := strings.Cut(u, "://")
 	host, path, hasPath := strings.Cut(rest, "/")
+	if i := strings.LastIndexByte(host, '@'); i >= 0 {
+		host = "[…]" + host[i:] // a user name and password
+	}
 	if hasPath {
 		segs := strings.Split(path, "/")
 		for i, seg := range segs {
@@ -150,20 +167,25 @@ func redactURL(u string) string {
 	return out + trail
 }
 
-// looksLikeToken reports whether a path segment is long and mixes letters with digits, as
-// random tokens do and words and slugs mostly do not.
+// looksLikeToken reports whether a path segment is long and either mixes letters with digits or,
+// with no separators in it, mixes upper and lower case throughout, as random tokens do and
+// words, slugs and most CamelCase titles do not.
 func looksLikeToken(seg string) bool {
-	if len(seg) < 20 {
+	if utf8.RuneCountInString(seg) < 20 {
 		return false
 	}
-	var letters, digits int
+	separated := strings.ContainsAny(seg, "-_.~")
+	var upper, lower, digits int
 	for _, r := range seg {
 		switch {
 		case r >= '0' && r <= '9':
 			digits++
+		case unicode.IsUpper(r):
+			upper++
 		case unicode.IsLetter(r):
-			letters++
+			lower++
 		}
 	}
-	return letters > 0 && digits >= 3
+	letters := upper + lower
+	return letters > 0 && (digits >= 3 || !separated && upper*4 >= letters && lower*4 >= letters)
 }
