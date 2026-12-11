@@ -83,11 +83,15 @@ func (h *Handler) doSummary(ctx context.Context, s *session, note string) (any, 
 		if err != nil {
 			return err
 		}
+		settled, err := h.confirmSummaries(c, log)
+		if err != nil {
+			return err
+		}
 		cover = append(covered(log), back...)
 		if len(cover) == 0 {
 			return nil
 		}
-		if err := h.appendLog(c, s, append(back, filed)); err != nil {
+		if err := h.appendLog(c, s, slices.Concat(settled, back, []entry{filed})); err != nil {
 			return userError(msgNoLog)
 		}
 		started = true
@@ -176,13 +180,21 @@ func hasLink(v string) bool {
 		if _, icann := publicsuffix.PublicSuffix(tld); !icann {
 			continue // invoice.pdf, node.js
 		}
-		address := m[0] > 0 && v[m[0]-1] == '@' || m[1] < len(v) && v[m[1]] == '@'
+		// user:password@host is a link's user name and password, not an email address.
+		address := m[0] > 0 && v[m[0]-1] == '@' && !userinfo(v[:m[0]-1]) || m[1] < len(v) && v[m[1]] == '@'
 		path := m[1] < len(v) && v[m[1]] == '/'
 		if !address || path {
 			return true
 		}
 	}
 	return false
+}
+
+// userinfo reports whether the word that ends before reads as a link's user name and
+// password: it holds a colon.
+func userinfo(before string) bool {
+	word := before[strings.LastIndexFunc(before, unicode.IsSpace)+1:]
+	return strings.Contains(word, ":")
 }
 
 // summaryWindow is the most a summary covers: the log it reads all runs in one command's time.
@@ -235,6 +247,52 @@ func (h *Handler) lastSummary(c *pbmail.Conn, now time.Time) (time.Time, bool, e
 		}
 	}
 	return oldest, false, nil
+}
+
+// confirmSummaries settles each "summary filed" entry of log left pending, its last log line
+// never written, by looking for its summary in the Inbox and the server's folder by the time it
+// was filed. A summary found marks the entry done in log, so the next summary does not repeat
+// what that one covered, and the entry is returned to be logged. A summary the owner deleted or
+// moved elsewhere is not found, and what it covered is summarized again.
+func (h *Handler) confirmSummaries(c *pbmail.Conn, log []entry) ([]entry, error) {
+	if !slices.ContainsFunc(log, pendingSummary) {
+		return nil, nil
+	}
+	filed := map[int64]bool{}
+	for _, folder := range []string{"INBOX", h.cfg.Folder} {
+		uids, err := c.WithFlag(folder, kwSummary, time.Time{}, time.Time{})
+		if pbmail.IsMissingFolder(err) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		dates, err := c.Dated(folder, uids)
+		if err != nil {
+			return nil, err
+		}
+		for _, d := range dates {
+			filed[d.Unix()] = true
+		}
+	}
+	return settleSummaries(log, filed), nil
+}
+
+func pendingSummary(e entry) bool {
+	return e.Action == actSummaryFiled && e.State == statePending
+}
+
+// settleSummaries marks done each pending "summary filed" entry of log whose time, in Unix
+// seconds, is in filed, and returns those entries.
+func settleSummaries(log []entry, filed map[int64]bool) []entry {
+	var out []entry
+	for i := range log {
+		if pendingSummary(log[i]) && filed[log[i].at().Unix()] {
+			log[i].State = stateDone
+			out = append(out, log[i])
+		}
+	}
+	return out
 }
 
 // scanMovedBack finds every Inbox message the owner moved back that is not yet marked kept,

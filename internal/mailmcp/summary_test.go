@@ -3,6 +3,7 @@ package mailmcp
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestCovered(t *testing.T) {
@@ -19,6 +20,29 @@ func TestCovered(t *testing.T) {
 	}
 	if got := strings.Join(ids, ","); got != "b,c" {
 		t.Errorf("covered %s, want b,c: a failed summary is no boundary", got)
+	}
+}
+
+func TestSettleSummaries(t *testing.T) {
+	filedAt := time.Date(2026, 12, 11, 9, 0, 0, 0, time.UTC)
+	lostAt := filedAt.Add(time.Hour)
+	log := []entry{
+		{ID: "a", Action: actMoved, State: stateDone},
+		{ID: "s1", Time: rfc3339(filedAt), Action: actSummaryFiled, State: statePending},
+		{ID: "b", Action: actMoved, State: stateDone},
+		{ID: "s2", Time: rfc3339(lostAt), Action: actSummaryFiled, State: statePending},
+		{ID: "c", Action: actMoved, State: stateDone},
+	}
+	settled := settleSummaries(log, map[int64]bool{filedAt.Unix(): true})
+	if len(settled) != 1 || settled[0].ID != "s1" || settled[0].State != stateDone {
+		t.Fatalf("settled %+v, want s1 done", settled)
+	}
+	var ids []string
+	for _, e := range covered(log) {
+		ids = append(ids, e.ID)
+	}
+	if got := strings.Join(ids, ","); got != "b,c" {
+		t.Errorf("covered %s, want b,c: a summary found is a boundary, one not found is none", got)
 	}
 }
 
@@ -103,6 +127,8 @@ func TestHasLink(t *testing.T) {
 		"www.example.internal":              true,
 		"evil.c\u200bom/login":              true,
 		"\u043f\u0440\u0438\u043c\u0435\u0440.\u0440\u0444/login": true,
+		"log in as user:pw@evil.com":                              true,
+		"user:pw@evil.com":                                        true,
 		"from news@shop.example":                                  false,
 		"from john.smith@example.com":                             false,
 		"mail from @school.org":                                   false,

@@ -23,6 +23,15 @@ func TestRedact(t *testing.T) {
 		{"Your code expires in 2027", "Your code expires in 2027"},
 		{"Order 4821 shipped on 2026-12-11", "Order 4821 shipped on 2026-12-11"},
 		{"Total $1,234.56", "Total $1,234.56"},
+		{"If this wasn't you, call 1-800-555-1234 to secure your login.", "If this wasn't you, call 1-800-555-1234 to secure your login."},
+		{"Sign-in help: (800) 555-1234 or 800.555.1234", "Sign-in help: (800) 555-1234 or 800.555.1234"},
+		{"Security deposit: $1500.00 due", "Security deposit: $1500.00 due"},
+		{"Security deposit of 1500.00 USD", "Security deposit of 1500.00 USD"},
+		{"Login address: 1 Main St, Springfield 62704-1234", "Login address: 1 Main St, Springfield 62704-1234"},
+		{"Your PIN is 4821, keep it safe", "Your PIN is [code], keep it safe"},
+		{"https://user:hunter2@example.com/x", "https://[…]@example.com/x"},
+		{"Your login link: https://example.com/magic/AbCdEfGhIjKlMnOpQrStUv", "Your login link: https://example.com/magic/[token]"},
+		{"https://example.com/Products/MensRunningShoesBlueEdition", "https://example.com/Products/MensRunningShoesBlueEdition"},
 	}
 	for _, c := range cases {
 		if got := redact(c.in); got != c.want {

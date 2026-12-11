@@ -4,6 +4,7 @@ import (
 	"regexp"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 // redact masks secrets in mail text before it leaves the server: one-time codes, card numbers,
@@ -31,10 +32,11 @@ var (
 	// reCode finds a short number that could be a one-time code: 4 to 8 digits, or two groups of
 	// 3 or 4 digits split by a space or a dash.
 	reCode = regexp.MustCompile(`\b(?:\d{4,8}|\d{3,4}[ -]\d{3,4})\b`)
-	// rePhone and reZip are written forms of numbers that are not secrets: a North American
-	// phone number with separators, and a ZIP+4 code.
-	rePhone = regexp.MustCompile(`^(?:1[ -])?\d{3}[ -]\d{3}[ -]\d{4}$`)
-	reZip   = regexp.MustCompile(`^\d{5}-\d{4}$`)
+	// reNotSecret finds written forms of numbers that are not secrets: a North American phone
+	// number with separators, the area code in parentheses or not, and a ZIP+4 code.
+	reNotSecret = regexp.MustCompile(`(?:\b(?:1[ .-])?\d{3}[ .-]|\(\d{3}\) ?)\d{3}[ .-]\d{4}\b|\b\d{5}-\d{4}\b`)
+	// reAmountAfter is what follows the digits of an amount: decimals or thousands.
+	reAmountAfter = regexp.MustCompile(`^[.,]\d`)
 	// reCodeWord finds a word that names a one-time code.
 	reCodeWord = regexp.MustCompile(`(?i)\b(?:code|codes|otp|passcode|pin|verification|verify|one[- ]time|2fa|mfa|two[- ]factor|security|sign[- ]in|login|log[- ]in|authenticat\w*)\b`)
 )
@@ -43,15 +45,16 @@ var (
 const codeWindow = 40
 
 // redactCodes masks short numbers that stand near a code word, such as "Your code is 123456"
-// or "482 913 is your verification code".
+// or "482 913 is your verification code". Phone numbers, ZIP+4 codes and amounts stay.
 func redactCodes(s string) string {
 	words := reCodeWord.FindAllStringIndex(s, -1)
 	if len(words) == 0 {
 		return s
 	}
-	near := func(start, end int) bool {
-		for _, w := range words {
-			if w[1] >= start-codeWindow && w[0] <= end+codeWindow {
+	keep := reNotSecret.FindAllStringIndex(s, -1)
+	near := func(spans [][]int, start, end, window int) bool {
+		for _, w := range spans {
+			if w[1] >= start-window && w[0] <= end+window {
 				return true
 			}
 		}
@@ -60,7 +63,8 @@ func redactCodes(s string) string {
 	var b strings.Builder
 	last := 0
 	for _, m := range reCode.FindAllStringIndex(s, -1) {
-		if !near(m[0], m[1]) || isYear(s[m[0]:m[1]]) || strings.HasSuffix(s[:m[0]], "••") {
+		if !near(words, m[0], m[1], codeWindow) || near(keep, m[0]+1, m[1]-1, 0) ||
+			isYear(s[m[0]:m[1]]) || isAmount(s, m[0], m[1]) || strings.HasSuffix(s[:m[0]], "••") {
 			continue
 		}
 		b.WriteString(s[last:m[0]])
@@ -72,6 +76,13 @@ func redactCodes(s string) string {
 	}
 	b.WriteString(s[last:])
 	return b.String()
+}
+
+// isAmount reports whether the number at s[start:end] is a sum of money: a currency sign before
+// it, or decimals or thousands after it.
+func isAmount(s string, start, end int) bool {
+	r, _ := utf8.DecodeLastRuneInString(s[:start])
+	return strings.ContainsRune("$€£¥", r) || reAmountAfter.MatchString(s[end:])
 }
 
 // isYear reports whether v is a plausible year, which "valid until 2027" should keep.
@@ -88,7 +99,7 @@ func redactNumber(v string) string {
 		}
 		return -1
 	}, v)
-	if rePhone.MatchString(v) || reZip.MatchString(v) {
+	if loc := reNotSecret.FindStringIndex(v); loc != nil && loc[0] == 0 && loc[1] == len(v) {
 		return v
 	}
 	last4 := digits[len(digits)-4:]
@@ -134,6 +145,9 @@ func redactURL(u string) string {
 	}
 	scheme, rest, _ := strings.Cut(u, "://")
 	host, path, hasPath := strings.Cut(rest, "/")
+	if i := strings.LastIndexByte(host, '@'); i >= 0 {
+		host = "[…]" + host[i:] // a user name and password
+	}
 	if hasPath {
 		segs := strings.Split(path, "/")
 		for i, seg := range segs {
@@ -150,20 +164,24 @@ func redactURL(u string) string {
 	return out + trail
 }
 
-// looksLikeToken reports whether a path segment is long and mixes letters with digits, as
-// random tokens do and words and slugs mostly do not.
+// looksLikeToken reports whether a path segment is long and either mixes letters with digits or
+// mixes upper and lower case throughout, as random tokens do and words, slugs and CamelCase
+// titles mostly do not.
 func looksLikeToken(seg string) bool {
 	if len(seg) < 20 {
 		return false
 	}
-	var letters, digits int
+	var upper, lower, digits int
 	for _, r := range seg {
 		switch {
 		case r >= '0' && r <= '9':
 			digits++
+		case unicode.IsUpper(r):
+			upper++
 		case unicode.IsLetter(r):
-			letters++
+			lower++
 		}
 	}
-	return letters > 0 && digits >= 3
+	letters := upper + lower
+	return letters > 0 && (digits >= 3 || upper*4 >= letters && lower*4 >= letters)
 }
