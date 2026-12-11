@@ -9,10 +9,11 @@ import (
 	"github.com/kspears/postbox/internal/render"
 )
 
-// Body length limits, in characters (spec, "Tools").
+// Body length limits, in characters (spec, "Tools"). Kept small so a read sends no more of a
+// mailbox than triage needs; truncated bodies are read on with uid and offset.
 const (
-	bodyLimit  = 20_000
-	totalLimit = 40_000
+	bodyLimit  = 4_000
+	totalLimit = 16_000
 )
 
 // bodyText is a message body as plain text, without what Postbox's rendering would hide from a

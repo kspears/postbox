@@ -104,7 +104,7 @@ func isKept(folder string, flags []imap.Flag) bool {
 // in Sent answers.
 func conversationOut(folder string, c pbmail.Conversation, answered map[string]bool) convOut {
 	out := convOut{
-		ID: c.ID, UIDs: c.UIDs, Subject: c.Subject, Participants: c.Participants, Snippet: c.Snippet,
+		ID: c.ID, UIDs: c.UIDs, Subject: redact(c.Subject), Participants: c.Participants, Snippet: redact(c.Snippet),
 		Date: rfc3339(c.Date), Count: c.Count, Unread: c.Unread, Flagged: c.Flagged,
 		Attachments: c.Attachments, KeptUIDs: []imap.UID{},
 	}
@@ -297,6 +297,7 @@ type messageOut struct {
 	Attachments    []attachmentOut `json:"attachments"`
 	Body           string          `json:"body"`
 	Truncated      bool            `json:"truncated,omitempty"`
+	QuoteOmitted   bool            `json:"quote_omitted,omitempty"`
 	BodyOmitted    bool            `json:"body_omitted,omitempty"`
 }
 
@@ -350,11 +351,11 @@ func (h *Handler) readConversation(ctx context.Context, s *session, in readArgs)
 			m := msgs[i]
 			o := messageOut{
 				Folder: m.Folder, UID: m.UID, From: m.From, To: m.To, Cc: m.Cc,
-				Date: rfc3339(m.Date), Subject: m.Subject, Unread: m.Unread, Flagged: m.Flagged,
+				Date: rfc3339(m.Date), Subject: redact(m.Subject), Unread: m.Unread, Flagged: m.Flagged,
 				Kept: isKept(m.Folder, m.Flags), Attachments: []attachmentOut{},
 			}
 			for _, a := range m.Attachments {
-				o.Attachments = append(o.Attachments, attachmentOut{Name: a.Name, Type: a.Type, Size: a.Size})
+				o.Attachments = append(o.Attachments, attachmentOut{Name: redact(a.Name), Type: a.Type, Size: a.Size})
 			}
 			if target, _ := oneClick(headers[m.UID]); m.Folder == in.Folder && target != nil {
 				o.CanUnsubscribe = true
@@ -366,7 +367,13 @@ func (h *Handler) readConversation(ctx context.Context, s *session, in readArgs)
 				if err != nil && !errors.Is(err, pbmail.ErrNotFound) {
 					return err
 				}
-				o.Body, o.Truncated = cut(bodyText(source, html), in.Offset, min(bodyLimit, totalLimit-total))
+				text := bodyText(source, html)
+				// In a conversation, a reply's quote of earlier messages repeats what the result
+				// already holds; the oldest message keeps its quote, which may be all there is.
+				if in.ID != 0 && i > 0 {
+					text, o.QuoteOmitted = stripQuoted(text)
+				}
+				o.Body, o.Truncated = cut(redact(text), in.Offset, min(bodyLimit, totalLimit-total))
 				total += len([]rune(o.Body))
 			}
 			out.Messages[i] = o
