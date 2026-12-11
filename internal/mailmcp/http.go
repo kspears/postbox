@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -56,6 +57,8 @@ type Handler struct {
 	locks    locks
 	unsub    *unsubscriber
 	mcp      http.Handler
+	// prepared holds the mailboxes whose server's folder prepare has made sure of.
+	prepared sync.Map
 }
 
 func (h *Handler) now() time.Time { return h.clock.Now() }
@@ -125,7 +128,10 @@ func (h *Handler) signIn(ctx context.Context, s *session) string {
 	}
 	// Apart from the request, so a caller that gives up before dovecot answers is still
 	// counted: dovecot received the login either way. Pool.Do bounds how long it waits.
-	err := h.pool.Do(context.WithoutCancel(ctx), s.account(), func(*pbmail.Conn) error { return nil })
+	err := h.pool.Do(context.WithoutCancel(ctx), s.account(), func(c *pbmail.Conn) error {
+		h.prepare(c, s)
+		return nil
+	})
 	switch {
 	case err == nil:
 		a.done(signedIn)
@@ -137,6 +143,22 @@ func (h *Handler) signIn(ctx context.Context, s *session) string {
 		a.done(noAnswer)
 		return "unreachable"
 	}
+}
+
+// prepare makes the server's folder at a mailbox's first sign-in since start, not at its first
+// write: mail apps such as Apple Mail rescan the folder list only now and then, so a folder made
+// later, in the middle of a cleanup, stays hidden there for a while. It also mends a missing
+// subscription. A failure is logged and tried again at the next sign-in; the writes make the
+// folder themselves either way.
+func (h *Handler) prepare(c *pbmail.Conn, s *session) {
+	if _, done := h.prepared.Load(s.mailbox); done {
+		return
+	}
+	if err := c.EnsureFolder(h.cfg.Folder); err != nil {
+		h.logf(s.caller, s.mailbox, "prepare folder", err.Error())
+		return
+	}
+	h.prepared.Store(s.mailbox, struct{}{})
 }
 
 func (s *session) account() pbmail.Account {

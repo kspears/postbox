@@ -5,7 +5,9 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -158,5 +160,58 @@ func TestHealthz(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode != 200 || string(b) != "ok" {
 		t.Errorf("%d %q", resp.StatusCode, b)
+	}
+}
+
+// folderHandler serves the handler in front of a scripted IMAP server whose LIST for the
+// server's folder answers list, and records every CREATE and SUBSCRIBE.
+func folderHandler(t *testing.T, list string) (*httptest.Server, func() []string) {
+	t.Helper()
+	var mu sync.Mutex
+	var seen []string
+	addr := mailtest.Listen(t, "* OK ready\r\n", func(tag, verb, line string) (string, bool) {
+		switch verb {
+		case "LOGOUT":
+			return "* BYE\r\n" + tag + " OK\r\n", true
+		case "LIST":
+			return list + tag + " OK\r\n", false
+		case "CREATE", "SUBSCRIBE":
+			mu.Lock()
+			seen = append(seen, strings.TrimPrefix(line, tag+" "))
+			mu.Unlock()
+		}
+		return tag + " OK\r\n", false
+	})
+	clk := &clock.Clock{}
+	server := &pbmail.Server{IMAPAddr: addr, TLS: &tls.Config{InsecureSkipVerify: true}}
+	pool := pbmail.NewPairPool(t.Context(), server, clk.Now, "postbox-mcp")
+	srv := httptest.NewServer(NewHandler(t.Context(), Config{Folder: DefaultFolder}, pool, clk))
+	t.Cleanup(srv.Close)
+	return srv, func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(seen)
+	}
+}
+
+func TestSignInPreparesTheFolder(t *testing.T) {
+	tests := []struct {
+		name, list string
+		want       []string
+	}{
+		{"missing", "", []string{`CREATE "Claude"`, `SUBSCRIBE "Claude"`}},
+		{"not subscribed", "* LIST () \"/\" Claude\r\n", []string{`SUBSCRIBE "Claude"`}},
+		{"subscribed", "* LIST (\\Subscribed) \"/\" Claude\r\n", nil},
+	}
+	for _, tt := range tests {
+		srv, seen := folderHandler(t, tt.list)
+		for range 2 {
+			if status, _ := post(t, srv.URL+"/mcp/a@example.test", "Bearer "+goodPW); status != 200 {
+				t.Fatalf("%s: sign-in %d", tt.name, status)
+			}
+		}
+		if got := seen(); !slices.Equal(got, tt.want) {
+			t.Errorf("%s: %q, want %q (once, not again at the second sign-in)", tt.name, got, tt.want)
+		}
 	}
 }
