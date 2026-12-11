@@ -30,24 +30,36 @@ func redact(s string) string {
 const datePlaceholder = "\uE000"
 
 // setDatesAside replaces each date, and the time after it, with datePlaceholder, returning the
-// dates in order. Text that already holds the placeholder is left as it is.
+// dates in order. Text that already holds the placeholder is left as it is. Dates are safe to
+// set aside because a four-digit year and a colon close them off from any longer number; a
+// phone or ZIP+4 code is not set aside the same way, as its pattern also matches the front of
+// a longer account number.
 func setDatesAside(s string) (string, []string) {
 	if strings.Contains(s, datePlaceholder) {
 		return s, nil
 	}
-	dates := reDate.FindAllString(s, -1)
-	if len(dates) == 0 {
-		return s, nil
-	}
-	return reDate.ReplaceAllLiteralString(s, datePlaceholder), dates
+	var dates []string
+	s = reDate.ReplaceAllStringFunc(s, func(d string) string {
+		dates = append(dates, d)
+		return datePlaceholder
+	})
+	return s, dates
 }
 
 // putDatesBack undoes setDatesAside.
 func putDatesBack(s string, dates []string) string {
-	for _, d := range dates {
-		s = strings.Replace(s, datePlaceholder, d, 1)
+	if len(dates) == 0 {
+		return s
 	}
-	return s
+	parts := strings.Split(s, datePlaceholder)
+	var b strings.Builder
+	for i, p := range parts {
+		if i > 0 {
+			b.WriteString(dates[i-1])
+		}
+		b.WriteString(p)
+	}
+	return b.String()
 }
 
 var (
@@ -55,8 +67,7 @@ var (
 	reSSN = regexp.MustCompile(`\b\d{3}-\d{2}-\d{4}\b`)
 	// reDate finds a date with a four-digit year, written year first (2026-12-11) or day or month
 	// first (11-12-2026), and the time after it, if any (07:15, 7:15:37.123).
-	reDate = regexp.MustCompile(`\b(?:(?:19|20)\d{2}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])` +
-		`|(?:0?[1-9]|[12]\d|3[01])-(?:0?[1-9]|[12]\d|3[01])-(?:19|20)\d{2})` +
+	reDate = regexp.MustCompile(`\b(?:` + year + `-` + month + `-` + day + `|` + day + `-` + day + `-` + year + `)` +
 		`(?:[ T](?:[01]?\d|2[0-4]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?)?\b`)
 	// reDigits finds runs of digits, single spaces or dashes between them allowed, that could be
 	// a card or an account number.
@@ -65,15 +76,21 @@ var (
 	// 3 or 4 digits split by a space or a dash.
 	reCode = regexp.MustCompile(`\b(?:\d{4,8}|\d{3,4}[ -]\d{3,4})\b`)
 	// reNotSecret finds written forms of numbers that are not secrets: a North American phone
-	// number with separators, the area code in parentheses or not; a ZIP+4 code; an amount, led
-	// by a currency sign or written with thousands or one or two decimals. Codes joined by a
-	// comma or a dot ("12345678,23456789") are none of these. Dates are set aside before
-	// either rule runs (setDatesAside).
+	// number with separators, the area code in parentheses or not; a ZIP+4 code; and an amount,
+	// led by a currency sign or written with thousands or one or two decimals. Codes joined by
+	// a comma or a dot ("12345678,23456789") are none of these.
 	reNotSecret = regexp.MustCompile(notSecret)
 	// reNotSecretAll matches a whole string that reNotSecret would find.
 	reNotSecretAll = regexp.MustCompile(`^(?:` + notSecret + `)$`)
 	// reCodeWord finds a word that names a one-time code.
 	reCodeWord = regexp.MustCompile(`(?i)\b(?:code|codes|otp|passcode|pin|verification|verify|one[- ]time|2fa|mfa|two[- ]factor|security|sign[- ]in|login|log[- ]in|authenticat\w*)\b`)
+)
+
+// The parts of reDate. A year is one isYear keeps; a day-first date may put the month first.
+const (
+	year  = `(?:19|20)\d{2}`
+	month = `(?:0?[1-9]|1[0-2])`
+	day   = `(?:0?[1-9]|[12]\d|3[01])`
 )
 
 const notSecret = `(?:\b(?:1[ .-])?\d{3}[ .-]|\(\d{3}\) ?)\d{3}[ .-]\d{4}\b` +
