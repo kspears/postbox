@@ -572,6 +572,10 @@ func (h *Handler) activity(ctx context.Context, s *session, in activityArgs) (an
 	if log == nil {
 		log = []entry{}
 	}
+	// The log keeps subjects as they were; what the model reads is redacted like any mail text.
+	for i := range log {
+		log[i].Subject = redact(log[i].Subject)
+	}
 	return wrapped{map[string]any{"entries": log, "more": more}}, nil
 }
 

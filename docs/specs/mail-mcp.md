@@ -304,9 +304,35 @@ and `body`.
   looked up by selector, so the work grows with the body's size, never with rules times
   elements or selectors times declarations: a crafted style sheet cannot hold the server's
   CPU. `snippet` is Postbox's own. Remote content is never fetched.
-- One body is cut at 20,000 characters with `truncated: true`; `uid` and `offset` read on.
-- Bodies are given newest message first until 40,000 characters in total. Older messages come
+- In a conversation read, every message but the oldest leaves out the earlier messages it
+  quotes, which the result already holds: each run of lines starting `>` (an HTML
+  `blockquote` included) becomes the line `> [quoted text omitted]`, the "On <date>, <person>
+  wrote:" line above a trailing run goes with it, and an Outlook-style `-----Original
+  Message-----` line or `From:` / `Sent:` or `Date:` / `Subject:` header block cuts the body
+  there when the message has text of its own above it. Such a message carries
+  `quote_omitted: true`; reading it alone with `uid` gives the whole body. The oldest message
+  keeps its quote, which may be all there is of an earlier message.
+- One body is cut at 4,000 characters with `truncated: true`; `uid` and `offset` read on.
+- Bodies are given newest message first until 16,000 characters in total. Older messages come
   with `body_omitted: true` and are read one at a time with `uid`.
+
+Mail text a result carries is redacted on the server before it leaves: bodies, snippets,
+subjects (in `activity` too) and attachment names. The mailbox, the activity log, summaries
+and drafts keep the original. Redaction is best effort:
+
+- A one-time code, 4 to 8 digits or two groups of 3 or 4, within 40 characters of a word such
+  as code, OTP, passcode, PIN, verification, security, sign-in or login, becomes `[code]`;
+  a year (19xx or 20xx) is kept.
+- A run of 13 to 19 digits, spaces or dashes allowed between them, that passes the Luhn check
+  becomes `[card ••1234]`, keeping the last four.
+- `###-##-####` becomes `[ssn]`.
+- Any other run of 9 or more digits becomes `[number ••1234]`, except a North American phone
+  number written with separators and a ZIP+4 code.
+- A link loses its query and fragment, written `?[…]`, and a path segment of 20 or more
+  characters that mixes letters with at least 3 digits becomes `[token]`. Unsubscribe reads
+  headers, not body links, so it is unaffected.
+
+`offset` counts characters of the redacted text, so reading on lines up with what was read.
 
 Paging: a page boundary never skips a conversation because conversations on earlier pages were
 moved in between. Postbox's own cursor, which falls back to a count of conversations shown,
@@ -846,7 +872,9 @@ Live, by hand, after the deploy:
 | Recognising the server's messages | IMAP keywords only | Inbound mail can forge a subject, not a keyword | agent default |
 | Finding a message to restore | By recorded folder and UID, never `Message-ID` | A `Message-ID` can be missing, repeated or copied | agent default |
 | `replied` | `\Answered`, or a message in Sent | The server does not know the owner's aliases | agent default |
-| Body length | 20,000 characters a message, 40,000 a call | Keeps one thread from flooding a conversation | agent default |
+| Body length | 4,000 characters a message, 16,000 a call (changed 2026-12-11 from 20,000 and 40,000) | Sends no more of a mailbox than triage needs; `offset` reads on | Kevin, 2026-12-11 |
+| Quoted history | Left out of every message of a conversation read but the oldest | The result already holds the messages quoted | Kevin, 2026-12-11 |
+| Redaction | Codes, card, SSN and long numbers, link tokens, before any result leaves the server | Keeps secrets in mail out of the model by default; best effort | Kevin, 2026-12-11 |
 | Times | UTC everywhere | The server knows no owner's time zone | agent default |
 | Throttling | Postbox's figures, new code, by mailbox and by caller, known pairs exempt | Postbox's is bound to its database and browser sign-in | agent default |
 | Process logs | No subjects, senders or content | That record belongs in the mailbox, encrypted | agent default |
