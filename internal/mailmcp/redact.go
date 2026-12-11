@@ -30,23 +30,49 @@ func redact(s string) string {
 const datePlaceholder = "\uE000"
 
 // setDatesAside replaces each date, and the time after it, with datePlaceholder, returning the
-// dates in order. Text that already holds the placeholder is left as it is. Dates are safe to
-// set aside because a four-digit year and a colon close them off from any longer number; a
-// phone or ZIP+4 code is not set aside the same way, as its pattern also matches the front of
-// a longer account number.
+// dates in order. Text that already holds the placeholder is left as it is, and so is a date
+// that a dash joins to more digits ("5544-2012-01-15-9876"), which is likely part of a longer
+// number. Dates are safe to set aside because a four-digit year and a colon close them off
+// from any longer number; a phone or ZIP+4 code is not set aside the same way, as its pattern
+// also matches the front of a longer account number.
 func setDatesAside(s string) (string, []string) {
 	if strings.Contains(s, datePlaceholder) {
 		return s, nil
 	}
+	var b strings.Builder
 	var dates []string
-	s = reDate.ReplaceAllStringFunc(s, func(d string) string {
-		dates = append(dates, d)
-		return datePlaceholder
-	})
-	return s, dates
+	last := 0
+	for _, m := range reDate.FindAllStringIndex(s, -1) {
+		if joinedBefore(s[:m[0]]) || joinedAfter(s[m[1]:]) {
+			continue
+		}
+		b.WriteString(s[last:m[0]])
+		b.WriteString(datePlaceholder)
+		dates = append(dates, s[m[0]:m[1]])
+		last = m[1]
+	}
+	if dates == nil {
+		return s, nil
+	}
+	b.WriteString(s[last:])
+	return b.String(), dates
 }
 
-// putDatesBack undoes setDatesAside.
+// joinedBefore reports whether s ends in a digit and a dash; joinedAfter, whether s starts
+// with a dash and a digit.
+func joinedBefore(s string) bool {
+	n := len(s)
+	return n >= 2 && s[n-1] == '-' && isDigit(s[n-2])
+}
+
+func joinedAfter(s string) bool {
+	return len(s) >= 2 && s[0] == '-' && isDigit(s[1])
+}
+
+func isDigit(c byte) bool { return c >= '0' && c <= '9' }
+
+// putDatesBack undoes setDatesAside. No rule in between writes the placeholder, so each one
+// it finds is a date set aside.
 func putDatesBack(s string, dates []string) string {
 	if len(dates) == 0 {
 		return s
@@ -54,7 +80,7 @@ func putDatesBack(s string, dates []string) string {
 	parts := strings.Split(s, datePlaceholder)
 	var b strings.Builder
 	for i, p := range parts {
-		if i > 0 {
+		if i > 0 && i <= len(dates) {
 			b.WriteString(dates[i-1])
 		}
 		b.WriteString(p)

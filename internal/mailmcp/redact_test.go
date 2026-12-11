@@ -44,6 +44,8 @@ func TestRedact(t *testing.T) {
 		{"Your code 2026-12-11 07:15 is 482913", "Your code 2026-12-11 07:15 is [code]"},
 		{"Account 2026-12-11 07:15 000123456789", "Account 2026-12-11 07:15 [number ••6789]"},
 		{"Account 2026-13-45 12", "Account [number ••4512]"},
+		{"Account 5544-2012-01-15-9876", "Account [number ••9876]"},
+		{"Ref 12-11-10-2026-4455", "Ref [number ••4455]"},
 		{"Odd \uE000 2026-12-11 07 text", "Odd \uE000 [number ••1107] text"},
 	}
 	for _, c := range cases {
