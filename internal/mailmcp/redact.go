@@ -18,15 +18,46 @@ func redact(s string) string {
 		return s
 	}
 	s = reURL.ReplaceAllStringFunc(s, redactURL)
+	s, dates := setDatesAside(s)
 	s = reSSN.ReplaceAllString(s, "[ssn]")
 	s = reDigits.ReplaceAllStringFunc(s, redactNumber)
 	s = redactCodes(s)
+	return putDatesBack(s, dates)
+}
+
+// datePlaceholder stands in for a date while the number and code rules run. It has no digits,
+// so a date cannot join the numbers around it into one long run.
+const datePlaceholder = "\uE000"
+
+// setDatesAside replaces each date, and the time after it, with datePlaceholder, returning the
+// dates in order. Text that already holds the placeholder is left as it is.
+func setDatesAside(s string) (string, []string) {
+	if strings.Contains(s, datePlaceholder) {
+		return s, nil
+	}
+	dates := reDate.FindAllString(s, -1)
+	if len(dates) == 0 {
+		return s, nil
+	}
+	return reDate.ReplaceAllLiteralString(s, datePlaceholder), dates
+}
+
+// putDatesBack undoes setDatesAside.
+func putDatesBack(s string, dates []string) string {
+	for _, d := range dates {
+		s = strings.Replace(s, datePlaceholder, d, 1)
+	}
 	return s
 }
 
 var (
 	reURL = regexp.MustCompile(`(?i)\bhttps?://[^\s<>"'()\[\]]+`)
 	reSSN = regexp.MustCompile(`\b\d{3}-\d{2}-\d{4}\b`)
+	// reDate finds a date with a four-digit year, written year first (2026-12-11) or day or month
+	// first (11-12-2026), and the time after it, if any (07:15, 7:15:37.123).
+	reDate = regexp.MustCompile(`\b(?:(?:19|20)\d{2}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])` +
+		`|(?:0?[1-9]|[12]\d|3[01])-(?:0?[1-9]|[12]\d|3[01])-(?:19|20)\d{2})` +
+		`(?:[ T](?:[01]?\d|2[0-4]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?)?\b`)
 	// reDigits finds runs of digits, single spaces or dashes between them allowed, that could be
 	// a card or an account number.
 	reDigits = regexp.MustCompile(`\b\d(?:[ -]?\d){8,22}\b`)
@@ -35,9 +66,9 @@ var (
 	reCode = regexp.MustCompile(`\b(?:\d{4,8}|\d{3,4}[ -]\d{3,4})\b`)
 	// reNotSecret finds written forms of numbers that are not secrets: a North American phone
 	// number with separators, the area code in parentheses or not; a ZIP+4 code; an amount, led
-	// by a currency sign or written with thousands or one or two decimals; and an ISO date, with
-	// the hour when one follows ("2026-12-11 07:15", whose digits run together into ten). Codes
-	// joined by a comma or a dot ("12345678,23456789") are none of these.
+	// by a currency sign or written with thousands or one or two decimals. Codes joined by a
+	// comma or a dot ("12345678,23456789") are none of these. Dates are set aside before
+	// either rule runs (setDatesAside).
 	reNotSecret = regexp.MustCompile(notSecret)
 	// reNotSecretAll matches a whole string that reNotSecret would find.
 	reNotSecretAll = regexp.MustCompile(`^(?:` + notSecret + `)$`)
@@ -49,8 +80,7 @@ const notSecret = `(?:\b(?:1[ .-])?\d{3}[ .-]|\(\d{3}\) ?)\d{3}[ .-]\d{4}\b` +
 	`|\b\d{5}-\d{4}\b` +
 	`|[$€£¥]\d+(?:,\d{3})*(?:\.\d{1,2})?\b` +
 	`|\b\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?\b` +
-	`|\b\d+\.\d{1,2}\b` +
-	`|\b(?:19|20)\d{2}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])(?:[ T](?:[01]\d|2[0-3]))?\b`
+	`|\b\d+\.\d{1,2}\b`
 
 // codeWindow is how many characters either side of a short number a code word may stand.
 const codeWindow = 40
