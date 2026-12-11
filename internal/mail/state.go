@@ -87,14 +87,19 @@ func (c *Conn) AppendMessage(folder string, msg []byte, flags []imap.Flag, date 
 	return data.UID, data.UIDValidity, nil
 }
 
-// EnsureFolder creates and subscribes to the top-level folder name unless it exists.
+// EnsureFolder creates the top-level folder name unless it exists, and subscribes to it unless
+// it is subscribed. An existing folder is subscribed too, so one made before a subscribe went
+// through still shows in mail apps that list subscribed folders only.
 func (c *Conn) EnsureFolder(name string) error {
-	list, err := c.Client.List("", name, nil).Collect()
+	list, err := c.Client.List("", name, &imap.ListOptions{ReturnSubscribed: true}).Collect()
 	if err != nil {
 		return err
 	}
 	if len(list) > 0 {
-		return nil
+		if slices.Contains(list[0].Attrs, imap.MailboxAttrSubscribed) {
+			return nil
+		}
+		return c.Client.Subscribe(name).Wait()
 	}
 	if err := c.Client.Create(name, nil).Wait(); err != nil && !isAlreadyExists(err) {
 		return err

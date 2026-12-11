@@ -460,8 +460,11 @@ folder's name, and the server's folder's name.
 
 ### The server's folder
 
-Named by `POSTBOX_MCP_FOLDER`, created and subscribed the first time the server writes to a
-mailbox. It holds the cleanup instructions, activity log messages and older summaries. Mail of
+Named by `POSTBOX_MCP_FOLDER`, created and subscribed at a mailbox's first sign-in since the
+server started, and again by any write that finds it missing; a folder that exists unsubscribed
+is subscribed. Making it at sign-in rather than at the first write matters for mail apps that
+rescan the folder list only now and then (Apple Mail): a folder made in the middle of a cleanup
+stays hidden there until the next rescan. It holds the cleanup instructions, activity log messages and older summaries. Mail of
 the owner's that happens to be in a folder of that name carries none of the keywords and is
 never read or touched.
 
@@ -582,7 +585,8 @@ Moving:
 - The mail server stores keywords beyond a folder's first 26 in its index only, which the
   nightly backup leaves out. After a restore from backup, kept marks on such messages are
   lost.
-- The owner deletes the server's folder: it is created again at the next write. The
+- The owner deletes the server's folder: it is created again at the next write, or at the
+  next sign-in after a restart. The
   instructions are then empty and the daily count restarts.
 
 Summary:
