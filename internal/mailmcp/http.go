@@ -145,20 +145,39 @@ func (h *Handler) signIn(ctx context.Context, s *session) string {
 	}
 }
 
-// prepare makes the server's folder at a mailbox's first sign-in since start, not at its first
-// write: mail apps such as Apple Mail rescan the folder list only now and then, so a folder made
-// later, in the middle of a cleanup, stays hidden there for a while. It also mends a missing
-// subscription. A failure is logged and tried again at the next sign-in; the writes make the
-// folder themselves either way.
+// prepare makes the server's folder and the log's folder at a mailbox's first sign-in since
+// start, not at its first write: mail apps such as Apple Mail rescan the folder list only now
+// and then, so a folder made later, in the middle of a cleanup, stays hidden there for a while.
+// It also mends a missing subscription, and moves log messages written to the server's folder
+// before the log had its own into the log's folder. A failure is logged and tried again at the
+// next sign-in; the writes make the folders themselves either way, and the log is read from both.
 func (h *Handler) prepare(c *pbmail.Conn, s *session) {
 	if _, done := h.prepared.Load(s.mailbox); done {
 		return
 	}
-	if err := c.EnsureFolder(h.cfg.Folder); err != nil {
+	if err := h.prepareFolders(c); err != nil {
 		h.logf(s.caller, s.mailbox, "prepare folder", err.Error())
 		return
 	}
 	h.prepared.Store(s.mailbox, struct{}{})
+}
+
+func (h *Handler) prepareFolders(c *pbmail.Conn) error {
+	logFolder, err := h.logFolder(c)
+	if err != nil {
+		return err
+	}
+	for _, f := range []string{h.cfg.Folder, logFolder} {
+		if err := c.EnsureFolder(f); err != nil {
+			return err
+		}
+	}
+	old, err := c.WithFlag(h.cfg.Folder, kwLog, time.Time{}, time.Time{})
+	if err != nil || len(old) == 0 {
+		return err
+	}
+	_, err = c.Move(h.cfg.Folder, old, logFolder)
+	return err
 }
 
 func (s *session) account() pbmail.Account {

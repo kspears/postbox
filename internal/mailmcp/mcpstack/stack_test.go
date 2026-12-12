@@ -223,9 +223,16 @@ func TestListFolders(t *testing.T) {
 	roles := map[string]string{}
 	for _, f := range out.Folders {
 		roles[f.Name] = f.Role
-		if f.Name == "Claude" {
-			t.Error("the server's folder is listed")
+		if f.Name == "Claude" || f.Name == "Claude/Activity log" {
+			t.Errorf("the server's folder %s is listed", f.Name)
 		}
+	}
+	// test.sh wrote a log message to Claude; sign-in moved it to the log's folder.
+	if n := len(withSubject(t, "mcpfolders@example.test", "Claude", "Activity log: 2026-12-01")); n != 0 {
+		t.Errorf("%d log messages left in Claude after sign-in", n)
+	}
+	if n := len(withSubject(t, "mcpfolders@example.test", "Claude/Activity log", "Activity log: 2026-12-01")); n != 1 {
+		t.Errorf("%d log messages in Claude/Activity log after sign-in, want 1", n)
 	}
 	want := map[string]string{"INBOX": "inbox", "Drafts": "drafts", "Sent": "sent", "Junk": "junk", "Trash": "trash", "Archive": "archive"}
 	for name, role := range want {

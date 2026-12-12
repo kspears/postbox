@@ -90,7 +90,25 @@ func (e *entry) describe(m pbmail.Message) {
 	e.MessageID = m.MessageID()
 }
 
-// appendLog adds one log message holding entries to the server's folder, creating the folder
+// logFolderName is the folder inside the server's folder that holds the activity log, so the
+// instructions and summaries are not lost among log messages.
+const logFolderName = "Activity log"
+
+// logFolder is the full name of the log's folder.
+func (h *Handler) logFolder(c *pbmail.Conn) (string, error) {
+	delim, err := c.Delimiter()
+	return h.cfg.Folder + delim + logFolderName, err
+}
+
+// logFolders are the folders the log is read from, oldest writes first: the server's folder,
+// which held the log before it had its own folder and still does until prepare moves it, then
+// the log's folder.
+func (h *Handler) logFolders(c *pbmail.Conn) ([]string, error) {
+	folder, err := h.logFolder(c)
+	return []string{h.cfg.Folder, folder}, err
+}
+
+// appendLog adds one log message holding entries to the log's folder, creating the folder
 // the first time. JSON escapes every line break, so no value can start a line of its own.
 func (h *Handler) appendLog(c *pbmail.Conn, s *session, entries []entry) error {
 	if len(entries) == 0 {
@@ -105,37 +123,47 @@ func (h *Handler) appendLog(c *pbmail.Conn, s *session, entries []entry) error {
 		b.Write(line)
 		b.WriteByte('\n')
 	}
+	folder, err := h.logFolder(c)
+	if err != nil {
+		return err
+	}
 	now := h.now()
 	msg := plainMessage(s.mailbox, "Mail cleanup", "Activity log: "+now.UTC().Format(time.DateOnly), b.String(), now)
 	// Made first, not on a refused APPEND: a message over 4 KB is a synchronizing literal, and a
 	// refusal before it is sent does not come back as a missing folder.
-	if err := c.EnsureFolder(h.cfg.Folder); err != nil {
+	if err := c.EnsureFolder(folder); err != nil {
 		return err
 	}
-	_, _, err := c.AppendMessage(h.cfg.Folder, msg, []imap.Flag{kwLog, imap.FlagSeen}, now)
+	_, _, err = c.AppendMessage(folder, msg, []imap.Flag{kwLog, imap.FlagSeen}, now)
 	return err
 }
 
 // readLog returns the entries written from from until to, in the order they were written.
-// A missing server folder holds none.
+// A missing folder holds none.
 func (h *Handler) readLog(c *pbmail.Conn, from, to time.Time) ([]entry, error) {
-	// The mail server counts days in its own time zone; a day either side covers it, and the
-	// entries' own times decide.
-	uids, err := c.WithFlag(h.cfg.Folder, kwLog, from.AddDate(0, 0, -1), to.AddDate(0, 0, 2))
-	if pbmail.IsMissingFolder(err) {
-		return nil, nil
-	}
+	folders, err := h.logFolders(c)
 	if err != nil {
 		return nil, err
 	}
-	texts, err := c.Texts(h.cfg.Folder, uids)
-	if err != nil {
-		return nil, err
-	}
-	slices.Sort(uids)
-	bodies := make([][]byte, len(uids))
-	for i, uid := range uids {
-		bodies[i] = texts[uid]
+	var bodies [][]byte
+	for _, folder := range folders {
+		// The mail server counts days in its own time zone; a day either side covers it, and
+		// the entries' own times decide.
+		uids, err := c.WithFlag(folder, kwLog, from.AddDate(0, 0, -1), to.AddDate(0, 0, 2))
+		if pbmail.IsMissingFolder(err) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		texts, err := c.Texts(folder, uids)
+		if err != nil {
+			return nil, err
+		}
+		slices.Sort(uids)
+		for _, uid := range uids {
+			bodies = append(bodies, texts[uid])
+		}
 	}
 	return parseLog(bodies, from, to), nil
 }

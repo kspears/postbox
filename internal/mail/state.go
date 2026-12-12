@@ -87,7 +87,21 @@ func (c *Conn) AppendMessage(folder string, msg []byte, flags []imap.Flag, date 
 	return data.UID, data.UIDValidity, nil
 }
 
-// EnsureFolder creates the top-level folder name unless it exists, and subscribes to it unless
+// Delimiter returns the server's hierarchy delimiter, "/" when it names none.
+func (c *Conn) Delimiter() (string, error) {
+	data, err := c.Client.List("", "", nil).Collect()
+	if err != nil {
+		return "", err
+	}
+	for _, d := range data {
+		if d.Delim != 0 {
+			return string(d.Delim), nil
+		}
+	}
+	return "/", nil
+}
+
+// EnsureFolder creates the folder name unless it exists, and subscribes to it unless
 // it is subscribed. An existing folder is subscribed too, so one made before a subscribe went
 // through still shows in mail apps that list subscribed folders only.
 func (c *Conn) EnsureFolder(name string) error {

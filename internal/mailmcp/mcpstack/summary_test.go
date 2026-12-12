@@ -127,7 +127,7 @@ func TestFileSummary(t *testing.T) {
 	lost := fmt.Sprintf("From: test@example.test\r\nSubject: Activity log\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n"+
 		`{"id":%q,"time":%q,"action":"summary_filed","state":"pending"}`+"\r\n", filed.ID, filed.Time)
 	if err := pool.Do(t.Context(), acct, func(c *pbmail.Conn) error {
-		_, _, err := c.AppendMessage("Claude", []byte(lost), []imap.Flag{"$MailMCPLog", imap.FlagSeen}, time.Now())
+		_, _, err := c.AppendMessage("Claude/Activity log", []byte(lost), []imap.Flag{"$MailMCPLog", imap.FlagSeen}, time.Now())
 		return err
 	}); err != nil {
 		t.Fatal(err)

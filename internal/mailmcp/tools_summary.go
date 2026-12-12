@@ -226,32 +226,44 @@ const (
 // delete them.
 func (h *Handler) lastSummary(c *pbmail.Conn, now time.Time) (time.Time, bool, error) {
 	oldest := now.Add(-summaryWindow)
-	uids, err := c.WithFlag(h.cfg.Folder, kwLog, oldest.AddDate(0, 0, -1), time.Time{})
-	if pbmail.IsMissingFolder(err) {
-		return oldest, false, nil
-	}
+	folders, err := h.logFolders(c)
 	if err != nil {
 		return time.Time{}, false, err
 	}
-	dates, err := c.Dated(h.cfg.Folder, uids)
-	if err != nil {
-		return time.Time{}, false, err
-	}
-	byDay := map[time.Time][]imap.UID{}
-	for u, d := range dates {
-		byDay[dayStart(d)] = append(byDay[dayStart(d)], u)
-	}
-	days := slices.SortedFunc(maps.Keys(byDay), func(a, b time.Time) int { return b.Compare(a) })
-	for _, day := range days {
-		day := byDay[day]
-		slices.Sort(day)
-		texts, err := c.Texts(h.cfg.Folder, day)
+	byDay := map[time.Time]map[string][]imap.UID{}
+	for _, folder := range folders {
+		uids, err := c.WithFlag(folder, kwLog, oldest.AddDate(0, 0, -1), time.Time{})
+		if pbmail.IsMissingFolder(err) {
+			continue
+		}
 		if err != nil {
 			return time.Time{}, false, err
 		}
-		bodies := make([][]byte, len(day))
-		for i, u := range day {
-			bodies[i] = texts[u]
+		dates, err := c.Dated(folder, uids)
+		if err != nil {
+			return time.Time{}, false, err
+		}
+		for u, d := range dates {
+			day := dayStart(d)
+			if byDay[day] == nil {
+				byDay[day] = map[string][]imap.UID{}
+			}
+			byDay[day][folder] = append(byDay[day][folder], u)
+		}
+	}
+	days := slices.SortedFunc(maps.Keys(byDay), func(a, b time.Time) int { return b.Compare(a) })
+	for _, day := range days {
+		var bodies [][]byte
+		for _, folder := range folders {
+			uids := byDay[day][folder]
+			slices.Sort(uids)
+			texts, err := c.Texts(folder, uids)
+			if err != nil {
+				return time.Time{}, false, err
+			}
+			for _, u := range uids {
+				bodies = append(bodies, texts[u])
+			}
 		}
 		var last time.Time
 		for _, e := range parseLog(bodies, oldest, now.Add(24*time.Hour)) {
@@ -339,7 +351,8 @@ func (h *Handler) scanMovedBack(c *pbmail.Conn, now time.Time) ([]entry, []imap.
 }
 
 // tidy moves every earlier summary out of the Inbox to the server's folder, and to Trash every
-// summary there filed more than 30 days ago and every log message more than 180 days old.
+// summary there filed more than 30 days ago and every log message, in either log folder, more
+// than 180 days old.
 // latest is the summary just filed, or 0.
 func (h *Handler) tidy(c *pbmail.Conn, now time.Time, latest imap.UID, trash string) error {
 	earlier, err := c.WithFlag("INBOX", kwSummary, time.Time{}, time.Time{})
@@ -362,15 +375,20 @@ func (h *Handler) tidy(c *pbmail.Conn, now time.Time, latest imap.UID, trash str
 	if trash == "" {
 		return nil
 	}
+	logFolder, err := h.logFolder(c)
+	if err != nil {
+		return err
+	}
 	for _, old := range []struct {
-		flag imap.Flag
-		keep time.Duration
-	}{{kwSummary, summaryKeep}, {kwLog, logKeep}} {
+		folder string
+		flag   imap.Flag
+		keep   time.Duration
+	}{{h.cfg.Folder, kwSummary, summaryKeep}, {h.cfg.Folder, kwLog, logKeep}, {logFolder, kwLog, logKeep}} {
 		cutoff := now.Add(-old.keep)
 		// BEFORE counts whole days on the server; a day's margin, then the exact dates decide.
-		uids, err := c.WithFlag(h.cfg.Folder, old.flag, time.Time{}, cutoff.Add(24*time.Hour))
+		uids, err := c.WithFlag(old.folder, old.flag, time.Time{}, cutoff.Add(24*time.Hour))
 		if pbmail.IsMissingFolder(err) {
-			return nil
+			continue
 		}
 		if err != nil {
 			return err
@@ -378,7 +396,7 @@ func (h *Handler) tidy(c *pbmail.Conn, now time.Time, latest imap.UID, trash str
 		if len(uids) == 0 {
 			continue
 		}
-		dates, err := c.Dated(h.cfg.Folder, uids)
+		dates, err := c.Dated(old.folder, uids)
 		if err != nil {
 			return err
 		}
@@ -389,7 +407,7 @@ func (h *Handler) tidy(c *pbmail.Conn, now time.Time, latest imap.UID, trash str
 			}
 		}
 		if len(due) > 0 {
-			if _, err := c.Move(h.cfg.Folder, due, trash); err != nil {
+			if _, err := c.Move(old.folder, due, trash); err != nil {
 				return err
 			}
 		}

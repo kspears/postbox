@@ -162,8 +162,9 @@ removes mail that has been in Trash for 180 days.
 | `activity` | Reads the log. |
 | `file_summary` | Files a "Cleanup summary" in the Inbox. |
 
-The server keeps its log, the instructions and old summaries in a folder of its own, `Claude`,
-which its tools cannot read or change except through `activity` and the instructions tools.
+The server keeps the instructions and old summaries in a folder of its own, `Claude`, and its
+log in `Claude/Activity log`. Its tools cannot read or change either except through `activity`
+and the instructions tools.
 Mail the owner moves back into the Inbox after a cleanup is marked kept: the server never moves
 it again, and the next summary lists it so Claude can learn from the correction.
 

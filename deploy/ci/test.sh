@@ -238,6 +238,10 @@ for n in 1 2; do
 		docker compose exec -T dovecot doveadm save -u mcpfolders@example.test -m INBOX
 done
 docker compose exec -T dovecot doveadm flags add -u mcpfolders@example.test '\Seen' mailbox INBOX uid 1
+# A log message written before the log had its own folder, which sign-in must move there.
+printf 'From: mcpfolders@example.test\r\nSubject: Activity log: 2026-12-01\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n{"id":"20261201-aaaaaaaaaa","time":"2026-12-01T00:00:00Z","action":"folder_created","state":"done"}\r\n' |
+	docker compose exec -T dovecot doveadm save -u mcpfolders@example.test -m Claude
+docker compose exec -T dovecot doveadm flags add -u mcpfolders@example.test '$MailMCPLog' mailbox Claude all
 mcp_test() {
 	docker compose run --rm -T -e MCP_URL=http://postbox-mcp:8080 -e MCP_LIMIT_URL=http://postbox-mcp-limited:8080 \
 		-e MCP_FORM_PW -e MCP_THROTTLE_PW -e MCP_SHARED_PW1 -e MCP_SHARED_PW2 -e MCP_FOLDERS_PW \
