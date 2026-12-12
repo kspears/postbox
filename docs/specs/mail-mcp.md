@@ -522,7 +522,8 @@ Messages carrying `$MailMCPLog`, subject "Activity log: <YYYY-MM-DD>", one plain
 in the "Activity log" folder inside the server's folder, the only place the log is read from.
 Log messages written before the log had its own folder sit in the server's folder: before the
 first logged action for a mailbox since start, under the same lock, the server moves them into
-the log's folder, and does not act until it has. Until then `activity` does not show them. A
+the log's folder, and does not act until it has: a failed move answers "Could not move the
+older activity log into its folder. Nothing was done; try again." Until then `activity` does not show them. A
 server older than this reads only the server's folder, so going back to one hides what was
 logged since.
 The log is append-only: the server adds messages and never rewrites or removes one. How many

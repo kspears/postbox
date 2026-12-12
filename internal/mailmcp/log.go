@@ -29,7 +29,10 @@ const (
 	stateFailed  = "failed"
 )
 
-const msgNoLog = "Could not write the activity log. Nothing was done."
+const (
+	msgNoLog    = "Could not write the activity log. Nothing was done."
+	msgNoOldLog = "Could not move the older activity log into its folder. Nothing was done; try again."
+)
 
 // entry is one line of the activity log. The last line for an id wins.
 type entry struct {
