@@ -29,7 +29,10 @@ const (
 	stateFailed  = "failed"
 )
 
-const msgNoLog = "Could not write the activity log. Nothing was done."
+const (
+	msgNoLog    = "Could not write the activity log. Nothing was done."
+	msgNoOldLog = "Could not move the older activity log into its folder. Nothing was done; try again."
+)
 
 // entry is one line of the activity log. The last line for an id wins.
 type entry struct {
@@ -90,7 +93,54 @@ func (e *entry) describe(m pbmail.Message) {
 	e.MessageID = m.MessageID()
 }
 
-// appendLog adds one log message holding entries to the server's folder, creating the folder
+// logFolderName is the folder inside the server's folder that holds the activity log, so the
+// instructions and summaries are not lost among log messages.
+const logFolderName = "Activity log"
+
+// logFolder is the full name of the log's folder. It rests on the mail server's hierarchy
+// delimiter, which does not change, so it is worked out once.
+func (h *Handler) logFolder(c *pbmail.Conn) (string, error) {
+	if name := h.logName.Load(); name != nil {
+		return *name, nil
+	}
+	_, delim, err := c.FolderTree()
+	if err != nil {
+		return "", err
+	}
+	name := h.cfg.Folder + delim + logFolderName
+	h.logName.Store(&name)
+	return name, nil
+}
+
+// moveOldLog moves the log messages written to the server's folder before the log had a folder
+// of its own into the log's folder, once per mailbox since start. logged runs it under the
+// mailbox's lock before every logged action, so no entry is written before the older ones are
+// in place and the log is read from the log's folder alone.
+func (h *Handler) moveOldLog(c *pbmail.Conn, s *session) error {
+	if _, done := h.logMoved.Load(s.mailbox); done {
+		return nil
+	}
+	folder, err := h.logFolder(c)
+	if err != nil {
+		return err
+	}
+	old, err := c.WithFlag(h.cfg.Folder, kwLog, time.Time{}, time.Time{})
+	if err != nil && !pbmail.IsMissingFolder(err) {
+		return err
+	}
+	if len(old) > 0 {
+		if err := c.EnsureFolder(folder); err != nil {
+			return err
+		}
+		if _, err := c.Move(h.cfg.Folder, old, folder); err != nil {
+			return err
+		}
+	}
+	h.logMoved.Store(s.mailbox, struct{}{})
+	return nil
+}
+
+// appendLog adds one log message holding entries to the log's folder, creating the folder
 // the first time. JSON escapes every line break, so no value can start a line of its own.
 func (h *Handler) appendLog(c *pbmail.Conn, s *session, entries []entry) error {
 	if len(entries) == 0 {
@@ -105,30 +155,38 @@ func (h *Handler) appendLog(c *pbmail.Conn, s *session, entries []entry) error {
 		b.Write(line)
 		b.WriteByte('\n')
 	}
+	folder, err := h.logFolder(c)
+	if err != nil {
+		return err
+	}
 	now := h.now()
 	msg := plainMessage(s.mailbox, "Mail cleanup", "Activity log: "+now.UTC().Format(time.DateOnly), b.String(), now)
 	// Made first, not on a refused APPEND: a message over 4 KB is a synchronizing literal, and a
 	// refusal before it is sent does not come back as a missing folder.
-	if err := c.EnsureFolder(h.cfg.Folder); err != nil {
+	if err := c.EnsureFolder(folder); err != nil {
 		return err
 	}
-	_, _, err := c.AppendMessage(h.cfg.Folder, msg, []imap.Flag{kwLog, imap.FlagSeen}, now)
+	_, _, err = c.AppendMessage(folder, msg, []imap.Flag{kwLog, imap.FlagSeen}, now)
 	return err
 }
 
 // readLog returns the entries written from from until to, in the order they were written.
-// A missing server folder holds none.
+// A missing log folder holds none.
 func (h *Handler) readLog(c *pbmail.Conn, from, to time.Time) ([]entry, error) {
+	folder, err := h.logFolder(c)
+	if err != nil {
+		return nil, err
+	}
 	// The mail server counts days in its own time zone; a day either side covers it, and the
 	// entries' own times decide.
-	uids, err := c.WithFlag(h.cfg.Folder, kwLog, from.AddDate(0, 0, -1), to.AddDate(0, 0, 2))
+	uids, err := c.WithFlag(folder, kwLog, from.AddDate(0, 0, -1), to.AddDate(0, 0, 2))
 	if pbmail.IsMissingFolder(err) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	texts, err := c.Texts(h.cfg.Folder, uids)
+	texts, err := c.Texts(folder, uids)
 	if err != nil {
 		return nil, err
 	}

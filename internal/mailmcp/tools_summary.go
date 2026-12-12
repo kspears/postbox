@@ -226,14 +226,18 @@ const (
 // delete them.
 func (h *Handler) lastSummary(c *pbmail.Conn, now time.Time) (time.Time, bool, error) {
 	oldest := now.Add(-summaryWindow)
-	uids, err := c.WithFlag(h.cfg.Folder, kwLog, oldest.AddDate(0, 0, -1), time.Time{})
+	folder, err := h.logFolder(c)
+	if err != nil {
+		return time.Time{}, false, err
+	}
+	uids, err := c.WithFlag(folder, kwLog, oldest.AddDate(0, 0, -1), time.Time{})
 	if pbmail.IsMissingFolder(err) {
 		return oldest, false, nil
 	}
 	if err != nil {
 		return time.Time{}, false, err
 	}
-	dates, err := c.Dated(h.cfg.Folder, uids)
+	dates, err := c.Dated(folder, uids)
 	if err != nil {
 		return time.Time{}, false, err
 	}
@@ -245,7 +249,7 @@ func (h *Handler) lastSummary(c *pbmail.Conn, now time.Time) (time.Time, bool, e
 	for _, day := range days {
 		day := byDay[day]
 		slices.Sort(day)
-		texts, err := c.Texts(h.cfg.Folder, day)
+		texts, err := c.Texts(folder, day)
 		if err != nil {
 			return time.Time{}, false, err
 		}
@@ -362,15 +366,20 @@ func (h *Handler) tidy(c *pbmail.Conn, now time.Time, latest imap.UID, trash str
 	if trash == "" {
 		return nil
 	}
+	logFolder, err := h.logFolder(c)
+	if err != nil {
+		return err
+	}
 	for _, old := range []struct {
-		flag imap.Flag
-		keep time.Duration
-	}{{kwSummary, summaryKeep}, {kwLog, logKeep}} {
+		folder string
+		flag   imap.Flag
+		keep   time.Duration
+	}{{h.cfg.Folder, kwSummary, summaryKeep}, {logFolder, kwLog, logKeep}} {
 		cutoff := now.Add(-old.keep)
 		// BEFORE counts whole days on the server; a day's margin, then the exact dates decide.
-		uids, err := c.WithFlag(h.cfg.Folder, old.flag, time.Time{}, cutoff.Add(24*time.Hour))
+		uids, err := c.WithFlag(old.folder, old.flag, time.Time{}, cutoff.Add(24*time.Hour))
 		if pbmail.IsMissingFolder(err) {
-			return nil
+			continue
 		}
 		if err != nil {
 			return err
@@ -378,7 +387,7 @@ func (h *Handler) tidy(c *pbmail.Conn, now time.Time, latest imap.UID, trash str
 		if len(uids) == 0 {
 			continue
 		}
-		dates, err := c.Dated(h.cfg.Folder, uids)
+		dates, err := c.Dated(old.folder, uids)
 		if err != nil {
 			return err
 		}
@@ -389,7 +398,7 @@ func (h *Handler) tidy(c *pbmail.Conn, now time.Time, latest imap.UID, trash str
 			}
 		}
 		if len(due) > 0 {
-			if _, err := c.Move(h.cfg.Folder, due, trash); err != nil {
+			if _, err := c.Move(old.folder, due, trash); err != nil {
 				return err
 			}
 		}

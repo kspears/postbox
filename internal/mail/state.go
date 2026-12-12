@@ -87,16 +87,21 @@ func (c *Conn) AppendMessage(folder string, msg []byte, flags []imap.Flag, date 
 	return data.UID, data.UIDValidity, nil
 }
 
-// EnsureFolder creates the top-level folder name unless it exists, and subscribes to it unless
+// EnsureFolder creates the folder name unless it exists, and subscribes to it unless
 // it is subscribed. An existing folder is subscribed too, so one made before a subscribe went
-// through still shows in mail apps that list subscribed folders only.
+// through still shows in mail apps that list subscribed folders only. A name listed only as the
+// parent of a subfolder (\NonExistent or \Noselect) does not exist, and is created.
 func (c *Conn) EnsureFolder(name string) error {
 	list, err := c.Client.List("", name, &imap.ListOptions{ReturnSubscribed: true}).Collect()
 	if err != nil {
 		return err
 	}
-	if len(list) > 0 {
-		if slices.Contains(list[0].Attrs, imap.MailboxAttrSubscribed) {
+	i := slices.IndexFunc(list, func(d *imap.ListData) bool { return d.Mailbox == name })
+	exists := i >= 0 && !slices.ContainsFunc(list[i].Attrs, func(a imap.MailboxAttr) bool {
+		return a == imap.MailboxAttrNonExistent || a == imap.MailboxAttrNoSelect
+	})
+	if exists {
+		if slices.Contains(list[i].Attrs, imap.MailboxAttrSubscribed) {
 			return nil
 		}
 		return c.Client.Subscribe(name).Wait()

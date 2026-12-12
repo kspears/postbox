@@ -163,8 +163,8 @@ func TestHealthz(t *testing.T) {
 	}
 }
 
-// folderHandler serves the handler in front of a scripted IMAP server whose LIST for the
-// server's folder answers list, and records every CREATE and SUBSCRIBE.
+// folderHandler serves the handler in front of a scripted IMAP server whose every LIST answers
+// list, and records every CREATE and SUBSCRIBE.
 func folderHandler(t *testing.T, list string) (*httptest.Server, func() []string) {
 	t.Helper()
 	var mu sync.Mutex
@@ -199,9 +199,14 @@ func TestSignInPreparesTheFolder(t *testing.T) {
 		name, list string
 		want       []string
 	}{
-		{"missing", "", []string{`CREATE "Claude"`, `SUBSCRIBE "Claude"`}},
-		{"not subscribed", "* LIST () \"/\" Claude\r\n", []string{`SUBSCRIBE "Claude"`}},
-		{"subscribed", "* LIST (\\Subscribed) \"/\" Claude\r\n", nil},
+		{"missing", "", []string{`CREATE "Claude"`, `SUBSCRIBE "Claude"`, `CREATE "Claude/Activity log"`, `SUBSCRIBE "Claude/Activity log"`}},
+		{"not subscribed", "* LIST () \"/\" Claude\r\n* LIST () \"/\" \"Claude/Activity log\"\r\n",
+			[]string{`SUBSCRIBE "Claude"`, `SUBSCRIBE "Claude/Activity log"`}},
+		{"subscribed", "* LIST (\\Subscribed) \"/\" Claude\r\n* LIST (\\Subscribed) \"/\" \"Claude/Activity log\"\r\n", nil},
+		// The owner deleted Claude and the server made the log's folder again, leaving Claude
+		// listed only as its parent.
+		{"only a parent", "* LIST (\\NonExistent \\Subscribed) \"/\" Claude\r\n* LIST (\\Subscribed) \"/\" \"Claude/Activity log\"\r\n",
+			[]string{`CREATE "Claude"`, `SUBSCRIBE "Claude"`}},
 	}
 	for _, tt := range tests {
 		srv, seen := folderHandler(t, tt.list)
