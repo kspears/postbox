@@ -34,7 +34,7 @@ const (
 )
 
 // logged runs a logged tool's body under the mailbox's lock, once the Inbox shows that the
-// app password may delete. The body runs apart from the request's cancellation, with a
+// app password may delete and older log messages are in the log's folder. The body runs apart from the request's cancellation, with a
 // deadline of its own: a caller that gives up mid-call must not leave a move with no final
 // log line.
 func (h *Handler) logged(ctx context.Context, s *session, body func(context.Context) (any, error)) (any, error) {
@@ -45,7 +45,10 @@ func (h *Handler) logged(ctx context.Context, s *session, body func(context.Cont
 	var state pbmail.FolderState
 	err := h.pool.Do(ctx, s.account(), func(c *pbmail.Conn) (err error) {
 		state, err = c.FolderState("INBOX")
-		return err
+		if err != nil || !state.CanDelete {
+			return err
+		}
+		return h.moveOldLog(c, s)
 	})
 	if err != nil {
 		return nil, err

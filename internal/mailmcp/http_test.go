@@ -200,8 +200,13 @@ func TestSignInPreparesTheFolder(t *testing.T) {
 		want       []string
 	}{
 		{"missing", "", []string{`CREATE "Claude"`, `SUBSCRIBE "Claude"`, `CREATE "Claude/Activity log"`, `SUBSCRIBE "Claude/Activity log"`}},
-		{"not subscribed", "* LIST () \"/\" Claude\r\n", []string{`SUBSCRIBE "Claude"`, `SUBSCRIBE "Claude/Activity log"`}},
-		{"subscribed", "* LIST (\\Subscribed) \"/\" Claude\r\n", nil},
+		{"not subscribed", "* LIST () \"/\" Claude\r\n* LIST () \"/\" \"Claude/Activity log\"\r\n",
+			[]string{`SUBSCRIBE "Claude"`, `SUBSCRIBE "Claude/Activity log"`}},
+		{"subscribed", "* LIST (\\Subscribed) \"/\" Claude\r\n* LIST (\\Subscribed) \"/\" \"Claude/Activity log\"\r\n", nil},
+		// The owner deleted Claude and the server made the log's folder again, leaving Claude
+		// listed only as its parent.
+		{"only a parent", "* LIST (\\NonExistent \\Subscribed) \"/\" Claude\r\n* LIST (\\Subscribed) \"/\" \"Claude/Activity log\"\r\n",
+			[]string{`CREATE "Claude"`, `SUBSCRIBE "Claude"`}},
 	}
 	for _, tt := range tests {
 		srv, seen := folderHandler(t, tt.list)

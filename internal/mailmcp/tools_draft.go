@@ -344,6 +344,10 @@ func (h *Handler) updateInstructions(ctx context.Context, s *session, in instruc
 			if err := h.limitCheck(c, now, "", 1, 0, 0); err != nil {
 				return err
 			}
+			// Made here, not by appendLog: the log's folder can exist without it.
+			if err := c.EnsureFolder(h.cfg.Folder); err != nil {
+				return err
+			}
 			if err := h.appendLog(c, s, []entry{e}); err != nil {
 				return userError(msgNoLog)
 			}

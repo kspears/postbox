@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -57,8 +58,12 @@ type Handler struct {
 	locks    locks
 	unsub    *unsubscriber
 	mcp      http.Handler
-	// prepared holds the mailboxes whose server's folder prepare has made sure of.
+	// prepared holds the mailboxes whose folders prepare has made sure of.
 	prepared sync.Map
+	// logMoved holds the mailboxes whose older log messages moveOldLog has moved.
+	logMoved sync.Map
+	// delim is the mail server's hierarchy delimiter, once known.
+	delim atomic.Pointer[string]
 }
 
 func (h *Handler) now() time.Time { return h.clock.Now() }
@@ -146,11 +151,10 @@ func (h *Handler) signIn(ctx context.Context, s *session) string {
 }
 
 // prepare makes the server's folder and the log's folder at a mailbox's first sign-in since
-// start, not at its first write: mail apps such as Apple Mail rescan the folder list only now
+// start, not at their first write: mail apps such as Apple Mail rescan the folder list only now
 // and then, so a folder made later, in the middle of a cleanup, stays hidden there for a while.
-// It also mends a missing subscription, and moves log messages written to the server's folder
-// before the log had its own into the log's folder. A failure is logged and tried again at the
-// next sign-in; the writes make the folders themselves either way, and the log is read from both.
+// It also mends a missing subscription. A failure is logged and tried again at the next
+// sign-in; the writes make the folders themselves either way.
 func (h *Handler) prepare(c *pbmail.Conn, s *session) {
 	if _, done := h.prepared.Load(s.mailbox); done {
 		return
@@ -167,17 +171,10 @@ func (h *Handler) prepareFolders(c *pbmail.Conn) error {
 	if err != nil {
 		return err
 	}
-	for _, f := range []string{h.cfg.Folder, logFolder} {
-		if err := c.EnsureFolder(f); err != nil {
-			return err
-		}
-	}
-	old, err := c.WithFlag(h.cfg.Folder, kwLog, time.Time{}, time.Time{})
-	if err != nil || len(old) == 0 {
+	if err := c.EnsureFolder(h.cfg.Folder); err != nil {
 		return err
 	}
-	_, err = c.Move(h.cfg.Folder, old, logFolder)
-	return err
+	return c.EnsureFolder(logFolder)
 }
 
 func (s *session) account() pbmail.Account {

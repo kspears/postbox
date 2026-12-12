@@ -227,12 +227,19 @@ func TestListFolders(t *testing.T) {
 			t.Errorf("the server's folder %s is listed", f.Name)
 		}
 	}
-	// test.sh wrote a log message to Claude; sign-in moved it to the log's folder.
-	if n := len(withSubject(t, "mcpfolders@example.test", "Claude", "Activity log: 2026-12-01")); n != 0 {
-		t.Errorf("%d log messages left in Claude after sign-in", n)
+	// test.sh wrote a log message to Claude; the first logged call moves it to the log's
+	// folder, where activity reads it.
+	if text, isErr := callText(t, cs, "file_summary", map[string]any{"note": "Moved the log."}); isErr {
+		t.Fatalf("file_summary: %s", text)
 	}
-	if n := len(withSubject(t, "mcpfolders@example.test", "Claude/Activity log", "Activity log: 2026-12-01")); n != 1 {
-		t.Errorf("%d log messages in Claude/Activity log after sign-in, want 1", n)
+	if n := len(withSubject(t, "mcpfolders@example.test", "Claude", "Activity log: old")); n != 0 {
+		t.Errorf("%d log messages left in Claude after a logged call", n)
+	}
+	if n := len(withSubject(t, "mcpfolders@example.test", "Claude/Activity log", "Activity log: old")); n != 1 {
+		t.Errorf("%d older log messages in Claude/Activity log after a logged call, want 1", n)
+	}
+	if !slices.ContainsFunc(activity(t, cs), func(e logEntry) bool { return strings.HasSuffix(e.ID, "-aaaaaaaaaa") }) {
+		t.Error("activity does not show the moved entry")
 	}
 	want := map[string]string{"INBOX": "inbox", "Drafts": "drafts", "Sent": "sent", "Junk": "junk", "Trash": "trash", "Archive": "archive"}
 	for name, role := range want {

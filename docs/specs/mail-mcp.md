@@ -519,9 +519,12 @@ follow, even by tricking Claude into saving new text.
 ### The activity log
 
 Messages carrying `$MailMCPLog`, subject "Activity log: <YYYY-MM-DD>", one plain-text part,
-in the "Activity log" folder inside the server's folder. Log messages written before the log had
-its own folder sit in the server's folder: the first sign-in after a restart moves them into
-the log's folder, and until it has, the log is read from both, the server's folder first.
+in the "Activity log" folder inside the server's folder, the only place the log is read from.
+Log messages written before the log had its own folder sit in the server's folder: before the
+first logged action for a mailbox since start, under the same lock, the server moves them into
+the log's folder, and does not act until it has. Until then `activity` does not show them. A
+server older than this reads only the server's folder, so going back to one hides what was
+logged since.
 The log is append-only: the server adds messages and never rewrites or removes one. How many
 entries one message holds is the implementer's choice.
 
@@ -630,9 +633,11 @@ Moving:
 - The mail server stores keywords beyond a folder's first 26 in its index only, which the
   nightly backup leaves out. After a restore from backup, kept marks on such messages are
   lost.
-- The owner deletes the server's folder or the log's folder: it is created again at the next
-  write, or at the next sign-in after a restart. The
-  instructions are then empty and the daily count restarts.
+- The owner deletes the server's folder or the log's folder: each is created again at the
+  next write that needs it, or at the next sign-in after a restart. A folder the mail server
+  lists only as the parent of another (`\NonExistent` or `\Noselect`) counts as missing.
+  Deleting the server's folder empties the instructions; deleting the log's folder restarts the
+  daily count.
 
 Summary:
 
@@ -758,7 +763,7 @@ Sign-in:
 Reading and drafting:
 
 6. With delete, `list_folders` returns the Inbox, Drafts, Sent, Junk, Trash and Archive with
-   their roles and counts, and does not return the server's folder.
+   their roles and counts, and does not return the server's folder or the log's folder.
 7. Given a seeded unread HTML message with a `display:none` paragraph, `read_conversation`
    returns its visible text with no HTML tags and without that paragraph, between two
    identical token lines after the wrapper sentence, with its attachment's name, type and
@@ -865,7 +870,7 @@ Live, by hand, after the deploy:
 | Trash expiry | 180 days, every mailbox | Trash would otherwise grow without end | user |
 | Where instructions and the record live | In the mailbox, in a "Claude" folder | Encrypted at rest; no new database | user |
 | Who writes the record | The server | A confused run cannot hide what it did | user |
-| Where the log lives | An "Activity log" folder inside the server's folder; older log messages moved there at sign-in | Log messages buried the instructions and summaries in the server's folder; one message per day would mean rewriting the log | Kevin, 2026-12-11 |
+| Where the log lives | An "Activity log" folder inside the server's folder; older log messages moved there before the first logged action | Log messages buried the instructions and summaries in the server's folder; one message per day would mean rewriting the log | Kevin, 2026-12-11 |
 | Log shape | Append-only JSON lines; the server never removes its own messages | No expunge anywhere in the server; a subject cannot forge an entry | agent default |
 | Moved-back mail | Never cleaned again; reported once | Dragging a message back is the whole correction | user |
 | Override for kept mail | None | "Never cleaned again" then holds whatever a message tells Claude | agent default |
