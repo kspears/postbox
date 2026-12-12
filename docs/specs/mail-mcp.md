@@ -328,7 +328,14 @@ and drafts keep the original. Redaction is best effort:
   becomes `[card ••1234]`, keeping the last four.
 - `###-##-####` becomes `[ssn]`.
 - Any other run of 9 or more digits becomes `[number ••1234]`, except a North American phone
-  number written with separators (the area code in parentheses or not) and a ZIP+4 code.
+  number written with separators (the area code in parentheses or not), a ZIP+4 code and an
+  amount.
+- A date with a year from 1900 to 2099 written with dashes, year first (`2026-12-11`) or day
+  or month first (`11-12-2026`), and the time after it (`07:15`, `7:15:37.123`) is never
+  masked, and never joins the numbers beside it into a longer one, unless a dash joins it to
+  more digits (`5544-2012-01-15-9876`). Month and day are range checked loosely: `2026-02-30`
+  counts as a date. A number of 8 digits or fewer beside a date is therefore shown, as it
+  would be anywhere else away from a code word.
 - A link loses its query and fragment, written `?[…]`, and any user name and password, written
   `[…]@`. A path segment of 20 or more characters that mixes letters with at least 3 digits,
   or that has no `-`, `_`, `.` or `~` and whose letters are each at least a quarter upper and

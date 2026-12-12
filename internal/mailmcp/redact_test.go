@@ -36,6 +36,17 @@ func TestRedact(t *testing.T) {
 		{"Your backup codes: 12345678,23456789,34567890", "Your backup codes: [code],[code],[code]"},
 		{"Your backup codes: 1234.5678 and 2345.6789", "Your backup codes: [code].[code] and [code].[code]"},
 		{"Security deposit: 1,500 due", "Security deposit: 1,500 due"},
+		{"Your secure link to Claude is here | 2026-12-11 07:15:37", "Your secure link to Claude is here | 2026-12-11 07:15:37"},
+		{"Updated 2026-12-11 7:15 PM", "Updated 2026-12-11 7:15 PM"},
+		{"Qty 1 2026-12-11", "Qty 1 2026-12-11"},
+		{"Date: 11-12-2026 07:15", "Date: 11-12-2026 07:15"},
+		{"Security alert 2026-12-11 07:15:37.123456+00:00", "Security alert 2026-12-11 07:15:37.123456+00:00"},
+		{"Your code 2026-12-11 07:15 is 482913", "Your code 2026-12-11 07:15 is [code]"},
+		{"Account 2026-12-11 07:15 000123456789", "Account 2026-12-11 07:15 [number ••6789]"},
+		{"Account 2026-13-45 12", "Account [number ••4512]"},
+		{"Account 5544-2012-01-15-9876", "Account [number ••9876]"},
+		{"Ref 12-11-10-2026-4455", "Ref [number ••4455]"},
+		{"Odd \uE000 2026-12-11 07 text", "Odd \uE000 [number ••1107] text"},
 	}
 	for _, c := range cases {
 		if got := redact(c.in); got != c.want {
