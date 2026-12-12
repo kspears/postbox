@@ -94,19 +94,19 @@ func (e *entry) describe(m pbmail.Message) {
 // instructions and summaries are not lost among log messages.
 const logFolderName = "Activity log"
 
-// logFolder is the full name of the log's folder. The hierarchy delimiter is the mail
-// server's and does not change, so it is asked for once.
+// logFolder is the full name of the log's folder. It rests on the mail server's hierarchy
+// delimiter, which does not change, so it is worked out once.
 func (h *Handler) logFolder(c *pbmail.Conn) (string, error) {
-	d := h.delim.Load()
-	if d == nil {
-		delim, err := c.Delimiter()
-		if err != nil {
-			return "", err
-		}
-		d = &delim
-		h.delim.Store(d)
+	if name := h.logName.Load(); name != nil {
+		return *name, nil
 	}
-	return h.cfg.Folder + *d + logFolderName, nil
+	_, delim, err := c.FolderTree()
+	if err != nil {
+		return "", err
+	}
+	name := h.cfg.Folder + delim + logFolderName
+	h.logName.Store(&name)
+	return name, nil
 }
 
 // moveOldLog moves the log messages written to the server's folder before the log had a folder

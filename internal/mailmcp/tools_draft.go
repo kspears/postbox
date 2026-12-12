@@ -344,7 +344,7 @@ func (h *Handler) updateInstructions(ctx context.Context, s *session, in instruc
 			if err := h.limitCheck(c, now, "", 1, 0, 0); err != nil {
 				return err
 			}
-			// Made here, not by appendLog: the log's folder can exist without it.
+			// The instructions are written to the server's folder; make sure of it.
 			if err := c.EnsureFolder(h.cfg.Folder); err != nil {
 				return err
 			}

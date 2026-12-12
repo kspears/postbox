@@ -62,8 +62,8 @@ type Handler struct {
 	prepared sync.Map
 	// logMoved holds the mailboxes whose older log messages moveOldLog has moved.
 	logMoved sync.Map
-	// delim is the mail server's hierarchy delimiter, once known.
-	delim atomic.Pointer[string]
+	// logName is the log's folder's full name, once known.
+	logName atomic.Pointer[string]
 }
 
 func (h *Handler) now() time.Time { return h.clock.Now() }
