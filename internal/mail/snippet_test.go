@@ -29,6 +29,13 @@ func TestSnippet(t *testing.T) {
 		{"html", "<html><head><style>p{}</style></head><body><p>Hello&nbsp;<b>there</b></p><script>x()</script></body></html>", part("html", "7bit", "utf-8"), "Hello there"},
 		{"html head cut off by the fetch", "<html><head><style>body{color:red} .a{margin:0}", part("html", "7bit", "utf-8"), ""},
 		{"html tag cut off by the fetch", "<body><p>Read this</p><a href=\"https://exa", part("html", "7bit", "utf-8"), "Read this"},
+		{"head ends at its own closing tag", "<html><head><title>Hi</title><style>p{}</style></head><body><p>Body text</p></body>", part("html", "7bit", "utf-8"), "Body text"},
+		{"outlook conditional comment", "<html><head><title></title><!--[if mso]><xml><o:PixelsPerInch>96</o:PixelsPerInch></xml><![endif]--><style>p{}", part("html", "7bit", "utf-8"), ""},
+		{"comment in the body", "<body><!--[if mso]><table><tr><td>mso only</td></tr></table><![endif]--><p>Shown</p>", part("html", "7bit", "utf-8"), "Shown"},
+		{"comment cut off by the fetch", "<body><p>Shown</p><!--[if mso]><xml>96", part("html", "7bit", "utf-8"), "Shown"},
+		{"html labelled text/plain", "\r\n<!DOCTYPE html><html><head><title>x</title></head><body><p>Real text</p>", part("plain", "7bit", "utf-8"), "Real text"},
+		{"plain text that mentions html", "<html> starts a page, as the docs say", part("plain", "7bit", "utf-8"), "<html> starts a page, as the docs say"},
+		{"zero-width filler dropped", "Sale ends today \u200c\u034f \u200c\u00ad \ufeff\u200c done", part("plain", "8bit", "utf-8"), "Sale ends today done"},
 		{"long text is cut", long, part("plain", "7bit", "utf-8"), strings.TrimSpace(long[:snippetRunes]) + "…"},
 		{"invalid UTF-8 removed", "ok \xff\xfe there", part("plain", "8bit", "utf-8"), "ok there"},
 	}
