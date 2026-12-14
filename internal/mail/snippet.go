@@ -121,38 +121,47 @@ var quotedLines = regexp.MustCompile(`(?m)^\s*>.*$`)
 func htmlText(doc string) string {
 	z := nethtml.NewTokenizer(strings.NewReader(doc))
 	var b strings.Builder
-	hiddenDepth, shown := 0, 0
+	var open []string // the non-content elements around the current token, innermost last
+	shown := 0
 	for shown <= snippetRunes {
-		switch z.Next() {
+		tt := z.Next()
+		switch tt {
 		case nethtml.ErrorToken:
 			return b.String()
 		case nethtml.TextToken:
-			if hiddenDepth > 0 {
+			if len(open) > 0 {
 				continue
 			}
 			text := z.Text()
 			b.Write(text)
 			b.WriteByte(' ')
 			for _, r := range string(text) {
-				if !unicode.IsSpace(r) && !invisibleRune(r) {
+				if r != utf8.RuneError && !unicode.IsSpace(r) && !invisibleRune(r) {
 					shown++
 				}
 			}
-		case nethtml.StartTagToken:
+		case nethtml.StartTagToken, nethtml.SelfClosingTagToken:
 			name, _ := z.TagName()
-			if string(name) == "body" {
-				hiddenDepth = 0 // a head left open ends here
-			} else if render.NotContent(string(name)) {
-				hiddenDepth++
+			tag := string(name)
+			// As in a browser, a head left open ends at <body> or at a tag a head cannot hold.
+			if tag == "body" || len(open) == 1 && open[0] == "head" && !slices.Contains(headElements, tag) {
+				open = open[:0]
+			}
+			if tt == nethtml.StartTagToken && render.NotContent(tag) {
+				open = append(open, tag)
 			}
 		case nethtml.EndTagToken:
-			if name, _ := z.TagName(); render.NotContent(string(name)) {
-				hiddenDepth = max(hiddenDepth-1, 0)
+			name, _ := z.TagName()
+			if i := slices.Index(open, string(name)); i >= 0 {
+				open = open[:i]
 			}
 		}
 	}
 	return b.String()
 }
+
+// headElements are the elements a head may hold.
+var headElements = []string{"base", "link", "meta", "noscript", "script", "style", "template", "title"}
 
 // looksLikeHTML reports a document that is HTML whatever its part says: some senders label
 // their HTML text/plain.

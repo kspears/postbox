@@ -49,6 +49,8 @@ func TestSnippet(t *testing.T) {
 		{"plain text that mentions html", "<html> starts a page, as the docs say", plain, "<html> starts a page, as the docs say"},
 		{"zero-width filler dropped", "Sale ends today \u200c\u034f \u200c\u00ad \ufeff\u200c done", part("plain", "8bit", "utf-8"), "Sale ends today done"},
 		{"joiners inside words kept", "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645 \U0001F468\u200d\U0001F469\u200d\U0001F467", part("plain", "8bit", "utf-8"), "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645 \U0001F468\u200d\U0001F469\u200d\U0001F467"},
+		{"head never closed and no body", "<html><head><meta charset=utf-8><style>p{}</style><table><tr><td>Order shipped</td></tr></table>", html, "Order shipped"},
+		{"stray end tag in the head", "<html><head></svg>96<style>p{}</style></head><body><p>Hi</p>", html, "Hi"},
 		{"svg labels hidden", "<body><svg><title>Logo</title><text>ACME</text></svg><p>Real</p>", html, "Real"},
 		{"long html is cut", longHTML, html, strings.TrimSpace(strings.Repeat("word ", 100)[:snippetRunes]) + "…"},
 		{"long text is cut", long, plain, strings.TrimSpace(long[:snippetRunes]) + "…"},
