@@ -3,7 +3,6 @@ package mail
 import (
 	"bytes"
 	"fmt"
-	"html"
 	"io"
 	"regexp"
 	"slices"
@@ -13,13 +12,16 @@ import (
 
 	"github.com/emersion/go-imap/v2"
 	"github.com/emersion/go-imap/v2/imapclient"
+	nethtml "golang.org/x/net/html"
 )
 
 const (
 	// Bytes of the body part read for a snippet. HTML mail often spends its first 10 to 20 KB
-	// on the head and layout tables before any text.
-	snippetFetch = 32 << 10
-	snippetRunes = 160 // longest snippet shown
+	// on the head and layout tables before any text; a plain part needs less, unless it is
+	// HTML labelled text/plain.
+	snippetFetchHTML  = 32 << 10
+	snippetFetchPlain = 8 << 10
+	snippetRunes      = 160 // longest snippet shown
 )
 
 // snippets returns the start of each message's text, keyed by UID. Messages without a text
@@ -36,11 +38,15 @@ func (c *Conn) snippets(msgs []*imapclient.FetchMessageBuffer) (map[imap.UID]str
 		if part == nil {
 			continue
 		}
-		// One section per part path, shared by every message whose text sits at that path.
-		key := fmt.Sprint(path)
+		size := int64(snippetFetchPlain)
+		if strings.EqualFold(part.Subtype, "html") {
+			size = snippetFetchHTML
+		}
+		// One section per part path and size, shared by every message whose text sits there.
+		key := fmt.Sprint(path, size)
 		s := sections[key]
 		if s == nil {
-			s = section(path, snippetFetch)
+			s = section(path, size)
 			sections[key] = s
 		}
 		wanted[m.UID] = want{part: part, section: s}
@@ -107,49 +113,63 @@ func textPart(bs imap.BodyStructure) (path []int, part *imap.BodyStructureSingle
 	return path, part
 }
 
-var (
-	// Comments go first: Outlook's conditional comments hold markup and text such as "96".
-	htmlComment = regexp.MustCompile(`(?s)<!--.*?-->`)
-	// Each element ends at its own closing tag; RE2 has no back-references to say so once.
-	htmlDrop = regexp.MustCompile(`(?is)<head\b.*?</head\s*>|<style\b.*?</style\s*>|<script\b.*?</script\s*>|<title\b.*?</title\s*>`)
-	htmlTag  = regexp.MustCompile(`(?s)<[^>]*>`)
-	// A comment, style, script, head or title block that the fetch cut off before it closed.
-	htmlUnclosed = regexp.MustCompile(`(?is)(<!--|<(style|script|head|title)\b).*$`)
-	// A tag the fetch cut off part-way.
-	htmlCutTag  = regexp.MustCompile(`<[^>]*$`)
-	quotedLines = regexp.MustCompile(`(?m)^\s*>.*$`)
-)
+var quotedLines = regexp.MustCompile(`(?m)^\s*>.*$`)
 
-// htmlText reduces the start of an HTML document to its visible text. The fetch may stop
-// inside the head, a style block or a tag, so anything left open at the end is dropped too.
+// hiddenElements hold text a reader never sees as part of the message.
+var hiddenElements = map[string]bool{"head": true, "title": true, "style": true, "script": true, "noscript": true, "template": true}
+
+// htmlText reduces the start of an HTML document to its visible text. The tokenizer follows a
+// browser's rules for comments (Outlook's conditional ones hold text such as "96"), raw-text
+// elements and quoted attributes, and drops a tag or comment the fetch cut off.
 func htmlText(doc string) string {
-	if i := strings.Index(strings.ToLower(doc), "<body"); i >= 0 {
-		doc = doc[i:]
+	z := nethtml.NewTokenizer(strings.NewReader(doc))
+	var b strings.Builder
+	hidden := 0 // depth inside hiddenElements
+	for {
+		switch z.Next() {
+		case nethtml.ErrorToken:
+			return b.String()
+		case nethtml.TextToken:
+			if hidden == 0 {
+				b.Write(z.Text())
+				b.WriteByte(' ')
+			}
+		case nethtml.StartTagToken:
+			name, _ := z.TagName()
+			switch {
+			case string(name) == "body":
+				hidden = 0 // a head left open ends here
+			case hiddenElements[string(name)]:
+				hidden++
+			}
+		case nethtml.EndTagToken:
+			if name, _ := z.TagName(); hiddenElements[string(name)] && hidden > 0 {
+				hidden--
+			}
+		}
 	}
-	doc = htmlComment.ReplaceAllString(doc, " ")
-	doc = htmlDrop.ReplaceAllString(doc, " ")
-	doc = htmlUnclosed.ReplaceAllString(doc, " ")
-	doc = htmlTag.ReplaceAllString(doc, " ")
-	doc = htmlCutTag.ReplaceAllString(doc, "")
-	return html.UnescapeString(doc)
 }
 
 // looksLikeHTML reports a document that is HTML whatever its part says: some senders label
 // their HTML text/plain.
 func looksLikeHTML(text string) bool {
-	doc := strings.ToLower(strings.TrimSpace(text))
-	if !strings.HasPrefix(doc, "<!doctype html") && !strings.HasPrefix(doc, "<html") {
+	doc := strings.TrimLeft(text[:min(len(text), 4096)], " \t\r\n\ufeff")
+	doc = strings.ToLower(doc)
+	if !strings.HasPrefix(doc, "<!doctype html") && !strings.HasPrefix(doc, "<html") && !strings.HasPrefix(doc, "<?xml") {
 		return false
 	}
 	return strings.Contains(doc, "<head") || strings.Contains(doc, "<body")
 }
 
-// dropInvisible removes the zero-width characters bulk mail pads its preview text with.
-func dropInvisible(r rune) rune {
-	if unicode.Is(unicode.Cf, r) || r == '\u034f' {
-		return -1
+// invisible reports a word made only of the zero-width characters bulk mail pads its preview
+// text with. Such characters inside a word (a Persian ZWNJ, an emoji ZWJ sequence) stay.
+func invisible(word string) bool {
+	for _, r := range word {
+		if !unicode.Is(unicode.Cf, r) && r != '\u034f' {
+			return false
+		}
 	}
-	return r
+	return true
 }
 
 // snippet turns the first bytes of a body part into a line of plain text.
@@ -175,12 +195,13 @@ func snippet(raw []byte, part *imap.BodyStructureSinglePart) string {
 	text := string(decoded)
 	if strings.EqualFold(part.Subtype, "html") || looksLikeHTML(text) {
 		text = htmlText(text)
+	} else {
+		text = quotedLines.ReplaceAllString(text, "")
 	}
 	text = strings.ToValidUTF8(text, "")
-	text = strings.Map(dropInvisible, text)
-	text = quotedLines.ReplaceAllString(text, "")
 	// Fields splits on every Unicode space, the non-breaking one included.
-	text = strings.Join(strings.Fields(text), " ")
+	words := slices.DeleteFunc(strings.Fields(text), invisible)
+	text = strings.Join(words, " ")
 	if utf8.RuneCountInString(text) > snippetRunes {
 		runes := []rune(text)
 		text = strings.TrimSpace(string(runes[:snippetRunes])) + "…"
