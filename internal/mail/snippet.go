@@ -13,15 +13,17 @@ import (
 	"github.com/emersion/go-imap/v2"
 	"github.com/emersion/go-imap/v2/imapclient"
 	nethtml "golang.org/x/net/html"
+
+	"github.com/kspears/postbox/internal/render"
 )
 
 const (
-	// Bytes of the body part read for a snippet. HTML mail often spends its first 10 to 20 KB
-	// on the head and layout tables before any text; a plain part needs less, unless it is
-	// HTML labelled text/plain.
-	snippetFetchHTML  = 32 << 10
-	snippetFetchPlain = 8 << 10
-	snippetRunes      = 160 // longest snippet shown
+	// Bytes of the body part read for a snippet, as sent (base64 decodes to three quarters).
+	// HTML mail often spends its first 10 to 20 KB on the head and layout tables before any
+	// text. One size for every part keeps one FETCH per part path; a short plain part sends
+	// only what it has.
+	snippetFetch = 32 << 10
+	snippetRunes = 160 // longest snippet shown
 )
 
 // snippets returns the start of each message's text, keyed by UID. Messages without a text
@@ -38,15 +40,11 @@ func (c *Conn) snippets(msgs []*imapclient.FetchMessageBuffer) (map[imap.UID]str
 		if part == nil {
 			continue
 		}
-		size := int64(snippetFetchPlain)
-		if strings.EqualFold(part.Subtype, "html") {
-			size = snippetFetchHTML
-		}
-		// One section per part path and size, shared by every message whose text sits there.
-		key := fmt.Sprint(path, size)
+		// One section per part path, shared by every message whose text sits at that path.
+		key := fmt.Sprint(path)
 		s := sections[key]
 		if s == nil {
-			s = section(path, size)
+			s = section(path, snippetFetch)
 			sections[key] = s
 		}
 		wanted[m.UID] = want{part: part, section: s}
@@ -115,49 +113,58 @@ func textPart(bs imap.BodyStructure) (path []int, part *imap.BodyStructureSingle
 
 var quotedLines = regexp.MustCompile(`(?m)^\s*>.*$`)
 
-// hiddenElements hold text a reader never sees as part of the message.
-var hiddenElements = map[string]bool{"head": true, "title": true, "style": true, "script": true, "noscript": true, "template": true}
-
-// htmlText reduces the start of an HTML document to its visible text. The tokenizer follows a
-// browser's rules for comments (Outlook's conditional ones hold text such as "96"), raw-text
-// elements and quoted attributes, and drops a tag or comment the fetch cut off.
+// htmlText reduces the start of an HTML document to its text, leaving out the elements whose
+// text is never content (render.NotContent), and stops once it has more than a snippet's
+// worth. The tokenizer follows a browser's rules for comments (Outlook's conditional ones hold
+// text such as "96"), raw-text elements and quoted attributes, and drops a tag or comment the
+// fetch cut off. Text hidden by CSS stays: a sender's hidden preheader is meant as the preview.
 func htmlText(doc string) string {
 	z := nethtml.NewTokenizer(strings.NewReader(doc))
 	var b strings.Builder
-	hidden := 0 // depth inside hiddenElements
-	for {
+	hiddenDepth, shown := 0, 0
+	for shown <= snippetRunes {
 		switch z.Next() {
 		case nethtml.ErrorToken:
 			return b.String()
 		case nethtml.TextToken:
-			if hidden == 0 {
-				b.Write(z.Text())
-				b.WriteByte(' ')
+			if hiddenDepth > 0 {
+				continue
+			}
+			text := z.Text()
+			b.Write(text)
+			b.WriteByte(' ')
+			for _, r := range string(text) {
+				if !unicode.IsSpace(r) && !invisibleRune(r) {
+					shown++
+				}
 			}
 		case nethtml.StartTagToken:
 			name, _ := z.TagName()
-			switch {
-			case string(name) == "body":
-				hidden = 0 // a head left open ends here
-			case hiddenElements[string(name)]:
-				hidden++
+			if string(name) == "body" {
+				hiddenDepth = 0 // a head left open ends here
+			} else if render.NotContent(string(name)) {
+				hiddenDepth++
 			}
 		case nethtml.EndTagToken:
-			if name, _ := z.TagName(); hiddenElements[string(name)] && hidden > 0 {
-				hidden--
+			if name, _ := z.TagName(); render.NotContent(string(name)) {
+				hiddenDepth = max(hiddenDepth-1, 0)
 			}
 		}
 	}
+	return b.String()
 }
 
 // looksLikeHTML reports a document that is HTML whatever its part says: some senders label
 // their HTML text/plain.
 func looksLikeHTML(text string) bool {
 	doc := strings.TrimLeft(text[:min(len(text), 4096)], " \t\r\n\ufeff")
-	doc = strings.ToLower(doc)
-	if !strings.HasPrefix(doc, "<!doctype html") && !strings.HasPrefix(doc, "<html") && !strings.HasPrefix(doc, "<?xml") {
+	starts := func(prefix string) bool {
+		return len(doc) >= len(prefix) && strings.EqualFold(doc[:len(prefix)], prefix)
+	}
+	if !starts("<!doctype html") && !starts("<html") && !starts("<?xml") {
 		return false
 	}
+	doc = strings.ToLower(doc)
 	return strings.Contains(doc, "<head") || strings.Contains(doc, "<body")
 }
 
@@ -165,12 +172,14 @@ func looksLikeHTML(text string) bool {
 // text with. Such characters inside a word (a Persian ZWNJ, an emoji ZWJ sequence) stay.
 func invisible(word string) bool {
 	for _, r := range word {
-		if !unicode.Is(unicode.Cf, r) && r != '\u034f' {
+		if !invisibleRune(r) {
 			return false
 		}
 	}
 	return true
 }
+
+func invisibleRune(r rune) bool { return unicode.Is(unicode.Cf, r) || r == '\u034f' }
 
 // snippet turns the first bytes of a body part into a line of plain text.
 func snippet(raw []byte, part *imap.BodyStructureSinglePart) string {
@@ -203,8 +212,12 @@ func snippet(raw []byte, part *imap.BodyStructureSinglePart) string {
 	words := slices.DeleteFunc(strings.Fields(text), invisible)
 	text = strings.Join(words, " ")
 	if utf8.RuneCountInString(text) > snippetRunes {
-		runes := []rune(text)
-		text = strings.TrimSpace(string(runes[:snippetRunes])) + "…"
+		cut := 0
+		for range snippetRunes {
+			_, size := utf8.DecodeRuneInString(text[cut:])
+			cut += size
+		}
+		text = strings.TrimSpace(text[:cut]) + "…"
 	}
 	return text
 }

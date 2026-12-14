@@ -4,6 +4,7 @@ import (
 	"html"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/microcosm-cc/bluemonday"
@@ -71,6 +72,9 @@ func newPolicy() *bluemonday.Policy {
 
 // The text of these is never message content, so it is dropped with the element.
 var notContent = []string{"script", "style", "title", "head", "noscript", "template", "textarea", "xmp", "iframe", "object", "svg", "math"}
+
+// NotContent reports an element whose text is never message content.
+func NotContent(tag string) bool { return slices.Contains(notContent, tag) }
 
 // A data: URL that holds a bitmap image. SVG is left out: it can carry script and references.
 var dataImage = regexp.MustCompile(`^image/(png|gif|jpeg|jpg|webp|bmp);base64,[A-Za-z0-9+/=\s]*$`)
