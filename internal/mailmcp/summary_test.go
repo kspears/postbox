@@ -142,9 +142,37 @@ func TestHasLink(t *testing.T) {
 		"Receipts 2026":                                           false,
 		"invoice.pdf attached":                                    false,
 		"node.js weekly":                                          false,
+		"evil.com@":                                               true,
+		"go to evil.com@ now":                                     true,
+		"evil.com@@shop.com":                                      true,
+		"evil.com@/login":                                         true,
+		"first.last@example.com":                                  false,
+		"from info.shop@example.com":                              false,
+		"log in as user:pw @evil.com":                             true,
+		"user:pw\u3000@evil.com":                                  true,
 	} {
 		if got := hasLink(v); got != want {
 			t.Errorf("hasLink(%q) = %v, want %v", v, got, want)
+		}
+	}
+}
+
+// Each address-like match read every word before it, and a long last label went to idna
+// whole: 800 KB of addresses took a minute.
+func TestHasLinkLong(t *testing.T) {
+	var label strings.Builder
+	for i := 0; label.Len() < 200_000; i++ {
+		label.WriteRune(rune(0x4E00 + i%20000))
+	}
+	for name, v := range map[string]string{
+		"addresses":  strings.Repeat("from a@b.com ", 100_000),
+		"long label": "a." + label.String(),
+		"one word":   strings.Repeat("user:pw@a.com", 50_000),
+	} {
+		start := time.Now()
+		hasLink(v)
+		if d := time.Since(start); d > 3*time.Second {
+			t.Errorf("%s: took %v", name, d)
 		}
 	}
 }

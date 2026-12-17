@@ -151,8 +151,16 @@ func (h *Handler) doSummary(ctx context.Context, s *session, note string) (any, 
 }
 
 // hostLike matches a host name: labels of letters, digits and hyphens joined by dots, the last
-// all letters or punycode.
-var hostLike = regexp.MustCompile(`[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)*\.(?:\p{L}{2,}|xn--[a-z0-9-]+)`)
+// all letters or punycode. hostAt matches one at the start of a string.
+const hostPattern = `[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)*\.(?:\p{L}{2,}|xn--[a-z0-9-]+)`
+
+var (
+	hostLike = regexp.MustCompile(hostPattern)
+	hostAt   = regexp.MustCompile(`^(?:` + hostPattern + `)`)
+)
+
+// maxLabel is the longest a DNS label can be, so the longest top-level domain there can be.
+const maxLabel = 63
 
 // ipv4 matches a dotted IPv4 address.
 // One at the end of a sentence, followed by a full stop, counts too.
@@ -161,8 +169,10 @@ var ipv4 = regexp.MustCompile(`(?:^|[^0-9.])[0-9]{1,3}(?:\.[0-9]{1,3}){3}(?:$|[^
 // hasLink reports whether text Claude writes, which a summary shows the owner, holds a web
 // address: a scheme, an IPv4 address, or a host name in a real top-level domain such as
 // example.com/login, which mail apps make a link. The domain of an email address does not
-// count unless a path follows it: a reason often names the sender. Compatibility forms such as
-// a fullwidth dot, and invisible format characters, are read as a mail app would show them.
+// count unless a path follows it: a reason often names the sender. A host name before an "@"
+// passes as an address's local part (first.last@) only when a host name follows the "@".
+// Compatibility forms such as a fullwidth dot, and invisible format characters, are read as a
+// mail app would show them. The work grows with v's length.
 func hasLink(v string) bool {
 	v = strings.Map(func(r rune) rune {
 		switch {
@@ -176,12 +186,17 @@ func hasLink(v string) bool {
 	if strings.Contains(v, "://") || ipv4.MatchString(v) {
 		return true
 	}
+	var w lastWord
 	for _, m := range hostLike.FindAllStringIndex(v, -1) {
 		host := v[m[0]:m[1]]
 		if strings.HasPrefix(host, "www.") {
 			return true // mail apps link www. whatever the top-level domain
 		}
-		tld, err := idna.ToASCII(host[strings.LastIndexByte(host, '.')+1:])
+		label := host[strings.LastIndexByte(host, '.')+1:]
+		if utf8.RuneCountInString(label) > maxLabel {
+			continue
+		}
+		tld, err := idna.ToASCII(label)
 		if err != nil {
 			continue
 		}
@@ -189,24 +204,44 @@ func hasLink(v string) bool {
 			continue // invoice.pdf, node.js
 		}
 		// user:password@host is a link's user name and password, not an email address.
-		address := m[0] > 0 && v[m[0]-1] == '@' && !userinfo(v[:m[0]-1]) || m[1] < len(v) && v[m[1]] == '@'
+		after := m[0] > 0 && v[m[0]-1] == '@' && !w.userinfo(v, m[0]-1)
+		before := m[1] < len(v) && v[m[1]] == '@' && hostAt.MatchString(v[m[1]+1:])
 		path := m[1] < len(v) && v[m[1]] == '/'
-		if !address || path {
+		if !(after || before) || path {
 			return true
 		}
 	}
 	return false
 }
 
-// userinfo reports whether the word that ends before, lower case, reads as a link's user name
-// and password: it holds a colon that does not follow a header name, as in from:news@.
-func userinfo(before string) bool {
-	fields := strings.Fields(before)
-	if len(fields) == 0 {
-		return false
+// lastWord follows the last word of v[:end] as end moves forward, so each character is read
+// once however many hosts hasLink looks at.
+type lastWord struct {
+	end, start, colon int // the word is v[start:end]; colon is its first colon, -1 when none
+	space             bool
+}
+
+// userinfo reports whether the last word of v[:end], lower case, reads as a link's user name
+// and password: it holds a colon that does not follow a header name, as in from:news@. end
+// must not move back between calls.
+func (w *lastWord) userinfo(v string, end int) bool {
+	if w.end == 0 {
+		w.colon = -1
 	}
-	name, _, ok := strings.Cut(fields[len(fields)-1], ":")
-	return ok && !headerNames[name]
+	for i, r := range v[w.end:end] {
+		i += w.end
+		switch {
+		case unicode.IsSpace(r):
+			w.space = true
+		case w.space || i == 0:
+			w.start, w.colon, w.space = i, -1, false
+		}
+		if r == ':' && w.colon < 0 {
+			w.colon = i
+		}
+	}
+	w.end = end
+	return w.colon >= 0 && !headerNames[v[w.start:w.colon]]
 }
 
 var headerNames = map[string]bool{

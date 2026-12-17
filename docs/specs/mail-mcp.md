@@ -673,7 +673,9 @@ Untrusted mail:
   in a real top-level domain, which mail apps make a link, or an IPv4 address. The domain of
   an email address does not count unless a path follows it, or the word before its `@` holds
   a colon (`user:password@example.com` is a link's sign-in) other than after a header name
-  such as `From:` or `Re:`. Text is read after Unicode
+  such as `From:` or `Re:`. A host name just before an `@` reads as an address's own part
+  (`first.last@example.com`) only when a host name follows the `@`: `evil.com@` alone is a
+  link. Text is read after Unicode
   compatibility folding, with an ideographic full stop read as a dot and invisible format
   characters dropped. A `move` or `create_folder` reason and a folder name are
   refused the same way, with "A reason or folder name cannot contain a web address. Name a
