@@ -241,7 +241,8 @@ some size. Text is still sent when it is hidden another way: by a compound or de
 selector (`div.x`, `.a .b`), white on white, a zero height with hidden overflow, positioning
 off screen, opacity nested to under 0.1 or set with `calc()`. The untrusted-content wrapper, not this filter, is what keeps such text from being
 taken as instructions. A conversation's `snippet` is the one Postbox shows in its list, which can include text
-the message hides.
+the message hides. The server reads at most 512 KiB of a message's body; Claude reads a longer
+one as its start, marked `body_cut`, and a reply to it quotes that start.
 
 ## Development
 
