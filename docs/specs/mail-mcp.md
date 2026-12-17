@@ -300,7 +300,11 @@ Header values a sender writes are cut in every result and log entry, on a charac
 with `[…]` at the end of a cut value: a subject at 300 characters, a person's name or an
 attachment's name or type at 200, an address at 320 and a Message-ID at 250. A list of people
 (`participants`, `from`, `to`, `cc`) shows its first 20 and an attachment list its first 50,
-then one entry with no address whose name is `[…] <n> more`. Nothing matches on a cut value:
+then one entry with no address whose name is `[…] <n> more`. A saved draft's log entry
+names its recipients, which a reply to everyone takes from the original, until its reason
+reaches about 950 characters, then `[…] <n> more`; any reason is cut at 1,000 characters,
+when written and again when `activity` shows it, as subjects and senders are. The draft keeps
+every recipient. Nothing matches on a cut value:
 `restore` finds a message by folder and uid, and a reply's `In-Reply-To` and `References` come
 from the original's own headers.
 

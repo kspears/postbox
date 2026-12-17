@@ -589,11 +589,9 @@ func (h *Handler) activity(ctx context.Context, s *session, in activityArgs) (an
 	if log == nil {
 		log = []entry{}
 	}
-	// The log keeps subjects as they were; what the model reads is redacted like any mail text,
-	// and cut as in any result, for entries written before describe cut them.
+	// The log keeps subjects as they were; what the model reads is redacted like any mail text.
 	for i := range log {
-		log[i].Subject = subjectOut(log[i].Subject)
-		log[i].Sender = clip(log[i].Sender, maxName+maxEmail+3)
+		log[i] = entryOut(log[i])
 	}
 	return wrapped{map[string]any{"entries": log, "more": more}}, nil
 }

@@ -9,6 +9,7 @@ import (
 
 	"github.com/emersion/go-imap/v2"
 
+	"github.com/kspears/postbox/internal/compose"
 	pbmail "github.com/kspears/postbox/internal/mail"
 )
 
@@ -94,5 +95,40 @@ func TestHeaderCaps(t *testing.T) {
 	}
 	if line, _ := json.Marshal(e); len(line) > 4<<10 {
 		t.Errorf("a log line is %d bytes", len(line))
+	}
+}
+
+// A reply to everyone logs the subject and recipients it was given, cut; the draft keeps every
+// recipient. activity cuts what older entries hold.
+func TestDraftEntryCaps(t *testing.T) {
+	m := hostile()
+	d := compose.NewDraft(compose.Person{Email: "me@example.test"})
+	d.Subject = "Re: " + m.Subject
+	for _, p := range m.To {
+		d.To = append(d.To, compose.Person{Name: p.Name, Email: p.Email})
+	}
+	e := newEntry(time.Now(), actDraftSaved)
+	e.describeDraft(d)
+	if len(d.To) != 500 {
+		t.Errorf("the draft lost recipients: %d", len(d.To))
+	}
+	if !strings.HasSuffix(e.Subject, cutMark) || utf8.RuneCountInString(e.Subject) > maxHeaderSubject+3 {
+		t.Errorf("subject: %d characters", utf8.RuneCountInString(e.Subject))
+	}
+	if !strings.Contains(e.Reason, "more") || utf8.RuneCountInString(e.Reason) > maxLogReason+3 {
+		t.Errorf("reason: %d characters", utf8.RuneCountInString(e.Reason))
+	}
+	if line, _ := json.Marshal(e); len(line) > 4<<10 {
+		t.Errorf("a log line is %d bytes", len(line))
+	}
+
+	old := entry{Subject: m.Subject, Sender: m.To[0].Email, Reason: "to " + strings.Repeat("x", 100_000)}
+	got := entryOut(old)
+	if !strings.HasSuffix(got.Reason, cutMark) || utf8.RuneCountInString(got.Reason) > maxLogReason+3 ||
+		!strings.HasSuffix(got.Subject, cutMark) || !strings.HasSuffix(got.Sender, cutMark) {
+		t.Errorf("activity: reason %d, subject %d, sender %d", len(got.Reason), len(got.Subject), len(got.Sender))
+	}
+	if short := entryOut(entry{Reason: msgServerAbsent}); short.Reason != msgServerAbsent {
+		t.Errorf("a short reason changed: %q", short.Reason)
 	}
 }

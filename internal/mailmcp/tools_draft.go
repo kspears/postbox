@@ -101,8 +101,7 @@ func (h *Handler) saveDraft(ctx context.Context, s *session, in draftArgs) (any,
 			if err := h.limitCheck(c, now, "", 1, 0, 0); err != nil {
 				return err
 			}
-			e.Subject = d.Subject
-			e.Reason = "to " + recipients(d.To)
+			e.describeDraft(d)
 			if err := h.appendLog(c, s, []entry{e}); err != nil {
 				return userError(msgNoLog)
 			}
@@ -206,11 +205,19 @@ func people(addrs []string) ([]compose.Person, error) {
 }
 
 func recipients(people []compose.Person) string {
-	var emails []string
-	for _, p := range people {
-		emails = append(emails, p.Email)
+	var b strings.Builder
+	for i, p := range people {
+		email := clip(p.Email, maxEmail)
+		if i > 0 && b.Len()+len(email) > maxLogReason-50 {
+			fmt.Fprintf(&b, ", %s %d more", cutMark, len(people)-i)
+			break
+		}
+		if i > 0 {
+			b.WriteString(", ")
+		}
+		b.WriteString(email)
 	}
-	return strings.Join(emails, ", ")
+	return b.String()
 }
 
 // limitCheck refuses a call that would pass today's limits; see dayCount.check. junkName is the

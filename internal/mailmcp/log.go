@@ -9,6 +9,7 @@ import (
 
 	"github.com/emersion/go-imap/v2"
 
+	"github.com/kspears/postbox/internal/compose"
 	pbmail "github.com/kspears/postbox/internal/mail"
 )
 
@@ -94,6 +95,26 @@ func (e *entry) describe(m pbmail.Message) {
 	}
 	e.Subject = clip(m.Subject, maxHeaderSubject)
 	e.MessageID = clip(m.MessageID(), maxMessageID)
+}
+
+// maxLogReason caps an entry's reason, in characters. Claude's reasons are shorter, but a
+// draft's names its recipients, whom a reply to everyone takes from the original's sender.
+const maxLogReason = 1000
+
+// describeDraft fills in a saved draft's subject and recipients, cut as describe cuts. The
+// draft itself keeps every recipient.
+func (e *entry) describeDraft(d *compose.Draft) {
+	e.Subject = clip(d.Subject, maxHeaderSubject)
+	e.Reason = clip("to "+recipients(d.To), maxLogReason)
+}
+
+// entryOut is an entry as activity shows it: the subject redacted, and the values a sender
+// can write cut, for entries written before they were cut on the way in.
+func entryOut(e entry) entry {
+	e.Subject = subjectOut(e.Subject)
+	e.Sender = clip(e.Sender, maxName+maxEmail+3)
+	e.Reason = clip(e.Reason, maxLogReason)
+	return e
 }
 
 // logFolderName is the folder inside the server's folder that holds the activity log, so the
