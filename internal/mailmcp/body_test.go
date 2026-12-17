@@ -12,6 +12,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/emersion/go-imap/v2"
+
 	"github.com/kspears/postbox/internal/clock"
 	pbmail "github.com/kspears/postbox/internal/mail"
 	"github.com/kspears/postbox/internal/mail/mailtest"
@@ -20,6 +22,12 @@ import (
 // bodyHandler is a Handler in front of a scripted mail server holding one HTML message, uid 7
 // in the Inbox, whose body is html.
 func bodyHandler(t *testing.T, html string) *Handler {
+	t.Helper()
+	return scriptedHandler(t, html, "m7@example.test")
+}
+
+// scriptedHandler is bodyHandler for a message whose Message-ID is messageID.
+func scriptedHandler(t *testing.T, html, messageID string) *Handler {
 	t.Helper()
 	partial := regexp.MustCompile(`BODY\.PEEK\[TEXT\]<0\.(\d+)>`)
 	structure := fmt.Sprintf(`("text" "html" ("charset" "utf-8") NIL NIL "8bit" %d 1 NIL NIL NIL NIL)`, len(html))
@@ -34,7 +42,7 @@ func bodyHandler(t *testing.T, html string) *Handler {
 		case strings.Contains(line, "ENVELOPE"):
 			return `* 1 FETCH (UID 7 FLAGS (\Seen) INTERNALDATE "16-Dec-2026 10:00:00 +0000" ` +
 				`ENVELOPE ("Wed, 16 Dec 2026 10:00:00 +0000" "Long news" (("Alice" NIL "alice" "example.test")) NIL NIL ` +
-				`(("Bob" NIL "bob" "example.test")) NIL NIL NIL "<m7@example.test>") BODYSTRUCTURE ` + structure + ")\r\n" +
+				`(("Bob" NIL "bob" "example.test")) NIL NIL NIL "<` + messageID + `>") BODYSTRUCTURE ` + structure + ")\r\n" +
 				tag + " OK done\r\n", false
 		case strings.Contains(line, "HEADER.FIELDS"):
 			fields := line[strings.Index(line, "HEADER.FIELDS") : strings.Index(line, ")]")+1]
@@ -121,5 +129,23 @@ func TestConversionsAreBounded(t *testing.T) {
 	wg.Wait()
 	if most != maxConversions {
 		t.Errorf("%d ran at once, want %d", most, maxConversions)
+	}
+}
+
+// A log entry cuts a sender's Message-ID as a result would.
+func TestMessageIDCut(t *testing.T) {
+	h := scriptedHandler(t, "<p>x", strings.Repeat("i", 1000)+"@example.test")
+	var msgs []pbmail.Message
+	err := h.pool.Do(t.Context(), (&session{mailbox: "a@example.test", password: goodPW}).account(), func(c *pbmail.Conn) (err error) {
+		msgs, err = c.Messages("INBOX", []imap.UID{7})
+		return err
+	})
+	if err != nil || len(msgs) != 1 || len(msgs[0].MessageID()) < 1000 {
+		t.Fatalf("messages %v, %v", msgs, err)
+	}
+	var e entry
+	e.describe(msgs[0])
+	if utf8.RuneCountInString(e.MessageID) != maxMessageID+utf8.RuneCountInString(cutMark) || !strings.HasSuffix(e.MessageID, cutMark) {
+		t.Errorf("message id: %d characters", utf8.RuneCountInString(e.MessageID))
 	}
 }
