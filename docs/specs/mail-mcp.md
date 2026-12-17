@@ -227,7 +227,12 @@ All new:
 
 - `postbox-mcp` runs the server. It takes no arguments.
 - `POST /mcp/<mailbox address>` speaks MCP over Streamable HTTP, stateless: no session, no
-  server-initiated stream. Other methods on that path answer 405.
+  server-initiated stream. Other methods on that path answer 405. A request body is at most
+  512 KiB, which holds the largest call `save_draft` can make even with every character
+  written as a JSON escape, and request headers at most 16 KiB.
+- A signed-in mailbox has at most 4 requests in progress at once. Another is HTTP 429 with the
+  body "Too many requests at once for this mailbox. Try again when one has finished." It is
+  counted only after sign-in, so a wrong password cannot use up the owner's requests.
 - `GET /healthz` returns `200` with body `ok` when the process is up. It does not check the
   mail server.
 - Every other path returns `404`.
@@ -275,6 +280,12 @@ mail". Each tool carries MCP annotations saying whether it only reads.
 | `update_instructions` | `text`, at most 5,000 characters, no web address | `saved`, `in_force: false` and `message`: "Saved, not yet in force. Tell the owner to flag the newest \"Cleanup instructions\" message in the <folder> folder to put it in force." | yes |
 | `activity` | `since`, `until` (default: the last two UTC days; at most 7 days apart, else "Ask for at most 7 days of activity at a time.") | Log entries, newest first, at most 500, and `more` when there were more. | no |
 | `file_summary` | `note`, at most 2,000 characters | `filed` (true or false) and `moved_back`: `folder` and `uid` of each message under "You moved these back", and nothing its sender wrote, since the answer is not wrapped. Claude reads them with `read_conversation`. | yes |
+
+Every free-text argument has a cap, checked before anything else reads it: a folder named
+by a call 1,000 characters (a new folder's name 100), a reason 200, a new draft's subject 200
+and body 20,000, each `to` or `cc` address 320 and at most 50 of them together, the search
+query Postbox's cap, instructions 5,000, a note 2,000, a `before` cursor 40 and an entry id 64.
+A call past a cap is refused with a message naming it.
 
 A conversation in a result: `id`, `uids`, `subject`, `participants`, `snippet`, `date`,
 `count`, `unread`, `flagged`, `attachments` (true or false), `replied`, `kept_uids` and, for
@@ -496,7 +507,8 @@ tells the sender the mailbox is read, and comes from the mail server's network a
 
 `create_folder` creates a top-level folder and subscribes to it. It refuses a nested name with
 "Folders can only be created at the top level.", and refuses a name that exists, a special
-folder's name, and the server's folder's name.
+folder's name, the server's folder's name, a name of more than 100 characters and a name with
+a control character.
 
 ### The server's folder
 

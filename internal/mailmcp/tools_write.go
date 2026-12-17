@@ -25,6 +25,7 @@ const (
 	msgNotAMove     = "No move with this id."
 	msgNotThere     = "It is no longer where the log says."
 	maxReason       = 200
+	maxEntryID      = 64 // an id is 19 characters (newEntry)
 	maxActivity     = 500
 	loggedTimeout   = 2 * time.Minute
 	finishTimeout   = 30 * time.Second
@@ -101,6 +102,9 @@ type moveOut struct {
 }
 
 func (h *Handler) move(ctx context.Context, s *session, in moveArgs) (any, error) {
+	if err := checkFolders(in.Folder, in.To); err != nil {
+		return nil, err
+	}
 	if h.ownFolder(in.Folder) || h.ownFolder(in.To) {
 		return nil, userError(msgOwnFolder)
 	}
@@ -316,6 +320,11 @@ func (h *Handler) restore(ctx context.Context, s *session, in restoreArgs) (any,
 	}
 	if len(in.Entries) > maxUIDs {
 		return nil, userError("Give at most 50 entries.")
+	}
+	for _, id := range in.Entries {
+		if len(id) > maxEntryID {
+			return nil, userError("That is not an entry id. Use the ids activity gives.")
+		}
 	}
 	in.Entries = unique(in.Entries)
 	since, err := parseTime(in.Since, time.Time{})

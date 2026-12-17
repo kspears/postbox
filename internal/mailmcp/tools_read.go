@@ -31,6 +31,20 @@ const msgOwnFolder = "That folder belongs to the server. Use activity or get_ins
 // maxUIDs is how many messages one call may name.
 const maxUIDs = 50
 
+// maxFolderArg is the longest folder name a call may name, in characters: far past any real
+// one, short enough that nothing done with it grows large.
+const maxFolderArg = 1000
+
+// checkFolders refuses a call naming a folder longer than maxFolderArg.
+func checkFolders(names ...string) error {
+	for _, n := range names {
+		if utf8.RuneCountInString(n) > maxFolderArg {
+			return userError(fmt.Sprintf("A folder name can be at most %d characters. Use a name list_folders gives.", maxFolderArg))
+		}
+	}
+	return nil
+}
+
 type folderOut struct {
 	Name   string `json:"name"`
 	Role   string `json:"role"`
@@ -160,6 +174,9 @@ type listArgs struct {
 }
 
 func (h *Handler) listConversations(ctx context.Context, s *session, in listArgs) (any, error) {
+	if err := checkFolders(in.Folder); err != nil {
+		return nil, err
+	}
 	if h.ownFolder(in.Folder) {
 		return nil, userError(msgOwnFolder)
 	}
@@ -201,7 +218,7 @@ func parseCursor(v string) (*pbmail.Cursor, error) {
 	}
 	bad := userError("That cursor is not one this server gave. Use the next value from the previous page.")
 	secs, uid, ok := strings.Cut(v, ".")
-	if !ok {
+	if !ok || len(v) > 40 {
 		return nil, bad
 	}
 	s, err1 := strconv.ParseInt(secs, 10, 64)
@@ -230,6 +247,9 @@ func (h *Handler) search(ctx context.Context, s *session, in searchArgs) (any, e
 	from := in.In
 	if from == "" {
 		from = "INBOX"
+	}
+	if err := checkFolders(from); err != nil {
+		return nil, err
 	}
 	if h.ownFolder(from) {
 		return nil, userError(msgOwnFolder)
@@ -302,6 +322,9 @@ type messageOut struct {
 }
 
 func (h *Handler) readConversation(ctx context.Context, s *session, in readArgs) (any, error) {
+	if err := checkFolders(in.Folder); err != nil {
+		return nil, err
+	}
 	if h.ownFolder(in.Folder) {
 		return nil, userError(msgOwnFolder)
 	}
@@ -394,6 +417,9 @@ type flagArgs struct {
 }
 
 func (h *Handler) setFlags(ctx context.Context, s *session, in flagArgs) (any, error) {
+	if err := checkFolders(in.Folder); err != nil {
+		return nil, err
+	}
 	if h.ownFolder(in.Folder) {
 		return nil, userError(msgOwnFolder)
 	}

@@ -29,11 +29,43 @@ const (
 	msgRefused        = "Sign-in refused. Check the address and app password in the connector's settings."
 	msgUnreachable    = "The mail server is not answering. Try again shortly."
 	msgThrottled      = "Too many attempts. Try again in 15 minutes."
+	msgBusy           = "Too many requests at once for this mailbox. Try again when one has finished."
 )
 
-// The largest MCP request body accepted. Tool arguments are small; the longest is the
-// cleanup instructions at 5,000 characters.
-const maxBody = 1 << 20
+// The largest MCP request body accepted. The largest call is a save_draft with every argument
+// at its cap (see tools_draft.go): about 430 KB even with each character written as a
+// twelve-byte JSON escape.
+const maxBody = 512 << 10
+
+// maxInFlight is how many requests one signed-in mailbox may have in progress at once, so one
+// app password cannot hold the connections, memory and processor every mailbox shares.
+const maxInFlight = 4
+
+// inFlight counts each mailbox's requests in progress. A mailbox's entry goes at zero.
+type inFlight struct {
+	mu sync.Mutex
+	n  map[string]int
+}
+
+// start counts a request for mailbox, or reports false when it already has maxInFlight.
+func (f *inFlight) start(mailbox string) (release func(), ok bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.n[mailbox] >= maxInFlight {
+		return nil, false
+	}
+	if f.n == nil {
+		f.n = map[string]int{}
+	}
+	f.n[mailbox]++
+	return func() {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if f.n[mailbox]--; f.n[mailbox] == 0 {
+			delete(f.n, mailbox)
+		}
+	}, true
+}
 
 // session is the signed-in mailbox a request acts for.
 type session struct {
@@ -56,6 +88,7 @@ type Handler struct {
 	clock    *clock.Clock
 	throttle *throttle
 	locks    locks
+	inFlight inFlight
 	unsub    *unsubscriber
 	mcp      http.Handler
 	// prepared holds the mailboxes whose folders prepare has made sure of.
@@ -119,6 +152,14 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	// Counted once signed in, so a wrong password cannot use up the owner's requests.
+	release, ok := h.inFlight.start(mailbox)
+	if !ok {
+		h.logf(caller, mailbox, "request", "too many at once")
+		plain(w, http.StatusTooManyRequests, msgBusy)
+		return
+	}
+	defer release()
 	r.Body = http.MaxBytesReader(w, r.Body, maxBody)
 	h.mcp.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), sessionKey{}, sess)))
 }

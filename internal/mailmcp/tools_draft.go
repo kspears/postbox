@@ -8,12 +8,23 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/emersion/go-imap/v2"
 
 	"github.com/kspears/postbox/internal/compose"
 	pbmail "github.com/kspears/postbox/internal/mail"
+)
+
+// Caps on save_draft's and create_folder's text, in characters; the request body limit
+// (maxBody) is worked out from them.
+const (
+	maxSubject    = 200
+	maxDraftBody  = 20_000
+	maxAddress    = 320 // an address of at most 254 characters and a name
+	maxRecipients = 50  // to and cc together
+	maxFolderName = 100
 )
 
 const (
@@ -38,6 +49,9 @@ type replyRef struct {
 }
 
 func (h *Handler) saveDraft(ctx context.Context, s *session, in draftArgs) (any, error) {
+	if err := checkDraft(in); err != nil {
+		return nil, err
+	}
 	me := compose.Person{Email: s.mailbox}
 	d := compose.NewDraft(me)
 	if in.ReplyTo == nil {
@@ -129,6 +143,27 @@ func (h *Handler) saveDraft(ctx context.Context, s *session, in draftArgs) (any,
 	})
 }
 
+// checkDraft refuses draft arguments past their caps, before anything reads them.
+func checkDraft(in draftArgs) error {
+	switch {
+	case utf8.RuneCountInString(in.Body) > maxDraftBody:
+		return userError(fmt.Sprintf("The body can be at most %d characters.", maxDraftBody))
+	case utf8.RuneCountInString(in.Subject) > maxSubject:
+		return userError(fmt.Sprintf("The subject can be at most %d characters.", maxSubject))
+	case len(in.To)+len(in.Cc) > maxRecipients:
+		return userError(fmt.Sprintf("Give at most %d recipients in to and cc together.", maxRecipients))
+	}
+	for _, a := range slices.Concat(in.To, in.Cc) {
+		if utf8.RuneCountInString(a) > maxAddress {
+			return userError(fmt.Sprintf("A recipient can be at most %d characters.", maxAddress))
+		}
+	}
+	if in.ReplyTo != nil {
+		return checkFolders(in.ReplyTo.Folder)
+	}
+	return nil
+}
+
 func people(addrs []string) ([]compose.Person, error) {
 	out := []compose.Person{}
 	for _, a := range addrs {
@@ -173,6 +208,10 @@ func (h *Handler) createFolder(ctx context.Context, s *session, in createFolderA
 	switch {
 	case in.Name == "" || strings.ContainsAny(in.Name, "\r\n"):
 		return nil, userError("Give the folder a name.")
+	case utf8.RuneCountInString(in.Name) > maxFolderName:
+		return nil, userError(fmt.Sprintf("A folder name can be at most %d characters.", maxFolderName))
+	case strings.ContainsFunc(in.Name, unicode.IsControl):
+		return nil, userError("A folder name cannot contain control characters.")
 	case hasLink(in.Name):
 		return nil, userError(fmt.Sprintf(msgHasLink, "A reason or folder name"))
 	case h.ownFolder(in.Name):
