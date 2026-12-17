@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -159,5 +160,39 @@ func TestRequestBodyLimit(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode == http.StatusOK {
 		t.Errorf("a %d byte body was accepted", len(body))
+	}
+}
+
+// postBody sends body as a signed-in MCP request with no MCP-Protocol-Version header, which the
+// SDK reads as a protocol old enough to allow batches.
+func postBody(t *testing.T, url, body string) (int, string) {
+	t.Helper()
+	req, _ := http.NewRequest(http.MethodPost, url, strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	req.Header.Set("Authorization", "Bearer "+goodPW)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, string(b)
+}
+
+// A JSON-RPC batch would carry any number of calls past maxInFlight, so the server refuses
+// one before the SDK reads it, however it is spaced; a single call still goes through.
+func TestBatchRefused(t *testing.T) {
+	srv, _ := testHandler(t)
+	url := srv.URL + "/mcp/a@example.test"
+	call := `{"jsonrpc":"2.0","id":%d,"method":"tools/call","params":{"name":"list_folders","arguments":{}}}`
+	batch := "[" + fmt.Sprintf(call, 1) + "," + fmt.Sprintf(call, 2) + "]"
+	for _, lead := range []string{"", " ", "\r\n\t "} {
+		if status, body := postBody(t, url, lead+batch); status != http.StatusBadRequest || body != msgBatch {
+			t.Errorf("batch after %q: %d %q", lead, status, body)
+		}
+	}
+	if status, body := postBody(t, url, " \n"+initialize); status != http.StatusOK {
+		t.Errorf("single call: %d %q", status, body)
 	}
 }

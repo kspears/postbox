@@ -1,9 +1,11 @@
 package mailmcp
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"errors"
+	"io"
 	"log"
 	"net/http"
 	"net/mail"
@@ -30,6 +32,8 @@ const (
 	msgUnreachable    = "The mail server is not answering. Try again shortly."
 	msgThrottled      = "Too many attempts. Try again in 15 minutes."
 	msgBusy           = "Too many requests at once for this mailbox. Try again when one has finished."
+	msgTooLarge       = "The request is too large."
+	msgBatch          = "Send one JSON-RPC message per request: batches are not accepted."
 )
 
 // The largest MCP request body accepted. The largest call is a save_draft with every argument
@@ -160,7 +164,22 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer release()
-	r.Body = http.MaxBytesReader(w, r.Body, maxBody)
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBody))
+	if err != nil {
+		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
+			plain(w, http.StatusRequestEntityTooLarge, msgTooLarge)
+		} else {
+			plain(w, http.StatusBadRequest, "The request body could not be read.")
+		}
+		return
+	}
+	// The SDK runs a JSON-RPC batch's calls at once, past maxInFlight, when the request names
+	// no protocol or an old one. A single message is an object; anything else is refused here.
+	if rest := bytes.TrimLeft(body, " \t\r\n"); len(rest) > 0 && rest[0] != '{' {
+		plain(w, http.StatusBadRequest, msgBatch)
+		return
+	}
+	r.Body = io.NopCloser(bytes.NewReader(body))
 	h.mcp.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), sessionKey{}, sess)))
 }
 

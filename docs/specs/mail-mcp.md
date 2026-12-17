@@ -229,7 +229,11 @@ All new:
 - `POST /mcp/<mailbox address>` speaks MCP over Streamable HTTP, stateless: no session, no
   server-initiated stream. Other methods on that path answer 405. A request body is at most
   512 KiB, which holds the largest call `save_draft` can make even with every character
-  written as a JSON escape, and request headers at most 16 KiB.
+  written as a JSON escape, and request headers at most 16 KiB. A larger body is HTTP 413.
+- A request carries one JSON-RPC message. A body that is not one JSON object, a batch
+  (`[...]`) above all, is HTTP 400 with the body "Send one JSON-RPC message per request:
+  batches are not accepted." The SDK would otherwise run a batch's calls at once whenever the
+  request names no protocol version or one older than 2025-06-18, past the limit below.
 - A signed-in mailbox has at most 4 requests in progress at once. Another is HTTP 429 with the
   body "Too many requests at once for this mailbox. Try again when one has finished." It is
   counted only after sign-in, so a wrong password cannot use up the owner's requests.
