@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/emersion/go-message"
 	gomail "github.com/emersion/go-message/mail"
@@ -331,7 +333,7 @@ func HTMLToText(doc string) string {
 
 // treeToText is HTMLToText for a parsed document.
 func treeToText(root *nethtml.Node) string {
-	var w textWriter
+	w := textWriter{items: map[*nethtml.Node]int{}, linkIsText: linksShowingAddress(root)}
 	w.walk(root)
 	w.endLine()
 	lines := strings.Split(strings.Join(w.lines, "\n"), "\n")
@@ -343,6 +345,10 @@ func treeToText(root *nethtml.Node) string {
 
 var blankRuns = regexp.MustCompile(`\n{3,}`)
 
+// maxQuoteDepth is the most "> " markers a line is written with. Deeper quotes are written at
+// this depth, so text nested in hundreds of blockquotes cannot grow many times over.
+const maxQuoteDepth = 10
+
 // textWriter collects lines of text, each prefixed by the quote depth it was written at.
 type textWriter struct {
 	lines  []string
@@ -350,6 +356,10 @@ type textWriter struct {
 	quote  int
 	open   bool   // the current line has text
 	marker string // a list marker, written before the next text
+	// items counts the items of each numbered list written so far.
+	items map[*nethtml.Node]int
+	// linkIsText holds the links whose text is their address, which is then not repeated.
+	linkIsText map[*nethtml.Node]bool
 }
 
 func (w *textWriter) write(s string) {
@@ -362,7 +372,7 @@ func (w *textWriter) write(s string) {
 }
 
 func (w *textWriter) endLine() {
-	prefix := strings.Repeat("> ", w.quote)
+	prefix := strings.Repeat("> ", min(w.quote, maxQuoteDepth))
 	if w.open {
 		w.lines = append(w.lines, prefix+strings.TrimSpace(w.line.String()))
 	} else if w.line.Len() == 0 && len(w.lines) > 0 && w.lines[len(w.lines)-1] != strings.TrimSpace(prefix) {
@@ -397,7 +407,9 @@ func (w *textWriter) walk(n *nethtml.Node) {
 			w.flush()
 			marker := "- "
 			if n.Parent != nil && n.Parent.DataAtom == atom.Ol {
-				marker = strconv.Itoa(1+countBefore(n)) + ". "
+				// Items are walked in order, so the count so far numbers this one.
+				w.items[n.Parent]++
+				marker = strconv.Itoa(w.items[n.Parent]) + ". "
 			}
 			w.marker = marker
 			w.children(n)
@@ -406,7 +418,7 @@ func (w *textWriter) walk(n *nethtml.Node) {
 			return
 		case atom.A:
 			w.children(n)
-			if href := attr(n, "href"); href != "" && !strings.HasPrefix(href, "mailto:") && href != textOf(n) {
+			if href := attr(n, "href"); href != "" && !strings.HasPrefix(href, "mailto:") && !w.linkIsText[n] {
 				w.write(" <" + href + ">")
 			}
 			return
@@ -440,30 +452,101 @@ func (w *textWriter) children(n *nethtml.Node) {
 	}
 }
 
-// textOf is n's text with its spaces collapsed, as written by textWriter.
-func textOf(n *nethtml.Node) string {
-	var b strings.Builder
+// linksShowingAddress finds the links whose text, spaces collapsed and trimmed, is their
+// address. It reads the document once, handing each piece of text to every link it is inside,
+// and a link stops taking text once it holds more than its address: links nested through
+// tables or objects cannot make the work grow with depth times length.
+func linksShowingAddress(root *nethtml.Node) map[*nethtml.Node]bool {
+	out := map[*nethtml.Node]bool{}
+	var open []*linkText
 	var walk func(*nethtml.Node)
 	walk = func(n *nethtml.Node) {
-		if n.Type == nethtml.TextNode {
-			b.WriteString(n.Data)
+		if n.Type == nethtml.TextNode && len(open) > 0 {
+			c := newChunk(n.Data)
+			for _, l := range open {
+				l.add(c)
+			}
+		}
+		var l *linkText
+		if n.Type == nethtml.ElementNode && n.DataAtom == atom.A {
+			if href := attr(n, "href"); href != "" && !strings.HasPrefix(href, "mailto:") {
+				l = &linkText{href: href}
+				open = append(open, l)
+			}
 		}
 		for c := n.FirstChild; c != nil; c = c.NextSibling {
 			walk(c)
 		}
-	}
-	walk(n)
-	return strings.TrimSpace(spaces.ReplaceAllString(b.String(), " "))
-}
-
-func countBefore(n *nethtml.Node) int {
-	count := 0
-	for s := n.PrevSibling; s != nil; s = s.PrevSibling {
-		if s.Type == nethtml.ElementNode && s.DataAtom == atom.Li {
-			count++
+		if l != nil {
+			open = open[:len(open)-1]
+			out[n] = !l.over && l.text.String() == l.href
 		}
 	}
-	return count
+	walk(root)
+	return out
+}
+
+// chunk is one text node with its spaces collapsed, and where it starts and ends once
+// trimmed of white space.
+type chunk struct {
+	s          string
+	start, end int // s[start:end] is s trimmed; start == len(s) when s is all white space
+}
+
+func newChunk(data string) chunk {
+	s := spaces.ReplaceAllString(data, " ")
+	notSpace := func(r rune) bool { return !unicode.IsSpace(r) }
+	c := chunk{s: s, start: len(s)}
+	if i := strings.LastIndexFunc(s, notSpace); i >= 0 {
+		_, size := utf8.DecodeRuneInString(s[i:])
+		c.start, c.end = strings.IndexFunc(s, notSpace), i+size
+	}
+	return c
+}
+
+// linkText gathers a link's text as strings.TrimSpace of its collapsed text would give it,
+// no further than its address's length.
+type linkText struct {
+	href    string
+	text    strings.Builder // from the first character that is not white space to the last so far
+	pending string          // the white space after text, written once more text follows
+	long    bool            // pending is longer than href
+	over    bool            // the text is longer than href, so it is not href
+}
+
+func (l *linkText) add(c chunk) {
+	if l.over {
+		return
+	}
+	s := c.s
+	if l.text.Len() == 0 {
+		s = s[c.start:] // leading white space is trimmed
+	} else if !l.long && strings.HasSuffix(l.pending, " ") && strings.HasPrefix(s, " ") {
+		s = s[1:] // runs of spaces across text nodes collapse to one
+	}
+	if c.start == len(c.s) { // all white space
+		if l.text.Len() > 0 {
+			l.addPending(s)
+		}
+		return
+	}
+	core := s[:len(s)-(len(c.s)-c.end)]
+	if l.long || l.text.Len()+len(l.pending)+len(core) > len(l.href) {
+		l.over = true
+		return
+	}
+	l.text.WriteString(l.pending)
+	l.text.WriteString(core)
+	l.pending, l.long = "", false
+	l.addPending(c.s[c.end:])
+}
+
+func (l *linkText) addPending(s string) {
+	if l.long || len(l.pending)+len(s) > len(l.href) {
+		l.long = true
+		return
+	}
+	l.pending += s
 }
 
 func attr(n *nethtml.Node, key string) string {

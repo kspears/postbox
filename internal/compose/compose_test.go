@@ -272,3 +272,72 @@ func TestInlineImageIsAnInlinePart(t *testing.T) {
 		t.Error("the image is an attachment")
 	}
 }
+
+// A link's address follows its text unless the text, spaces collapsed and trimmed, is the
+// address itself.
+func TestHTMLToTextLinkText(t *testing.T) {
+	for in, want := range map[string]string{
+		`<a href="https://x.test"> https://x.test </a>`:                           "https://x.test",
+		`<a href="https://x.test">&nbsp;https://x.test&#x2003;</a>`:               "https://x.test",
+		`<a href="https://x.test">https://<b>x</b>.test</a>`:                      "https://x.test",
+		`<a href="a b">a<br>` + "\n\t" + `<i> b</i></a>`:                          "a\nb",
+		`<a href="a b">a&nbsp; b</a>`:                                             "a\u00a0 b <a b>",
+		`<a href="https://x.test">https://x.test/more</a>`:                        "https://x.test/more <https://x.test>",
+		`<a href="ab">a</a>`:                                                      "a <ab>",
+		`<a href="https://x.test"><table><td><a href="y">y</a>https://x.test</a>`: "yhttps://x.test\n<https://x.test>",
+	} {
+		if got := HTMLToText(in); got != want {
+			t.Errorf("HTMLToText(%s)\n got  %q\n want %q", in, got, want)
+		}
+	}
+}
+
+// Each list item's number was found by counting the items before it, so a long list took
+// quadratic time: 40,000 items took about 10 seconds.
+func TestHTMLToTextLongList(t *testing.T) {
+	const n = 100000
+	start := time.Now()
+	got := HTMLToText("<ol>" + strings.Repeat("<li>a", n) + "</ol>")
+	if d := time.Since(start); d > 5*time.Second {
+		t.Fatalf("took %v", d)
+	}
+	if !strings.HasPrefix(got, "1. a\n2. a\n") || !strings.HasSuffix(got, "\n100000. a") {
+		t.Errorf("numbering: %q … %q", got[:20], got[len(got)-20:])
+	}
+	nested := `<ol><li>a<ol><li>x</li><li>y</li></ol></li><p>gap</p><li>b</li><li>c</li></ol><ol><li>d</li></ol>`
+	if got, want := HTMLToText(nested), "1. a\n1. x\n2. y\ngap\n2. b\n3. c\n1. d"; got != want {
+		t.Errorf("nested lists\n got  %q\n want %q", got, want)
+	}
+}
+
+// Every line of text inside deeply nested quotes was written with one marker per level, so
+// 100 KB of HTML became 15 MB of text.
+func TestHTMLToTextQuoteDepth(t *testing.T) {
+	in := strings.Repeat("<blockquote>", 400) + strings.Repeat("a<br>", 20000)
+	got := HTMLToText(in)
+	if len(got) > 5*len(in) {
+		t.Errorf("%d bytes of HTML became %d of text", len(in), len(got))
+	}
+	first, _, _ := strings.Cut(got, "\n")
+	if want := strings.Repeat("> ", maxQuoteDepth) + "a"; first != want {
+		t.Errorf("first line %q, want %q", first, want)
+	}
+}
+
+// Each link's text was gathered from all that is inside it, so links nested through tables
+// and objects (up to the parser's depth limit) made the work grow with depth times length:
+// 1 MB took 9 seconds.
+func TestHTMLToTextNestedLinks(t *testing.T) {
+	// Each unit opens two or five elements; the parser refuses more than 512 open at once.
+	for unit, n := range map[string]int{`<a href="https://x.test">x<object>`: 250, `<a href="https://x.test">x<table><td>`: 100} {
+		in := strings.Repeat(unit, n) + strings.Repeat("word ", 200000)
+		start := time.Now()
+		got := HTMLToText(in)
+		if d := time.Since(start); d > 3*time.Second {
+			t.Errorf("%s: took %v", unit, d)
+		}
+		if !strings.Contains(got, "word word") {
+			t.Errorf("%s: text lost", unit)
+		}
+	}
+}
