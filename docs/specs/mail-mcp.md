@@ -296,6 +296,14 @@ one of the server's own messages, `server_message` (`summary`).
   the owner's aliases.
 - `kept_uids` are the messages `move` will refuse (see "Kept messages").
 
+Header values a sender writes are cut in every result and log entry, on a character boundary,
+with `[…]` at the end of a cut value: a subject at 300 characters, a person's name or an
+attachment's name or type at 200, an address at 320 and a Message-ID at 250. A list of people
+(`participants`, `from`, `to`, `cc`) shows its first 20 and an attachment list its first 50,
+then one entry with no address whose name is `[…] <n> more`. Nothing matches on a cut value:
+`restore` finds a message by folder and uid, and a reply's `In-Reply-To` and `References` come
+from the original's own headers.
+
 A message in `read_conversation`: `folder`, `uid`, `from`, `to`, `cc`, `date`, `subject`,
 `unread`, `flagged`, `kept`, `can_unsubscribe`, `attachments` (each `name`, `type`, `size`)
 and `body`.

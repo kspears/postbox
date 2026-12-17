@@ -1,0 +1,98 @@
+package mailmcp
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+	"unicode/utf8"
+
+	"github.com/emersion/go-imap/v2"
+
+	pbmail "github.com/kspears/postbox/internal/mail"
+)
+
+func TestClip(t *testing.T) {
+	if got := clip("short", 10); got != "short" {
+		t.Errorf("short: %q", got)
+	}
+	if got := clip(strings.Repeat("é", 5), 5); got != strings.Repeat("é", 5) {
+		t.Errorf("exact: %q", got)
+	}
+	if got := clip(strings.Repeat("é", 6), 5); got != strings.Repeat("é", 5)+cutMark {
+		t.Errorf("long: %q", got)
+	}
+	if got := clip("ab\xffcd", 3); got != "ab\xff"+cutMark {
+		t.Errorf("invalid UTF-8: %q", got)
+	}
+}
+
+// hostile is a message whose sender set every header field as large as the mail server takes.
+func hostile() pbmail.Message {
+	many := func(n int) []pbmail.Person {
+		out := make([]pbmail.Person, n)
+		for i := range out {
+			out[i] = pbmail.Person{Name: strings.Repeat("N", 5000), Email: strings.Repeat("e", 5000) + "@example.test"}
+		}
+		return out
+	}
+	m := pbmail.Message{
+		Folder: "INBOX", UID: 7, From: many(3), To: many(500), Cc: many(500),
+		Subject: strings.Repeat("Ü", 50_000), Attachments: make([]pbmail.Attachment, 500),
+	}
+	for i := range m.Attachments {
+		m.Attachments[i] = pbmail.Attachment{Name: strings.Repeat("a", 5000), Type: strings.Repeat("t", 5000)}
+	}
+	return m
+}
+
+func checkPeople(t *testing.T, what string, ps []pbmail.Person, total int) {
+	t.Helper()
+	if len(ps) != maxPeople+1 || ps[maxPeople].Email != "" || !strings.Contains(ps[maxPeople].Name, "more") {
+		t.Errorf("%s: %d people, last %+v", what, len(ps), ps[len(ps)-1])
+	}
+	for _, p := range ps[:maxPeople] {
+		if utf8.RuneCountInString(p.Name) > maxName+3 || utf8.RuneCountInString(p.Email) > maxEmail+3 ||
+			!strings.HasSuffix(p.Name, cutMark) || !strings.HasSuffix(p.Email, cutMark) {
+			t.Errorf("%s: person not cut: %d %d", what, len(p.Name), len(p.Email))
+		}
+	}
+}
+
+// Header fields a sender controls are cut, visibly, in results and in log entries.
+func TestHeaderCaps(t *testing.T) {
+	m := hostile()
+	o := messageHeaders(m)
+	if utf8.RuneCountInString(o.Subject) > maxHeaderSubject+3 || !strings.HasSuffix(o.Subject, cutMark) {
+		t.Errorf("subject: %d characters", utf8.RuneCountInString(o.Subject))
+	}
+	checkPeople(t, "to", o.To, 500)
+	checkPeople(t, "cc", o.Cc, 500)
+	if len(o.From) != 3 {
+		t.Errorf("from: %d", len(o.From))
+	}
+	if len(o.Attachments) != maxAttachments+1 || !strings.Contains(o.Attachments[maxAttachments].Name, "more") ||
+		!strings.HasSuffix(o.Attachments[0].Name, cutMark) || !strings.HasSuffix(o.Attachments[0].Type, cutMark) {
+		t.Errorf("attachments: %d, first %q", len(o.Attachments), o.Attachments[0].Name[:10])
+	}
+	if b, _ := json.Marshal(o); len(b) > 64<<10 {
+		t.Errorf("one message's headers are %d bytes", len(b))
+	}
+
+	c := pbmail.Conversation{ID: 7, UIDs: []imap.UID{7}, Subject: m.Subject, Participants: m.To, Date: time.Now()}
+	co := conversationOut("INBOX", c, nil)
+	if !strings.HasSuffix(co.Subject, cutMark) {
+		t.Errorf("conversation subject not cut")
+	}
+	checkPeople(t, "participants", co.Participants, 500)
+
+	e := newEntry(time.Now(), actMoved)
+	e.describe(m)
+	if utf8.RuneCountInString(e.Subject) > maxHeaderSubject+3 || utf8.RuneCountInString(e.Sender) > maxName+maxEmail+10 ||
+		!strings.HasSuffix(e.Subject, cutMark) {
+		t.Errorf("entry: subject %d, sender %d", len(e.Subject), len(e.Sender))
+	}
+	if line, _ := json.Marshal(e); len(line) > 4<<10 {
+		t.Errorf("a log line is %d bytes", len(line))
+	}
+}

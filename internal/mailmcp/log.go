@@ -81,16 +81,19 @@ func entryDay(id string) (time.Time, bool) {
 	return t, err == nil
 }
 
-// describe fills in the message an entry is about.
+// describe fills in the message an entry is about, each value cut as in a result (clip): an
+// entry is written twice per move and read back by every logged call. Nothing matches on
+// these values; restore finds a message by its folders and uids.
 func (e *entry) describe(m pbmail.Message) {
 	if len(m.From) > 0 {
-		e.Sender = m.From[0].Email
-		if m.From[0].Name != "" {
-			e.Sender = m.From[0].Name + " <" + m.From[0].Email + ">"
+		from := peopleOut(m.From[:1])[0]
+		e.Sender = from.Email
+		if from.Name != "" {
+			e.Sender = from.Name + " <" + from.Email + ">"
 		}
 	}
-	e.Subject = m.Subject
-	e.MessageID = m.MessageID()
+	e.Subject = clip(m.Subject, maxHeaderSubject)
+	e.MessageID = clip(m.MessageID(), maxMessageID)
 }
 
 // logFolderName is the folder inside the server's folder that holds the activity log, so the

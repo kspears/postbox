@@ -109,6 +109,48 @@ type convOut struct {
 
 func rfc3339(t time.Time) string { return t.UTC().Format(time.RFC3339) }
 
+// Caps on the header values a sender writes, in characters, and on how many people and
+// attachments one list shows, so a message cannot fill a result or the activity log. A cut
+// value ends in cutMark; a cut list ends in an entry saying how many more there were.
+const (
+	maxHeaderSubject = 300
+	maxName          = 200 // a person's name, an attachment's name or type
+	maxEmail         = 320
+	maxMessageID     = 250
+	maxPeople        = 20
+	maxAttachments   = 50
+	cutMark          = "[…]"
+)
+
+// clip cuts v to at most limit characters, on a character boundary, ending it in cutMark when
+// anything was cut.
+func clip(v string, limit int) string {
+	n := 0
+	for i := range v {
+		if n == limit {
+			return v[:i] + cutMark
+		}
+		n++
+	}
+	return v
+}
+
+// peopleOut is a list of people for a result: the first maxPeople, each cut, and then one
+// with no address saying how many more there were.
+func peopleOut(ps []pbmail.Person) []pbmail.Person {
+	out := make([]pbmail.Person, 0, min(len(ps), maxPeople+1))
+	for _, p := range ps[:min(len(ps), maxPeople)] {
+		out = append(out, pbmail.Person{Name: clip(p.Name, maxName), Email: clip(p.Email, maxEmail)})
+	}
+	if len(ps) > maxPeople {
+		out = append(out, pbmail.Person{Name: fmt.Sprintf("%s %d more", cutMark, len(ps)-maxPeople)})
+	}
+	return out
+}
+
+// subjectOut is a subject for a result: redacted, then cut.
+func subjectOut(v string) string { return clip(redact(v), maxHeaderSubject) }
+
 // isKept reports whether move will refuse a message (spec, "Kept messages").
 func isKept(folder string, flags []imap.Flag) bool {
 	return slices.Contains(flags, kwKept) || slices.Contains(flags, kwMoved) && strings.EqualFold(folder, "INBOX")
@@ -118,7 +160,7 @@ func isKept(folder string, flags []imap.Flag) bool {
 // in Sent answers.
 func conversationOut(folder string, c pbmail.Conversation, answered map[string]bool) convOut {
 	out := convOut{
-		ID: c.ID, UIDs: c.UIDs, Subject: redact(c.Subject), Participants: c.Participants, Snippet: redact(c.Snippet),
+		ID: c.ID, UIDs: c.UIDs, Subject: subjectOut(c.Subject), Participants: peopleOut(c.Participants), Snippet: redact(c.Snippet),
 		Date: rfc3339(c.Date), Count: c.Count, Unread: c.Unread, Flagged: c.Flagged,
 		Attachments: c.Attachments, KeptUIDs: []imap.UID{},
 	}
@@ -372,14 +414,7 @@ func (h *Handler) readConversation(ctx context.Context, s *session, in readArgs)
 		// Bodies newest first, until the total is spent.
 		for i := len(msgs) - 1; i >= 0; i-- {
 			m := msgs[i]
-			o := messageOut{
-				Folder: m.Folder, UID: m.UID, From: m.From, To: m.To, Cc: m.Cc,
-				Date: rfc3339(m.Date), Subject: redact(m.Subject), Unread: m.Unread, Flagged: m.Flagged,
-				Kept: isKept(m.Folder, m.Flags), Attachments: []attachmentOut{},
-			}
-			for _, a := range m.Attachments {
-				o.Attachments = append(o.Attachments, attachmentOut{Name: redact(a.Name), Type: a.Type, Size: a.Size})
-			}
+			o := messageHeaders(m)
 			if target, _ := oneClick(headers[m.UID]); m.Folder == in.Folder && target != nil {
 				o.CanUnsubscribe = true
 			}
@@ -407,6 +442,23 @@ func (h *Handler) readConversation(ctx context.Context, s *session, in readArgs)
 		return nil, err
 	}
 	return wrapped{out}, nil
+}
+
+// messageHeaders is a message for a result without its body or unsubscribe offer, every header
+// value a sender writes redacted where mail text is and cut.
+func messageHeaders(m pbmail.Message) messageOut {
+	o := messageOut{
+		Folder: m.Folder, UID: m.UID, From: peopleOut(m.From), To: peopleOut(m.To), Cc: peopleOut(m.Cc),
+		Date: rfc3339(m.Date), Subject: subjectOut(m.Subject), Unread: m.Unread, Flagged: m.Flagged,
+		Kept: isKept(m.Folder, m.Flags), Attachments: []attachmentOut{},
+	}
+	for _, a := range m.Attachments[:min(len(m.Attachments), maxAttachments)] {
+		o.Attachments = append(o.Attachments, attachmentOut{Name: clip(redact(a.Name), maxName), Type: clip(a.Type, maxName), Size: a.Size})
+	}
+	if n := len(m.Attachments) - maxAttachments; n > 0 {
+		o.Attachments = append(o.Attachments, attachmentOut{Name: fmt.Sprintf("%s %d more", cutMark, n)})
+	}
+	return o
 }
 
 type flagArgs struct {
