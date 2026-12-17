@@ -1,10 +1,14 @@
 package mail
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log"
 	"math"
+	"os"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -93,6 +97,33 @@ func TestEachFolder(t *testing.T) {
 	}
 	if got, err := eachFolder(nil, func(string) ([]int, error) { return nil, nil }); err != nil || len(got) != 0 {
 		t.Errorf("no folders: %v, %v", got, err)
+	}
+}
+
+// A folder whose work panics, on hostile mail say, fails the search with ErrInternal instead
+// of stopping the process, and the log line holds no part of the panic's value.
+func TestEachFolderPanic(t *testing.T) {
+	var logged bytes.Buffer
+	log.SetOutput(&logged)
+	defer log.SetOutput(os.Stderr)
+	_, err := eachFolder([]string{"a", "b", "c"}, func(f string) ([]int, error) {
+		if f == "b" {
+			panic("Subject: fake private words")
+		}
+		return []int{1}, nil
+	})
+	if !errors.Is(err, ErrInternal) || strings.Contains(err.Error(), "private") {
+		t.Errorf("error %v, want ErrInternal", err)
+	}
+	if !strings.Contains(logged.String(), "panic") || strings.Contains(logged.String(), "private") {
+		t.Errorf("log: %q", logged.String())
+	}
+	var nilMap map[string]int
+	if _, err := eachFolder([]string{"a"}, func(string) ([]int, error) {
+		nilMap["x"] = 1
+		return nil, nil
+	}); !errors.Is(err, ErrInternal) {
+		t.Errorf("runtime error: %v", err)
 	}
 }
 

@@ -171,6 +171,8 @@ func (h *Handler) toolError(s *session, err error) string {
 		return msgRefused
 	case errors.Is(err, pbmail.ErrUnreachable), errors.Is(err, context.DeadlineExceeded):
 		return msgUnreachable
+	case errors.Is(err, pbmail.ErrInternal):
+		return msgInternal
 	default:
 		return "The mail server could not do that: " + err.Error()
 	}

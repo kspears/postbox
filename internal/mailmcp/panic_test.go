@@ -2,11 +2,13 @@ package mailmcp
 
 import (
 	"context"
+	"fmt"
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/kspears/postbox/internal/clock"
+	pbmail "github.com/kspears/postbox/internal/mail"
 )
 
 // The SDK runs tool handlers on goroutines of its own with no recover, so a panic on hostile
@@ -38,5 +40,13 @@ func TestToolPanicIsRecovered(t *testing.T) {
 		if !res.IsError || res.Content[0].(*mcp.TextContent).Text != msgInternal {
 			t.Errorf("result: %+v", res.Content[0])
 		}
+	}
+}
+
+// A search whose folder work panicked on one of its own goroutines answers as a panic does.
+func TestSearchPanicAnswer(t *testing.T) {
+	h := &Handler{}
+	if got := h.toolError(&session{}, fmt.Errorf("search: %w", pbmail.ErrInternal)); got != msgInternal {
+		t.Errorf("answer %q", got)
 	}
 }

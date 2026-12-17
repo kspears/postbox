@@ -3,7 +3,11 @@ package mail
 import (
 	"cmp"
 	"context"
+	"errors"
+	"log"
 	"maps"
+	"runtime"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
@@ -126,8 +130,14 @@ func (p *Pool) SearchExcluding(ctx context.Context, acct Account, from, query st
 	return out, nil
 }
 
+// ErrInternal is the error of work that panicked, on hostile mail say, where nothing above it
+// recovers: eachFolder's goroutines. Pool.Do has already closed the connection it ran on.
+var ErrInternal = errors.New("internal error")
+
 // eachFolder runs fn for every folder, one per command connection at a time, and returns the
-// answers in folders' order, or the first error.
+// answers in folders' order, or the first error. A panic in fn is that folder's error,
+// ErrInternal, logged with a runtime error's own text and the stack but never the panic's
+// value otherwise, which may hold mail.
 func eachFolder[T any](folders []string, fn func(string) ([]T, error)) ([][]T, error) {
 	out := make([][]T, len(folders))
 	errs := make([]error, len(folders))
@@ -136,7 +146,7 @@ func eachFolder[T any](folders []string, fn func(string) ([]T, error)) ([][]T, e
 	for range min(commandConns, len(folders)) {
 		wg.Go(func() {
 			for i := range next {
-				out[i], errs[i] = fn(folders[i])
+				out[i], errs[i] = recovered(fn, folders[i])
 			}
 		})
 	}
@@ -151,6 +161,22 @@ func eachFolder[T any](folders []string, fn func(string) ([]T, error)) ([][]T, e
 		}
 	}
 	return out, nil
+}
+
+func recovered[T any](fn func(string) ([]T, error), folder string) (out []T, err error) {
+	defer func() {
+		v := recover()
+		if v == nil {
+			return
+		}
+		what := "panic"
+		if re, ok := v.(runtime.Error); ok {
+			what += ": " + re.Error()
+		}
+		log.Printf("search: %s\n%s", what, debug.Stack())
+		out, err = nil, ErrInternal
+	}()
+	return fn(folder)
 }
 
 // searchScope returns the folders a search started from folder covers: Junk or Trash, with
