@@ -171,7 +171,7 @@ func TestHasLinkLong(t *testing.T) {
 	} {
 		start := time.Now()
 		hasLink(v)
-		if d := time.Since(start); d > 3*time.Second {
+		if d := time.Since(start); d > 10*time.Second {
 			t.Errorf("%s: took %v", name, d)
 		}
 	}

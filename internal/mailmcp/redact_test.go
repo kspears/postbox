@@ -124,21 +124,27 @@ func TestStripQuotedHTMLBlockquote(t *testing.T) {
 }
 
 // redactCodes compared every short number with every code word and every kept amount, so a
-// long body of codes and amounts took quadratic time: 256 KiB took 0.4 s, 4 MiB minutes.
+// long body of codes and amounts took quadratic time: 256 KiB took 0.4 s, 1 MiB 6 s and 4 MiB
+// minutes. Four times the text must take well under sixteen times as long, on any machine.
 func TestRedactLong(t *testing.T) {
-	in := strings.Repeat("code 1234 $5.00 call 555-123-4567 ", 2<<20/34)
-	start := time.Now()
-	got := redact(in)
-	if d := time.Since(start); d > 5*time.Second {
-		t.Fatalf("took %v", d)
+	const unit = "code 1234 $5.00 call 555-123-4567 "
+	var took [2]time.Duration
+	for i, size := range []int{256 << 10, 1 << 20} {
+		in := strings.Repeat(unit, size/len(unit))
+		start := time.Now()
+		got := redact(in)
+		took[i] = time.Since(start)
+		if !strings.HasPrefix(got, "code [code] $5.00 call 555-123-4567 code [code]") {
+			t.Errorf("got %q", got[:80])
+		}
 	}
-	if !strings.HasPrefix(got, "code [code] $5.00 call 555-123-4567 code [code]") {
-		t.Errorf("got %q", got[:80])
+	if took[1] > 8*took[0] {
+		t.Errorf("256 KiB took %v, 1 MiB %v", took[0], took[1])
 	}
 	// A link ending in a long run of punctuation, each mark moved to the sentence one at a time.
-	in = "https://h.example/x?t=1" + strings.Repeat(")", 1<<20)
-	start = time.Now()
-	got = redact(in)
+	in := "https://h.example/x?t=1" + strings.Repeat(")", 1<<20)
+	start := time.Now()
+	got := redact(in)
 	if d := time.Since(start); d > 5*time.Second {
 		t.Fatalf("link: took %v", d)
 	}
