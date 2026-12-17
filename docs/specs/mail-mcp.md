@@ -951,6 +951,7 @@ Live, by hand, after the deploy:
 | Packaging | Second program in the Postbox image | One release, one pin | agent default |
 | MCP library | The official Go SDK | Maintained with the protocol | agent default |
 | Cleanup cadence | Twice a day, in the example prompt | Kevin's "once or twice a day" | user |
+| Resource limits | 512 KiB of a body read, two conversions at once, 4 requests in progress per mailbox, a 512 KiB request body, caps on every free-text argument and on sender-written header values | One message or one app password cannot exhaust the container (0.5 CPU, 256 MiB) every mailbox shares; each cap sits well above legitimate use | agent default, 2026-12-16 |
 
 ## Open questions
 
