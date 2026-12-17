@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/emersion/go-imap/v2"
 )
@@ -154,21 +155,65 @@ func (c *Conn) Messages(folder string, uids []imap.UID) ([]Message, error) {
 // MessageID is the message's Message-ID without angle brackets, or "".
 func (m Message) MessageID() string { return m.messageID }
 
-// BodySource returns the text of one message's body part, decoded, before any rendering, and
-// whether it is HTML. It reads at most maxBodyBytes and never marks the message read. It
-// reports ErrNotFound when the message is gone; a message with no body part has empty text.
-func (c *Conn) BodySource(folder string, uid imap.UID) (text string, html bool, err error) {
+// Source is one message's body part before any rendering, as the mail MCP server reads it.
+type Source struct {
+	// Header holds the header fields asked for, as the message has them.
+	Header []byte
+	Text   string // decoded to UTF-8
+	HTML   bool
+	// Truncated reports that the part is longer than the limit asked for, so Text is its start.
+	Truncated bool
+}
+
+// BodySource returns one message's body part, decoded, and the header fields named, if any,
+// without the rest of the message: attachments are never read. It reads at most limit bytes of
+// the part, and keeps at most limit bytes of its decoded text, cut on a character boundary. It
+// never marks the message read, and reports ErrNotFound when the message is gone; a message
+// with no body part has empty text.
+func (c *Conn) BodySource(folder string, uid imap.UID, limit int, header ...string) (Source, error) {
 	l, err := c.bodyLayout(folder, uid)
-	if err != nil || l.bodyPart == nil {
-		return "", false, err
-	}
-	body := section(l.body, maxBodyBytes)
-	bufs, err := c.Fetch(imap.UIDSetNum(uid), &imap.FetchOptions{UID: true, BodySection: []*imap.FetchItemBodySection{body}}).Collect()
 	if err != nil {
-		return "", false, err
+		return Source{}, err
+	}
+	var sections []*imap.FetchItemBodySection
+	var head, body *imap.FetchItemBodySection
+	if len(header) > 0 {
+		head = &imap.FetchItemBodySection{Specifier: imap.PartSpecifierHeader, HeaderFields: header, Peek: true}
+		sections = append(sections, head)
+	}
+	if l.bodyPart != nil {
+		body = section(l.body, int64(limit)+1) // one byte more shows whether there is more
+		sections = append(sections, body)
+	}
+	if len(sections) == 0 {
+		return Source{}, nil
+	}
+	bufs, err := c.Fetch(imap.UIDSetNum(uid), &imap.FetchOptions{UID: true, BodySection: sections}).Collect()
+	if err != nil {
+		return Source{}, err
 	}
 	if len(bufs) == 0 {
-		return "", false, ErrNotFound
+		return Source{}, ErrNotFound
 	}
-	return decodeBody(bufs[0].FindBodySection(body), l.bodyPart), strings.EqualFold(l.bodyPart.Subtype, "html"), nil
+	var src Source
+	if head != nil {
+		src.Header = bufs[0].FindBodySection(head)
+	}
+	if body == nil {
+		return src, nil
+	}
+	raw := bufs[0].FindBodySection(body)
+	if len(raw) > limit {
+		raw, src.Truncated = raw[:limit], true
+	}
+	src.Text = decodeBody(raw, l.bodyPart)
+	if len(src.Text) > limit { // a charset can grow when decoded to UTF-8
+		cut := limit
+		for cut > 0 && !utf8.RuneStart(src.Text[cut]) {
+			cut--
+		}
+		src.Text, src.Truncated = src.Text[:cut], true
+	}
+	src.HTML = strings.EqualFold(l.bodyPart.Subtype, "html")
+	return src, nil
 }

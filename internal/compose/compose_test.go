@@ -118,6 +118,29 @@ func TestParseOriginal(t *testing.T) {
 	}
 }
 
+// ParseHeader gives what Parse gives from the header, the Message-ID whole however long.
+func TestParseHeader(t *testing.T) {
+	id := strings.Repeat("x", 300) + "@example.test"
+	header := "From: Bob <bob@example.test>\r\nTo: alice@example.test\r\nSubject: =?utf-8?q?Caf=C3=A9?=\r\n" +
+		"Message-ID: <" + id + ">\r\nIn-Reply-To: <m1@example.test>\r\n\r\n"
+	o, err := ParseHeader([]byte(header))
+	if err != nil {
+		t.Fatal(err)
+	}
+	whole, err := Parse([]byte(header+"body"), "INBOX", 9)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o.Subject != "Café" || o.MessageID != id || o.References[0] != "m1@example.test" || o.From[0] != whole.From[0] ||
+		o.Subject != whole.Subject || o.MessageID != whole.MessageID || o.Text != "" {
+		t.Errorf("got %+v, Parse gives %+v", o, whole)
+	}
+	d := Respond(o, ModeReply, []Person{{Email: "alice@example.test"}})
+	if d.InReplyTo != id || d.References[len(d.References)-1] != id {
+		t.Errorf("threading: %q %q", d.InReplyTo, d.References)
+	}
+}
+
 func TestRespond(t *testing.T) {
 	me := Person{Email: "alice@example.test"}
 	o := &Original{

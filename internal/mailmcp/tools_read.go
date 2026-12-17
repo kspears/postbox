@@ -359,6 +359,7 @@ type messageOut struct {
 	Attachments    []attachmentOut `json:"attachments"`
 	Body           string          `json:"body"`
 	Truncated      bool            `json:"truncated,omitempty"`
+	BodyCut        bool            `json:"body_cut,omitempty"`
 	QuoteOmitted   bool            `json:"quote_omitted,omitempty"`
 	BodyOmitted    bool            `json:"body_omitted,omitempty"`
 }
@@ -379,8 +380,8 @@ func (h *Handler) readConversation(ctx context.Context, s *session, in readArgs)
 	var out struct {
 		Messages []messageOut `json:"messages"`
 	}
+	var msgs []pbmail.Message
 	err := h.pool.Do(ctx, s.account(), func(c *pbmail.Conn) error {
-		var msgs []pbmail.Message
 		var err error
 		if in.ID != 0 {
 			var sent string
@@ -410,36 +411,60 @@ func (h *Handler) readConversation(ctx context.Context, s *session, in readArgs)
 		if err != nil {
 			return err
 		}
-		total := 0
-		// Bodies newest first, until the total is spent.
-		for i := len(msgs) - 1; i >= 0; i-- {
-			m := msgs[i]
-			o := messageHeaders(m)
+		for i, m := range msgs {
+			out.Messages[i] = messageHeaders(m)
 			if target, _ := oneClick(headers[m.UID]); m.Folder == in.Folder && target != nil {
-				o.CanUnsubscribe = true
+				out.Messages[i].CanUnsubscribe = true
 			}
-			if total >= totalLimit {
-				o.BodyOmitted = true
-			} else if m.HasBody {
-				source, html, err := c.BodySource(m.Folder, m.UID)
-				if err != nil && !errors.Is(err, pbmail.ErrNotFound) {
-					return err
-				}
-				text := bodyText(source, html)
-				// In a conversation, a reply's quote of earlier messages repeats what the result
-				// already holds; the oldest message keeps its quote, which may be all there is.
-				if in.ID != 0 && i > 0 {
-					text, o.QuoteOmitted = stripQuoted(text)
-				}
-				o.Body, o.Truncated = cut(redact(text), in.Offset, min(bodyLimit, totalLimit-total))
-				total += len([]rune(o.Body))
-			}
-			out.Messages[i] = o
 		}
 		return nil
 	})
 	if err != nil {
 		return nil, err
+	}
+	// Bodies newest first, until the total is spent. Each is fetched on a connection of the
+	// pool and turned into text once the connection is back, so a slow body never holds one.
+	total := 0
+	for i := len(msgs) - 1; i >= 0; i-- {
+		m, o := msgs[i], &out.Messages[i]
+		if total >= totalLimit {
+			o.BodyOmitted = true
+			continue
+		}
+		if !m.HasBody {
+			continue
+		}
+		var src pbmail.Source
+		err := h.pool.Do(ctx, s.account(), func(c *pbmail.Conn) (err error) {
+			src, err = c.BodySource(m.Folder, m.UID, maxSourceBytes)
+			if errors.Is(err, pbmail.ErrNotFound) {
+				return nil
+			}
+			return err
+		})
+		if err != nil {
+			return nil, err
+		}
+		var text string
+		err = convert(ctx, func() {
+			text = bodyText(src.Text, src.HTML)
+			// In a conversation, a reply's quote of earlier messages repeats what the result
+			// already holds; the oldest message keeps its quote, which may be all there is.
+			if in.ID != 0 && i > 0 {
+				text, o.QuoteOmitted = stripQuoted(text)
+			}
+			text = redact(text)
+		})
+		if err != nil {
+			return nil, err
+		}
+		// A body longer than the server reads ends in a line saying so, which offset reaches
+		// too, and is marked, so what was read never passes for the whole.
+		if src.Truncated {
+			text, o.BodyCut = text+"\n"+msgBodyCut, true
+		}
+		o.Body, o.Truncated = cut(text, in.Offset, min(bodyLimit, totalLimit-total))
+		total += len([]rune(o.Body))
 	}
 	return wrapped{out}, nil
 }

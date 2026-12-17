@@ -83,31 +83,15 @@ func (h *Handler) saveDraft(ctx context.Context, s *session, in draftArgs) (any,
 	return h.logged(ctx, s, func(ctx context.Context) (any, error) {
 		now := h.now()
 		e := newEntry(now, actDraftSaved)
+		quoteCut := false
+		if in.ReplyTo != nil {
+			var err error
+			if d, quoteCut, err = h.replyDraft(ctx, s, *in.ReplyTo, in.All, me); err != nil {
+				return nil, err
+			}
+		}
 		var msg []byte
 		err := h.pool.Do(ctx, s.account(), func(c *pbmail.Conn) error {
-			if in.ReplyTo != nil {
-				raw, err := c.Raw(in.ReplyTo.Folder, in.ReplyTo.UID)
-				if errors.Is(err, pbmail.ErrNotFound) || err == nil && raw == nil {
-					return userError(fmt.Sprintf("No message %d in %s.", in.ReplyTo.UID, in.ReplyTo.Folder))
-				}
-				if err != nil {
-					return folderError(err, in.ReplyTo.Folder)
-				}
-				o, err := compose.Parse(raw, in.ReplyTo.Folder, uint32(in.ReplyTo.UID))
-				if err != nil {
-					return err
-				}
-				// The quote leaves out what the original hides from a person, as reading does.
-				if o.HTML != "" {
-					o.Text = bodyText(o.HTML, true)
-				}
-				mode := compose.ModeReply
-				if in.All {
-					mode = compose.ModeReplyAll
-				}
-				d = compose.Respond(o, mode, []compose.Person{me})
-				d.From = me
-			}
 			d.Text = in.Body + d.Text
 			d.HTML = ""
 			var err error
@@ -139,8 +123,53 @@ func (h *Handler) saveDraft(ctx context.Context, s *session, in draftArgs) (any,
 		if err != nil {
 			return nil, err
 		}
-		return map[string]any{"folder": folder, "uid": uid}, nil
+		out := map[string]any{"folder": folder, "uid": uid}
+		if quoteCut {
+			out["quote_truncated"] = true
+		}
+		return out, nil
 	})
+}
+
+// replyHeaders are the original's header fields a reply is built from.
+var replyHeaders = []string{"From", "Reply-To", "To", "Cc", "Subject", "Date", "Message-ID", "In-Reply-To", "References"}
+
+// replyDraft starts a reply to the message at ref, quoting its text. It reads the original's
+// header fields and body part alone, so replying to mail with large attachments reads none of
+// them, and turns the body into text once the connection is back in the pool. quoteCut reports
+// that the body was longer than the server reads, so the quote holds its start only.
+func (h *Handler) replyDraft(ctx context.Context, s *session, ref replyRef, all bool, me compose.Person) (d *compose.Draft, quoteCut bool, err error) {
+	var src pbmail.Source
+	err = h.pool.Do(ctx, s.account(), func(c *pbmail.Conn) (err error) {
+		src, err = c.BodySource(ref.Folder, ref.UID, maxSourceBytes, replyHeaders...)
+		return err
+	})
+	if errors.Is(err, pbmail.ErrNotFound) || err == nil && src.Header == nil {
+		return nil, false, userError(fmt.Sprintf("No message %d in %s.", ref.UID, ref.Folder))
+	}
+	if err != nil {
+		return nil, false, folderError(err, ref.Folder)
+	}
+	o, err := compose.ParseHeader(src.Header)
+	if err != nil {
+		return nil, false, err
+	}
+	// The quote leaves out what the original hides from a person, as reading does.
+	if src.HTML {
+		err = convert(ctx, func() { o.Text = bodyText(src.Text, true) })
+	} else {
+		o.Text = strings.ReplaceAll(src.Text, "\r\n", "\n")
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	mode := compose.ModeReply
+	if all {
+		mode = compose.ModeReplyAll
+	}
+	d = compose.Respond(o, mode, []compose.Person{me})
+	d.From = me
+	return d, src.Truncated, nil
 }
 
 // checkDraft refuses draft arguments past their caps, before anything reads them.
