@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"runtime"
+	"runtime/debug"
 	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -96,14 +98,36 @@ func newMCPServer(h *Handler) *mcp.Server {
 
 type noArgs struct{}
 
+// msgInternal answers a tool call whose body panicked.
+const msgInternal = "The server could not do that because of an internal error. Check activity before trying a change again."
+
 // tool adapts a tool's body to the SDK: it finds the session, turns the body's error into a
 // tool error with text a person can read, and writes the process log line.
+//
+// The SDK runs handlers on goroutines of its own and recovers nothing, so a panic, on hostile
+// mail say, would stop the process for every mailbox. It is recovered here and answered with
+// msgInternal. Locks and the conversion slots are released by their defers on the way, and
+// Pool.Do closes a connection whose command panicked rather than reusing it. The log line
+// carries a runtime error's own text and the stack, never the panic's value otherwise, which
+// may hold mail.
 func tool[In any](h *Handler, name string, body func(context.Context, *session, In) (any, error)) mcp.ToolHandlerFor[In, any] {
-	return func(ctx context.Context, _ *mcp.CallToolRequest, in In) (*mcp.CallToolResult, any, error) {
+	return func(ctx context.Context, _ *mcp.CallToolRequest, in In) (res *mcp.CallToolResult, _ any, _ error) {
 		sess := sessionFrom(ctx)
 		if sess == nil {
 			return errorResult(msgRefused), nil, nil
 		}
+		defer func() {
+			v := recover()
+			if v == nil {
+				return
+			}
+			what := "panic"
+			if re, ok := v.(runtime.Error); ok {
+				what += ": " + re.Error()
+			}
+			h.logf(sess.caller, sess.mailbox, name, what+"\n"+string(debug.Stack()))
+			res = errorResult(msgInternal)
+		}()
 		out, err := body(ctx, sess, in)
 		if err != nil {
 			text := h.toolError(sess, err)

@@ -262,8 +262,8 @@ type Account struct {
 }
 
 // Do runs fn on a pooled connection for acct. A connection whose command failed for any reason
-// other than the server's own NO or BAD answer is closed rather than reused. A refused login
-// returns ErrRefused.
+// other than the server's own NO or BAD answer, or panicked, is closed rather than reused. A
+// refused login returns ErrRefused.
 //
 // The whole call, waiting for a connection included, is limited to commandTimeout. When the
 // limit passes or ctx ends, the connection is closed under the command, which then fails.
@@ -279,7 +279,10 @@ func (p *Pool) Do(ctx context.Context, acct Account, fn func(*Conn) error) error
 	}
 	defer p.put(c)
 	stop := context.AfterFunc(limited, func() { c.Client.Close() })
+	// Should fn panic, the connection is in a state nothing knows, and is closed, not reused.
+	c.broken = true
 	err = fn(c)
+	c.broken = false
 	stop()
 
 	var status *imap.Error

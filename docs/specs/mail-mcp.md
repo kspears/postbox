@@ -717,6 +717,11 @@ Untrusted mail:
   out of them (tagged `$MailMCPFromJunk`), with "Mail in Junk is never unsubscribed
   from: it would tell the sender the address is read." Any domain can sign its own mail, so a
   signature proves nothing there.
+- A tool call that fails inside the server (a panic, on hostile mail say) answers "The server
+  could not do that because of an internal error. Check activity before trying a change
+  again." and the server goes on serving every mailbox. Its locks are released, the mail
+  server connection it was using is closed rather than reused, and the process log line holds
+  no mail content.
 - The server cannot stop a Claude session's other tools from passing on what it read. The
   README says to give an unattended task the mail connectors only.
 
