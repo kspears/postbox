@@ -88,10 +88,10 @@ func putDatesBack(s string, dates []string) string {
 }
 
 var (
-	// reURL finds a link. Before any query or fragment it stops at brackets, parentheses and
-	// quotes, which often close around a link in text; once a "?" or "#" starts the query, it
-	// runs to white space, "<", ">" or a double quote, so no part of the query is left behind.
-	reURL = regexp.MustCompile(`(?i)\bhttps?://[^\s<>"'()\[\]?#]+(?:[?#][^\s<>"]*)?`)
+	// reURL finds a link: it runs to white space, "<", ">" or a double quote, so a bracket or
+	// quote inside it cannot leave part of its query behind. redactURL gives back what closes
+	// around it.
+	reURL = regexp.MustCompile(`(?i)\bhttps?://[^\s<>"]+`)
 	reSSN = regexp.MustCompile(`\b\d{3}-\d{2}-\d{4}\b`)
 	// reDate finds a date with a four-digit year, written year first (2026-12-11) or day or month
 	// first (11-12-2026), and the time after it, if any (07:15, 7:15:37.123).
@@ -217,7 +217,7 @@ func luhn(digits string) bool {
 // so the link still says where it goes.
 func redactURL(u string) string {
 	// Trailing punctuation belongs to the sentence, not the link, and so does a closing
-	// bracket or quote the link does not open, which only a query can hold.
+	// bracket or quote the link does not open.
 	var count [256]int
 	for i := range len(u) {
 		count[u[i]]++

@@ -57,6 +57,11 @@ func TestRedact(t *testing.T) {
 		{"[https://h.example/in?t=S3CRETxyz].", "[https://h.example/in?[…]]."},
 		{"(see https://h.example/page) and [https://h.example/b]", "(see https://h.example/page) and [https://h.example/b]"},
 		{"'https://h.example/page', then", "'https://h.example/page', then"},
+		{"Go https://x.example/a[1]?token=S3CRETxyz now", "Go https://x.example/a[1]?[…] now"},
+		{"Go https://x.example/a(1)?token=S3CRETxyz now", "Go https://x.example/a(1)?[…] now"},
+		{"Go https://x.example/a'1?token=S3CRETxyz now", "Go https://x.example/a'1?[…] now"},
+		{"Go https://x.example/a(?token=S3CRETxyz now", "Go https://x.example/a(?[…] now"},
+		{"[see](https://h.example/page)", "[see](https://h.example/page)"},
 		// Unicode spaces separate digits as a space does.
 		{"Your verification code is 482\u00a0913.", "Your verification code is [code]."},
 		{"Card 4111\u202f1111\u202f1111\u202f1111 was charged", "Card [card ••1111] was charged"},
