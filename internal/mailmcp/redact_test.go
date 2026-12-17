@@ -3,6 +3,7 @@ package mailmcp
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestRedact(t *testing.T) {
@@ -47,6 +48,20 @@ func TestRedact(t *testing.T) {
 		{"Account 5544-2012-01-15-9876", "Account [number ••9876]"},
 		{"Ref 12-11-10-2026-4455", "Ref [number ••4455]"},
 		{"Odd \uE000 2026-12-11 07 text", "Odd \uE000 [number ••1107] text"},
+		// A query ends at white space, <, > or a double quote, whatever comes before.
+		{"Reset https://h.example/reset?user[email]=a&user[token]=S3CRETxyz now", "Reset https://h.example/reset?[…] now"},
+		{"Go https://h.example/in?next=(home)&token=S3CRETxyz now", "Go https://h.example/in?[…] now"},
+		{"Go https://h.example/in#t='S3CRETxyz' now", "Go https://h.example/in?[…] now"},
+		{`<a href="https://h.example/in?t=S3CRETxyz">`, `<a href="https://h.example/in?[…]">`},
+		{"(see https://h.example/in?t=S3CRETxyz)", "(see https://h.example/in?[…])"},
+		{"[https://h.example/in?t=S3CRETxyz].", "[https://h.example/in?[…]]."},
+		{"(see https://h.example/page) and [https://h.example/b]", "(see https://h.example/page) and [https://h.example/b]"},
+		{"'https://h.example/page', then", "'https://h.example/page', then"},
+		// Unicode spaces separate digits as a space does.
+		{"Your verification code is 482\u00a0913.", "Your verification code is [code]."},
+		{"Card 4111\u202f1111\u202f1111\u202f1111 was charged", "Card [card ••1111] was charged"},
+		{"Account 0001\u20072345\u20076789 is overdrawn", "Account [number ••6789] is overdrawn"},
+		{"Call 555\u00a0123\u00a04567 to log in", "Call 555\u00a0123\u00a04567 to log in"},
 	}
 	for _, c := range cases {
 		if got := redact(c.in); got != c.want {
@@ -105,5 +120,29 @@ func TestStripQuotedHTMLBlockquote(t *testing.T) {
 	got, ok := stripQuoted(bodyText(html, true))
 	if !ok || strings.Contains(got, "Lunch") || !strings.HasPrefix(got, "Works for me.") {
 		t.Errorf("html: %v %q", ok, got)
+	}
+}
+
+// redactCodes compared every short number with every code word and every kept amount, so a
+// long body of codes and amounts took quadratic time: 256 KiB took 0.4 s, 4 MiB minutes.
+func TestRedactLong(t *testing.T) {
+	in := strings.Repeat("code 1234 $5.00 call 555-123-4567 ", 2<<20/34)
+	start := time.Now()
+	got := redact(in)
+	if d := time.Since(start); d > 5*time.Second {
+		t.Fatalf("took %v", d)
+	}
+	if !strings.HasPrefix(got, "code [code] $5.00 call 555-123-4567 code [code]") {
+		t.Errorf("got %q", got[:80])
+	}
+	// A link ending in a long run of punctuation, each mark moved to the sentence one at a time.
+	in = "https://h.example/x?t=1" + strings.Repeat(")", 1<<20)
+	start = time.Now()
+	got = redact(in)
+	if d := time.Since(start); d > 5*time.Second {
+		t.Fatalf("link: took %v", d)
+	}
+	if want := "https://h.example/x?[…]" + strings.Repeat(")", 1<<20); got != want {
+		t.Errorf("link: got %q…", got[:40])
 	}
 }

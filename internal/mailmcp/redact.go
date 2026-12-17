@@ -2,7 +2,6 @@ package mailmcp
 
 import (
 	"regexp"
-	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -89,18 +88,22 @@ func putDatesBack(s string, dates []string) string {
 }
 
 var (
-	reURL = regexp.MustCompile(`(?i)\bhttps?://[^\s<>"'()\[\]]+`)
+	// reURL finds a link. Before any query or fragment it stops at brackets, parentheses and
+	// quotes, which often close around a link in text; once a "?" or "#" starts the query, it
+	// runs to white space, "<", ">" or a double quote, so no part of the query is left behind.
+	reURL = regexp.MustCompile(`(?i)\bhttps?://[^\s<>"'()\[\]?#]+(?:[?#][^\s<>"]*)?`)
 	reSSN = regexp.MustCompile(`\b\d{3}-\d{2}-\d{4}\b`)
 	// reDate finds a date with a four-digit year, written year first (2026-12-11) or day or month
 	// first (11-12-2026), and the time after it, if any (07:15, 7:15:37.123).
 	reDate = regexp.MustCompile(`\b(?:` + year + `-` + month + `-` + day + `|` + day + `-` + day + `-` + year + `)` +
-		`(?:[ T](?:[01]?\d|2[0-4]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?)?\b`)
+		`(?:[\p{Zs}T](?:[01]?\d|2[0-4]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?)?\b`)
 	// reDigits finds runs of digits, single spaces or dashes between them allowed, that could be
-	// a card or an account number.
-	reDigits = regexp.MustCompile(`\b\d(?:[ -]?\d){8,22}\b`)
+	// a card or an account number. A space is any Unicode space separator (\p{Zs}), such as a
+	// no-break space, in this rule and the code and not-a-secret rules.
+	reDigits = regexp.MustCompile(`\b\d(?:[\p{Zs}-]?\d){8,22}\b`)
 	// reCode finds a short number that could be a one-time code: 4 to 8 digits, or two groups of
 	// 3 or 4 digits split by a space or a dash.
-	reCode = regexp.MustCompile(`\b(?:\d{4,8}|\d{3,4}[ -]\d{3,4})\b`)
+	reCode = regexp.MustCompile(`\b(?:\d{4,8}|\d{3,4}[\p{Zs}-]\d{3,4})\b`)
 	// reNotSecret finds written forms of numbers that are not secrets: a North American phone
 	// number with separators, the area code in parentheses or not; a ZIP+4 code; and an amount,
 	// led by a currency sign or written with thousands or one or two decimals. Codes joined by
@@ -119,7 +122,7 @@ const (
 	day   = `(?:0?[1-9]|[12]\d|3[01])`
 )
 
-const notSecret = `(?:\b(?:1[ .-])?\d{3}[ .-]|\(\d{3}\) ?)\d{3}[ .-]\d{4}\b` +
+const notSecret = `(?:\b(?:1[\p{Zs}.-])?\d{3}[\p{Zs}.-]|\(\d{3}\)\p{Zs}?)\d{3}[\p{Zs}.-]\d{4}\b` +
 	`|\b\d{5}-\d{4}\b` +
 	`|[$€£¥]\d+(?:,\d{3})*(?:\.\d{1,2})?\b` +
 	`|\b\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?\b` +
@@ -130,26 +133,28 @@ const codeWindow = 40
 
 // redactCodes masks short numbers that stand near a code word, such as "Your code is 123456"
 // or "482 913 is your verification code". Phone numbers, ZIP+4 codes and amounts stay.
+//
+// The code words, kept numbers and short numbers are each found in order and do not overlap,
+// so one pass over all three decides every number: the work grows with the text's length.
 func redactCodes(s string) string {
 	words := reCodeWord.FindAllStringIndex(s, -1)
 	if len(words) == 0 {
 		return s
 	}
-	near := func(start, end int) bool {
-		for _, w := range words {
-			if w[1] >= start-codeWindow && w[0] <= end+codeWindow {
-				return true
-			}
-		}
-		return false
-	}
 	keep := reNotSecret.FindAllStringIndex(s, -1)
 	var b strings.Builder
 	last := 0
 	for _, m := range reCode.FindAllStringIndex(s, -1) {
-		overlaps := func(k []int) bool { return k[0] < m[1] && k[1] > m[0] }
-		if !near(m[0], m[1]) || slices.ContainsFunc(keep, overlaps) ||
-			isYear(s[m[0]:m[1]]) || strings.HasSuffix(s[:m[0]], "••") {
+		// Words ending too far before this number end too far before every later one.
+		for len(words) > 0 && words[0][1] < m[0]-codeWindow {
+			words = words[1:]
+		}
+		for len(keep) > 0 && keep[0][1] <= m[0] {
+			keep = keep[1:]
+		}
+		near := len(words) > 0 && words[0][0] <= m[1]+codeWindow
+		kept := len(keep) > 0 && keep[0][0] < m[1]
+		if !near || kept || isYear(s[m[0]:m[1]]) || strings.HasSuffix(s[:m[0]], "••") {
 			continue
 		}
 		b.WriteString(s[last:m[0]])
@@ -211,12 +216,23 @@ func luhn(digits string) bool {
 // and masks path segments that look like tokens. The scheme, host and the rest of the path stay,
 // so the link still says where it goes.
 func redactURL(u string) string {
-	// Trailing punctuation belongs to the sentence, not the link.
-	trail := ""
-	for len(u) > 0 && strings.ContainsRune(".,;:!?", rune(u[len(u)-1])) {
-		trail = u[len(u)-1:] + trail
-		u = u[:len(u)-1]
+	// Trailing punctuation belongs to the sentence, not the link, and so does a closing
+	// bracket or quote the link does not open, which only a query can hold.
+	var count [256]int
+	for i := range len(u) {
+		count[u[i]]++
 	}
+	end := len(u)
+	for ; end > 0; end-- {
+		c := u[end-1]
+		unopened := c == ')' && count['('] < count[')'] || c == ']' && count['['] < count[']'] ||
+			c == '\'' && count['\'']%2 == 1
+		if !unopened && !strings.ContainsRune(".,;:!?", rune(c)) {
+			break
+		}
+		count[c]--
+	}
+	u, trail := u[:end], u[end:]
 	cut := false
 	if i := strings.IndexAny(u, "?#"); i >= 0 {
 		u, cut = u[:i], true
