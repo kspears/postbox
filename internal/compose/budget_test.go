@@ -254,3 +254,24 @@ func TestBudgetLeavesMailAlone(t *testing.T) {
 		}
 	}
 }
+
+// FuzzBudget looks for a document whose formatting elements and copies budget counts too few
+// of, or that makes converting it panic.
+func FuzzBudget(f *testing.F) {
+	r := rand.New(rand.NewPCG(3, 4))
+	for range 50 {
+		f.Add(generate(r, 1+r.IntN(60)))
+	}
+	f.Add(fonts(20, 20))
+	f.Fuzz(func(t *testing.T, doc string) {
+		if len(doc) > 64<<10 {
+			return
+		}
+		out, cut, tl := budget(doc)
+		if real := parsedFormatting(out); !cut && real > tl.formatting+tl.copies {
+			t.Fatalf("budget counted %d formatting elements and %d copies, the parser built %d", tl.formatting, tl.copies, real)
+		}
+		HTMLToText(doc)
+		VisibleText(doc, "p{display:none}")
+	})
+}
