@@ -473,7 +473,9 @@ and drafts keep the original. Redaction is best effort:
   single or double, anywhere in it, before the `?` or after, cannot leave part of its query
   behind. Each `http://` or `https://` in that run starts a link of its own, so links joined
   by a bracket or comma (`[a](https://…)`, `a,https://…`) each lose their own user name and
-  query; one inside an earlier link's query goes with that query. Punctuation after a link,
+  query. Once a link has a `?` or `#`, everything after it up to where the link ends is its
+  query, joined links included, and is dropped with it (`https://a.test/x?q=1,https://b.test/y`
+  becomes `https://a.test/x?[…]`), as a redirect's target is. Punctuation after a link,
   and a closing bracket, parenthesis or quote the link does not open, stay in the text. A path segment of 20 or more characters that mixes letters with at least 3 digits,
   or that has no `-`, `_`, `.` or `~` and whose letters are each at least a quarter upper and
   a quarter lower case, becomes `[token]`; a run-together title of short words can match. Unsubscribe reads headers, not body links, so it is unaffected.

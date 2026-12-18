@@ -206,6 +206,22 @@ func TestRedactKeepsWhatMainHid(t *testing.T) {
 		{"http://example.test/a?b=1http://u:hunter5pw@d.example.test/?c=SECRET11", "http://example.test/a?[…]"},
 		{"Your login link: https://example.test/magic/AbCdEfGhIjKlMnOpQrStUv", "Your login link: https://example.test/magic/[token]"},
 		{"Plain https://example.test/blog/how-to-garden-in-winter stays", "Plain https://example.test/blog/how-to-garden-in-winter stays"},
+		// Links directly after "?", "&", "=" and "#".
+		{"https://redirect.example/?https://target.example/path&ticket=PRIVATE1", "https://redirect.example/?[…]"},
+		{"https://track.example.com/click?https://bank.example.com/acct/4471/statement/name", "https://track.example.com/click?[…]"},
+		{"https://a.test/x?https://b.test/path?ticket=PRIVATE2", "https://a.test/x?[…]"},
+		{"https://a.test/x?q=1,https://user:hunter6pw@b.test/y?t=SECRET12", "https://a.test/x?[…]"},
+		{"https://a.test/x?u=https://b.test/inner/PRIVATE3", "https://a.test/x?[…]"},
+		{"https://a.test/x?a=1&https://b.test/inner/PRIVATE4", "https://a.test/x?[…]"},
+		{"https://a.test/x?a=1&u=https://b.test/inner/PRIVATE5", "https://a.test/x?[…]"},
+		{"https://a.test/x#https://b.test/inner/PRIVATE6", "https://a.test/x?[…]"},
+		{"https://a.test/x#u=https://b.test/inner/PRIVATE7", "https://a.test/x?[…]"},
+		{"https://a.test/x=https://b.test/inner?t=PRIVATE8", "https://a.test/x=https://b.test/inner?[…]"},
+		{"https://a.test/x&https://b.test/inner?t=PRIVATE9", "https://a.test/x\u0026https://b.test/inner?[…]"},
+		{"see https://a.test/x?https://b.test/inner/PRIVATE10.", "see https://a.test/x?[…]."},
+		{"(https://a.test/x?https://b.test/inner/PRIVATE11)", "(https://a.test/x?[…])"},
+		{"https://a.test/x?https://user:hunter7pw@b.test/", "https://a.test/x?[…]"},
+		{"https://a.test/x/?https://b.test/?https://c.test/PRIVATE12", "https://a.test/x/?[…]"},
 	}
 	word := regexp.MustCompile(`[A-Za-z0-9]+`)
 	for _, r := range recorded {

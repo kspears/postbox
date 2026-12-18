@@ -216,26 +216,21 @@ func luhn(digits string) bool {
 // redactLinks redacts what reURL found, which may hold links one after another with nothing
 // between to end the first ("[a](https://…)", "a,https://…"): each scheme starts a link of its
 // own, redacted alone, so a later one's user name or query is never taken for the path of
-// the one before. A link inside an earlier one's query is part of that query, dropped with it
-// but for what closes around it.
+// the one before. Once a link has a query or fragment, the rest of what was found is part of
+// it and goes with it, joined links and all, as a redirect's target does.
 func redactLinks(s string) string {
 	starts := reScheme.FindAllStringIndex(s, -1)
-	if len(starts) <= 1 {
-		return redactURL(s)
-	}
 	var b strings.Builder
-	query := false
 	for i, at := range starts {
 		end := len(s)
 		if i+1 < len(starts) {
 			end = starts[i+1][0]
 		}
-		link, trail := splitTrail(s[at[0]:end])
-		if query {
-			b.WriteString(trail)
-			continue
+		if i+1 == len(starts) || strings.ContainsAny(s[at[0]:end], "?#") {
+			b.WriteString(redactURL(s[at[0]:]))
+			break
 		}
-		query = strings.ContainsAny(link, "?#")
+		link, trail := splitTrail(s[at[0]:end])
 		b.WriteString(redactURL(link) + trail)
 	}
 	return b.String()
