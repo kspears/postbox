@@ -298,11 +298,21 @@ func (h *Handler) createFolder(ctx context.Context, s *session, in createFolderA
 		if errors.Is(err, pbmail.ErrFolderExists) {
 			return nil, userError(fmt.Sprintf("A folder named %s exists.", in.Name))
 		}
-		if err != nil {
+		if err := folderRefused(in.Name, err); err != nil {
 			return nil, err
 		}
 		return map[string]any{"name": in.Name}, nil
 	})
+}
+
+// folderRefused is err, or a plain message in its place when the mail server refused to create
+// the folder name: its own text names no rule a caller can act on and carries its timings.
+func folderRefused(name string, err error) error {
+	var status *imap.Error
+	if !errors.As(err, &status) || status.Type != imap.StatusResponseTypeNo {
+		return err
+	}
+	return userError(fmt.Sprintf("The mail server refused to create a folder named %s. It may accept a shorter name.", name))
 }
 
 // instructionsVersion is one instructions message: uid 0 when there is none.

@@ -626,7 +626,9 @@ tells the sender the mailbox is read, and comes from the mail server's network a
 `create_folder` creates a top-level folder and subscribes to it. It refuses a nested name with
 "Folders can only be created at the top level.", and refuses a name that exists, a special
 folder's name, the server's folder's name, a name of more than 100 characters and a name with
-a control character.
+a control character. A name the mail server refuses, as Dovecot refuses some names of 100
+multi-byte characters, gets "The mail server refused to create a folder named <name>. It may
+accept a shorter name." in place of the server's own text and timings.
 
 ### The server's folder
 

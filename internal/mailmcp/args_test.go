@@ -200,3 +200,18 @@ func TestBatchRefused(t *testing.T) {
 		t.Errorf("single call: %d %q", status, body)
 	}
 }
+
+// A folder the mail server refuses to create is reported in plain words, without the server's
+// own text and timings.
+func TestFolderRefused(t *testing.T) {
+	no := &imap.Error{Type: imap.StatusResponseTypeNo, Code: "CANNOT", Text: "Mailbox name too long (0.001 + 0.000 secs)"}
+	err := folderRefused("Bills", fmt.Errorf("create: %w", no))
+	var ue userError
+	if !errors.As(err, &ue) || strings.Contains(err.Error(), "secs") || !strings.Contains(err.Error(), "Bills") {
+		t.Errorf("refusal: %v", err)
+	}
+	other := errors.New("connection reset")
+	if folderRefused("Bills", other) != other || folderRefused("Bills", nil) != nil {
+		t.Error("an error that is not a refusal changed")
+	}
+}
