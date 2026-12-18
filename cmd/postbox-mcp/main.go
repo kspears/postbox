@@ -47,14 +47,7 @@ func serve() error {
 	if err != nil {
 		return fmt.Errorf("cannot listen on POSTBOX_LISTEN: %w", err)
 	}
-	srv := &http.Server{
-		Handler:           mailmcp.NewHandler(ctx, cfg, pool, clk),
-		ReadHeaderTimeout: 10 * time.Second,
-		ReadTimeout:       30 * time.Second,
-		IdleTimeout:       2 * time.Minute,
-		// A bearer token and a few headers; the default allows 1 MiB.
-		MaxHeaderBytes: 16 << 10,
-	}
+	srv := newServer(mailmcp.NewHandler(ctx, cfg, pool, clk))
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(ln) }()
 
@@ -67,4 +60,15 @@ func serve() error {
 	drain, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	return srv.Shutdown(drain)
+}
+
+func newServer(h http.Handler) *http.Server {
+	return &http.Server{
+		Handler:           h,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		IdleTimeout:       2 * time.Minute,
+		// A bearer token and a few headers; the default allows 1 MiB.
+		MaxHeaderBytes: 16 << 10,
+	}
 }
