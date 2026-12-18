@@ -68,7 +68,8 @@ func newServer(h http.Handler) *http.Server {
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		IdleTimeout:       2 * time.Minute,
-		// A bearer token and a few headers; the default allows 1 MiB.
-		MaxHeaderBytes: 16 << 10,
+		// A bearer token and a few headers, 16 KiB with the request line; the default allows
+		// 1 MiB. net/http reads 4,096 bytes past MaxHeaderBytes before it refuses.
+		MaxHeaderBytes: 16<<10 - 4096,
 	}
 }
