@@ -139,7 +139,8 @@ func (c *Conn) Dated(folder string, uids []imap.UID) (map[imap.UID]time.Time, er
 // Headers returns the named header fields of each of uids in folder, in the order the message
 // gives them, without marking anything read. A UID that is gone is left out, and so is one whose
 // header is longer than maxFilteredHeader (see headlines), or whose fields named pass
-// maxEnvelopeBytes: a field past the cut, a second List-Unsubscribe say, would go unseen.
+// maxEnvelopeBytes: a field past the cut, a second List-Unsubscribe say, would go unseen. So is
+// one whose fields do not parse.
 func (c *Conn) Headers(folder string, uids []imap.UID, names ...string) (map[imap.UID]textproto.MIMEHeader, error) {
 	out := map[imap.UID]textproto.MIMEHeader{}
 	if len(uids) == 0 {
@@ -171,8 +172,10 @@ func (c *Conn) Headers(folder string, uids []imap.UID, names ...string) (map[ima
 		if len(raw) >= maxEnvelopeBytes {
 			continue
 		}
+		// A parse error leaves no fields: the parser stops at a malformed line and gives the
+		// fields above it, which may be forged with the sender's own below.
 		h, err := textproto.NewReader(bufio.NewReader(bytes.NewReader(raw))).ReadMIMEHeader()
-		if err != nil && len(h) == 0 {
+		if err != nil {
 			continue
 		}
 		out[m.UID] = h

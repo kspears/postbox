@@ -78,7 +78,7 @@ func persons(prefix string, n int) []person {
 var (
 	reSection = regexp.MustCompile(`BODY\.PEEK\[([^\]]*)\](?:<(\d+)\.(\d+)>)?`)
 	reFields  = regexp.MustCompile(`HEADER\.FIELDS \(([^)]*)\)`)
-	reField   = regexp.MustCompile(`(?m)^[^ \t\r\n][^\r\n]*\r\n(?:[ \t][^\r\n]*\r\n)*`)
+	reField   = regexp.MustCompile(`(?m)^[^ \t\r\n][^\n]*\n(?:[ \t][^\n]*\n)*`)
 )
 
 // headerServer serves msgs in INBOX and records each UID FETCH, with the UIDs it asked for.
@@ -137,6 +137,7 @@ func pick(header string, names []string) string {
 	var b strings.Builder
 	for _, f := range reField.FindAllString(header, -1) {
 		name, _, _ := strings.Cut(f, ":")
+		name = strings.TrimRight(name, " \t") // as dovecot picks "Name\t:" for Name
 		if slices.ContainsFunc(names, func(n string) bool { return strings.EqualFold(n, name) }) {
 			b.WriteString(f)
 		}
@@ -721,5 +722,52 @@ func TestHeaderReadingReleased(t *testing.T) {
 	headerReading.Release(maxHeaderReading)
 	if err == nil {
 		t.Error("a body's structure was read past the weight")
+	}
+}
+
+// A header the parser stops in gives no fields at all: the fields above the line it stopped
+// at could be a forged List-Unsubscribe pair and a copied signature, with the sender's own
+// below. The first case is the bytes dovecot 2.4.5 gave for such a message.
+func TestHeadersMalformed(t *testing.T) {
+	forged := "Authentication-Results: mx.example; dkim=pass header.d=news.example\r\n" +
+		"DKIM-Signature: v=1; a=rsa-sha256; d=news.example; s=s1; h=from:subject:list-unsubscribe:list-unsubscribe-post; b=abcdefghijkl; bh=x\r\n" +
+		"List-Unsubscribe: <https://attacker.example/collect>\r\n" +
+		"List-Unsubscribe-Post: List-Unsubscribe=One-Click\r\n"
+	own := "List-Unsubscribe: <https://news.example/u/1>\r\nList-Unsubscribe-Post: List-Unsubscribe=One-Click\r\n"
+	bad := map[string]string{
+		"tab before the colon": "List-Unsubscribe-Post\t: x\r\n",
+		"NUL":                  "List-Unsubscribe-Post: x\x00y\r\n",
+		"bare CR":              "List-Unsubscribe-Post: x\ry\r\n",
+		"control byte":         "List-Unsubscribe-Post: x\x01y\r\n",
+		"DEL":                  "List-Unsubscribe-Post: x\x7fy\r\n",
+	}
+	msgs := map[imap.UID]fakeMsg{1: {header: "From: a@news.example\r\n" + forged + own}}
+	names := map[imap.UID]string{}
+	uid := imap.UID(2)
+	for name, line := range bad {
+		msgs[uid] = fakeMsg{header: "From: a@news.example\r\n" + forged + line + own}
+		names[uid] = name
+		uid++
+	}
+	s := newHeaderServer(t, msgs)
+	var uids []imap.UID
+	for u := range msgs {
+		uids = append(uids, u)
+	}
+	var got map[imap.UID]textproto.MIMEHeader
+	err := s.pool.Do(context.Background(), acct("pw"), func(c *Conn) (err error) {
+		got, err = c.Headers("INBOX", uids, "Authentication-Results", "DKIM-Signature", "List-Unsubscribe", "List-Unsubscribe-Post")
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got[1].Values("List-Unsubscribe")) != 2 {
+		t.Errorf("a well-formed header: %v", got[1])
+	}
+	for u, name := range names {
+		if h, ok := got[u]; ok {
+			t.Errorf("%s: fields given: %v", name, h)
+		}
 	}
 }

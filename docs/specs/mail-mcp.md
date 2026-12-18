@@ -348,7 +348,10 @@ and a message it still refuses is shown with no header fields, and in `read_conv
 the body "[The mail server could not read this message.]" and `body_cut`. The unsubscribe
 headers are read the same way, up to 32 KiB, never from a header over 1 MiB; a message whose
 header passes 1 MiB, or whose unsubscribe and signature fields pass 32 KiB, offers no
-unsubscribe, since a second `List-Unsubscribe` or signature could lie past the cut. A reply refuses an original whose header
+unsubscribe, since a second `List-Unsubscribe` or signature could lie past the cut. Nor does
+one whose unsubscribe and signature fields do not parse (a tab before a colon, a NUL, a bare
+CR or another control byte): the fields above such a line could be forged, the sender's own
+below it. A reply refuses an original whose header
 passes 1 MiB or whose reply fields pass 32 KiB: "Message <uid> in <folder> has a header too
 long to reply to."
 
