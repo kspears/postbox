@@ -238,8 +238,14 @@ func TestConversionTimeTotal(t *testing.T) {
 	convertTimeout, maxConversionTime = 200*time.Millisecond, 500*time.Millisecond
 	h := bodyHandler(t, "<p>Hello</p>")
 	msgs, out := bodies(6)
+	start := time.Now()
 	if err := h.readBodies(t.Context(), &session{mailbox: "a@example.test", password: goodPW}, msgs, out, readArgs{Folder: "INBOX", ID: 7}); err != nil {
 		t.Fatal(err)
+	}
+	// Two helpers run their 200 ms; the third gets the 100 ms left of the total, and the body
+	// it was converting is omitted with those after it, not marked as failed.
+	if d := time.Since(start); d > 2*maxConversionTime {
+		t.Errorf("the read took %v against a total of %v", d, maxConversionTime)
 	}
 	var got []string
 	for _, o := range out {
@@ -252,7 +258,41 @@ func TestConversionTimeTotal(t *testing.T) {
 			got = append(got, fmt.Sprintf("%q", o.Body))
 		}
 	}
-	if want := "[omitted omitted omitted failed failed failed]"; fmt.Sprint(got) != want || len(started()) != 3 {
+	if want := "[omitted omitted omitted omitted failed failed]"; fmt.Sprint(got) != want || len(started()) != 3 {
 		t.Errorf("got %v with %d helpers, want %s with 3", got, len(started()), want)
+	}
+}
+
+// The lines that stand for a body that could not be read or converted go through the same
+// offset and character total as a body: a read past the line gives nothing, and the line
+// never passes what is left of the total.
+func TestBodyLinesCut(t *testing.T) {
+	h := &Handler{}
+	s := &session{mailbox: "a@example.test", password: goodPW}
+	msgs := []pbmail.Message{{Folder: "INBOX", UID: 7, Unreadable: true}}
+	out := make([]messageOut, 1)
+	if err := h.readBodies(t.Context(), s, msgs, out, readArgs{Folder: "INBOX", UID: 7, Offset: 1000}); err != nil {
+		t.Fatal(err)
+	}
+	if out[0].Body != "" || !out[0].BodyCut {
+		t.Errorf("past the line: %q, cut %v", out[0].Body, out[0].BodyCut)
+	}
+	many := make([]pbmail.Message, totalLimit/len(msgUnreadable)+10)
+	for i := range many {
+		many[i] = pbmail.Message{Folder: "INBOX", UID: imap.UID(7 + i), Unreadable: true}
+	}
+	out = make([]messageOut, len(many))
+	if err := h.readBodies(t.Context(), s, many, out, readArgs{Folder: "INBOX", ID: 7}); err != nil {
+		t.Fatal(err)
+	}
+	sum, truncated := 0, 0
+	for _, o := range out {
+		sum += len([]rune(o.Body))
+		if o.Truncated {
+			truncated++
+		}
+	}
+	if sum > totalLimit || truncated != 1 {
+		t.Errorf("%d characters in all, %d truncated", sum, truncated)
 	}
 }

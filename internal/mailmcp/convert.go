@@ -54,6 +54,8 @@ type job struct {
 	Strip   bool   `json:"strip,omitempty"`  // take out the earlier messages it quotes
 	Redact  bool   `json:"redact,omitempty"` // redact the text
 	MaxHeap int    `json:"max_heap"`
+	// Limit is the most time the helper is given, at most convertTimeout; 0 is convertTimeout.
+	Limit time.Duration `json:"-"`
 }
 
 // result is a job's text. Cut: the body was too complex to convert whole (bodyText); Quote:
@@ -66,6 +68,9 @@ type result struct {
 	Failed bool   `json:"-"`
 	// Took is how long the helper ran.
 	Took time.Duration `json:"-"`
+	// Stopped: the helper was stopped at a Limit shorter than convertTimeout, so the body was
+	// left out, not found too costly.
+	Stopped bool `json:"-"`
 }
 
 func (j job) run() result {
@@ -96,12 +101,18 @@ func convert(ctx context.Context, mailbox string, j job) (result, error) {
 	defer done()
 	j.MaxHeap = childMaxHeap
 	start := time.Now()
-	r, ok := runHelper(ctx, j)
+	limit := convertTimeout
+	if j.Limit > 0 {
+		limit = min(limit, j.Limit)
+	}
+	helper, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	r, ok := runHelper(helper, j)
 	if err := ctx.Err(); err != nil {
 		return result{}, err
 	}
 	if !ok {
-		r = result{Failed: true}
+		r = result{Failed: true, Stopped: limit < convertTimeout && helper.Err() != nil}
 	}
 	r.Took = time.Since(start)
 	return r, nil
@@ -116,8 +127,6 @@ func runHelper(ctx context.Context, j job) (result, bool) {
 	if err != nil {
 		return result{}, false
 	}
-	ctx, cancel := context.WithTimeout(ctx, convertTimeout)
-	defer cancel()
 	cmd := exec.CommandContext(ctx, exe, helperArgs...)
 	cmd.Env = []string{}
 	cmd.Stdin = bytes.NewReader(in)

@@ -466,7 +466,8 @@ func (h *Handler) readBodies(ctx context.Context, s *session, msgs []pbmail.Mess
 			continue
 		}
 		if m.Unreadable {
-			o.Body, o.BodyCut = msgUnreadable, true
+			o.BodyCut = true
+			o.Body, o.Truncated = cut(msgUnreadable, in.Offset, min(bodyLimit, totalLimit-total))
 			total += len([]rune(o.Body))
 			continue
 		}
@@ -486,13 +487,19 @@ func (h *Handler) readBodies(ctx context.Context, s *session, msgs []pbmail.Mess
 		}
 		// In a conversation, a reply's quote of earlier messages repeats what the result
 		// already holds; the oldest message keeps its quote, which may be all there is.
-		res, err := convert(ctx, s.mailbox, job{Source: src.Text, HTML: src.HTML, Strip: in.ID != 0 && i > 0, Redact: true})
+		res, err := convert(ctx, s.mailbox, job{Source: src.Text, HTML: src.HTML, Strip: in.ID != 0 && i > 0, Redact: true,
+			Limit: maxConversionTime - took})
 		if err != nil {
 			return err
 		}
 		took += res.Took
+		if res.Stopped {
+			o.BodyOmitted, took = true, maxConversionTime
+			continue
+		}
 		if res.Failed {
-			o.Body, o.BodyCut = msgConvertFailed, true
+			o.BodyCut = true
+			o.Body, o.Truncated = cut(msgConvertFailed, in.Offset, min(bodyLimit, totalLimit-total))
 			total += len([]rune(o.Body))
 			continue
 		}
