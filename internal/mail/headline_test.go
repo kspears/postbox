@@ -498,9 +498,36 @@ func TestHeadersLongHeader(t *testing.T) {
 	if _, ok := got[2]; ok || got[1].Get("List-Unsubscribe") != "<https://example.test/u>" {
 		t.Errorf("got %v", got)
 	}
-	h := got[3]
-	if n := len(h.Values("Dkim-Signature")); h.Get("List-Unsubscribe") == "" || n == 0 || n >= 100 || len(h.Values("Dkim-Signature")[n-1]) != len("v=1; ")+500 {
-		t.Errorf("long fields: unsubscribe %q, %d signatures", h.Get("List-Unsubscribe"), n)
+	// Fields the cut reached are not read at all: a second List-Unsubscribe or signature could
+	// lie past it.
+	if _, ok := got[3]; ok {
+		t.Errorf("fields past %d bytes were read in part: %v", maxEnvelopeBytes, got[3])
+	}
+}
+
+// A message whose selected fields pass maxEnvelopeBytes gives none of them, so its unsubscribe
+// is never judged on what came before the cut: a second List-Unsubscribe, or a second
+// signature, past it.
+func TestHeadersCutFields(t *testing.T) {
+	pad := strings.Repeat("DKIM-Signature: v=1; d=a.example.test; h=list-unsubscribe; "+strings.Repeat("b", 400)+"\r\n", 90)
+	unsub := "List-Unsubscribe: <https://a.example.test/u>\r\nList-Unsubscribe-Post: List-Unsubscribe=One-Click\r\n"
+	s := newHeaderServer(t, map[imap.UID]fakeMsg{
+		1: {header: "From: a@a.example.test\r\n" + unsub + pad + "List-Unsubscribe: <https://b.example.test/u>\r\n"},
+		2: {header: "From: a@a.example.test\r\n" + unsub + pad + "DKIM-Signature: v=1; d=b.example.test; h=from\r\n"},
+		3: {header: "From: a@a.example.test\r\n" + unsub + "DKIM-Signature: v=1; d=a.example.test; h=list-unsubscribe\r\n"},
+	})
+	var got map[imap.UID]textproto.MIMEHeader
+	err := s.pool.Do(context.Background(), acct("pw"), func(c *Conn) (err error) {
+		got, err = c.Headers("INBOX", []imap.UID{1, 2, 3}, "List-Unsubscribe", "List-Unsubscribe-Post", "DKIM-Signature")
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, one := got[1]
+	_, two := got[2]
+	if one || two || got[3].Get("List-Unsubscribe") == "" {
+		t.Errorf("cut fields given: %v %v; whole fields: %v", one, two, got[3])
 	}
 }
 

@@ -330,26 +330,6 @@ func splitFields(raw []byte) (fields []field, cut *field) {
 	return fields, nil
 }
 
-// wholeFields returns the header fields in raw that a cut at maxEnvelopeBytes left whole, ended
-// by the blank line that ends a header.
-func wholeFields(raw []byte) []byte {
-	if len(raw) < maxEnvelopeBytes {
-		return raw
-	}
-	end := 0
-	for i := 0; ; {
-		j := bytes.Index(raw[i:], []byte("\r\n"))
-		if j < 0 || i+j+2 >= len(raw) {
-			break
-		}
-		i += j + 2
-		if raw[i] != ' ' && raw[i] != '\t' {
-			end = i
-		}
-	}
-	return append(raw[:end:end], "\r\n"...)
-}
-
 // shortHeadline reads the subject, Message-ID and date. As in ENVELOPE, a field given more than
 // once counts the last time; a cut subject keeps its whole words and ends in CutMark, and a cut
 // Message-ID or date is left out.
