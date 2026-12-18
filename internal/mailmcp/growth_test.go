@@ -35,6 +35,11 @@ func numbered(format string, size int) string {
 	return b.String()
 }
 
+// deepThen is 500 nested elements, then end tags to size bytes.
+func deepThen(end string, size int) string {
+	return strings.Repeat("<div>", 500) + repeatTo(end, size-2500)
+}
+
 // readPathShapes are bodies built from one construct, or one construct followed by another,
 // flat and nested: tags, attributes, CSS selectors, declarations and at-rules, entities, links,
 // quotes, and the plain-text patterns redact and stripQuoted look for. Each takes a size in
@@ -77,6 +82,16 @@ var readPathShapes = map[string]struct {
 	"open names then p": {true, func(n int) string {
 		return "<p><b " + numbered(strings.Repeat("n", 200)+"%d ", n/2) + ">x" + repeatTo("<p>y", n/2)
 	}},
+	// Elements nested deep, then end tags each of which makes the parser search its stack of
+	// open elements, and for </p> and </br> make an element.
+	"deep then </p>":  {true, func(n int) string { return deepThen("</p>", n) }},
+	"deep then </p >": {true, func(n int) string { return deepThen("</p >", n) }},
+	"deep then </br>": {true, func(n int) string { return deepThen("</br>", n) }},
+	"deep then </h1>": {true, func(n int) string { return deepThen("</h1>", n) }},
+	"deep then </li>": {true, func(n int) string { return deepThen("</li>", n) }},
+	"deep then </dd>": {true, func(n int) string { return deepThen("</dd>", n) }},
+	"deep then </ul>": {true, func(n int) string { return deepThen("</ul>", n) }},
+	"spans then </x>": {true, func(n int) string { return strings.Repeat("<span>", 500) + repeatTo("</x>", n-3000) }},
 	"rules then elements": {true, func(n int) string {
 		return "<style>" + numbered(".c%d{display:block}", n/2) + "</style>" + numbered(`<p class="c%d">x`, n/2)
 	}},

@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	nethtml "golang.org/x/net/html"
 )
@@ -34,6 +35,33 @@ func parsedFormatting(doc string) int {
 	return n
 }
 
+// implied holds the elements the parser adds where none was written: the document's frame, and
+// a table's sections and rows.
+var implied = map[string]bool{"html": true, "head": true, "body": true, "tbody": true, "tr": true, "colgroup": true}
+
+// overCounts reports whether the tree the parser builds from budget's copy of doc holds more
+// elements and attributes than budget counted, copies included, not counting those it implies
+// itself, and what each side holds.
+func overCounts(doc string) (over bool, built, counted int) {
+	out, cut, tl := budget(doc)
+	root, err := nethtml.Parse(strings.NewReader(out))
+	if err != nil || cut {
+		return false, 0, 0
+	}
+	var walk func(*nethtml.Node)
+	walk = func(x *nethtml.Node) {
+		if x.Type == nethtml.ElementNode && !implied[x.Data] {
+			built += 1 + len(x.Attr)
+		}
+		for c := x.FirstChild; c != nil; c = c.NextSibling {
+			walk(c)
+		}
+	}
+	walk(root)
+	counted = tl.elements + tl.attrs + tl.copies
+	return built > counted, built, counted
+}
+
 // pieces are what the generated documents are made of: formatting elements open and closed,
 // with a few attributes so the parser's three-alike rule both applies and does not; blocks
 // that close them; and the fences, raw text and foreign content where the parser and budget
@@ -50,6 +78,8 @@ var pieces = []string{
 	"<button>", "</button>", "<form>", "</form>", "<!--", "-->", "x", "x", "x", " ", "\n",
 	"<xmp>", "</xmp>", "<noscript>", "</noscript>", "<iframe>", "</iframe>", "<desc>", "<foreignObject>",
 	"<mi>", "<mtext>", "<annotation-xml encoding=text/html>", "<a title='</style>'>", "<!--</style>-->",
+	"<script>", "</script>", "<!--<script>", "<a title='<!--<script '>", "<b title='</script>'>", "-->",
+	"<g>", "</g>", "<title>", "<desc>", "</desc>", "<mglyph>", "<malignmark>", "<image>", "<frameset>",
 }
 
 func generate(r *rand.Rand, n int) string {
@@ -70,13 +100,14 @@ func generate(r *rand.Rand, n int) string {
 func TestBudgetOverCounts(t *testing.T) {
 	check := func(doc string) {
 		t.Helper()
-		eachReading(doc, func(out string, cut bool, tl tally) {
-			real := parsedFormatting(out)
-			if !cut && real > tl.formatting+tl.copies {
-				t.Fatalf("budget counted %d formatting elements and %d copies, the parser built %d:\n%q",
-					tl.formatting, tl.copies, real, doc)
-			}
-		})
+		out, cut, tl := budget(doc)
+		if real := parsedFormatting(out); !cut && real > tl.formatting+tl.copies {
+			t.Fatalf("budget counted %d formatting elements and %d copies, the parser built %d:\n%q",
+				tl.formatting, tl.copies, real, doc)
+		}
+		if over, built, counted := overCounts(doc); over {
+			t.Fatalf("the parser built %d elements and attributes, budget counted %d:\n%q", built, counted, doc)
+		}
 	}
 	r := rand.New(rand.NewPCG(1, 2))
 	for range 30_000 {
@@ -126,23 +157,6 @@ func TestBudgetOverCounts(t *testing.T) {
 	// an open button and copies what it closed back in the same tag.
 	check(strings.Repeat("<blockquote><strong class=x></blockquote></br>", 50))
 	check("<button><blockquote><font color=1><button>")
-}
-
-// eachReading calls f with each of budget's readings of doc, as parseBudgeted makes them.
-func eachReading(doc string, f func(out string, cut bool, t tally)) {
-	var foreign map[int]bool
-	for range maxReadings {
-		out, cut, tl, marks := scan(doc, foreign, "test-")
-		f(out, cut, tl)
-		root, err := nethtml.Parse(strings.NewReader(out))
-		if err != nil {
-			return
-		}
-		var right bool
-		if foreign, right = answers(marks, settle(root, "test-", len(marks))); right {
-			return
-		}
-	}
 }
 
 // fonts is the shape that made the parser copy most: n formatting elements left open, each
@@ -266,13 +280,44 @@ func TestBudgetLeavesMailAlone(t *testing.T) {
 	for name, doc := range docs {
 		_, cut, tl := budget(doc)
 		if cut || tl.elements > maxElements/2 || tl.attrs > maxAttributes/2 || tl.style > maxStyleBytes/2 ||
-			tl.copies > maxCopies/2 || tl.work > maxListWork/2 {
+			tl.copies > maxCopies/2 || tl.work > maxListWork/2 || tl.stack > maxStackWork/2 {
 			t.Errorf("%s (%d bytes): cut %v, %+v", name, len(doc), cut, tl)
 		}
 		if name == "newsletter" {
 			t.Logf("newsletter, %d bytes: %+v", len(doc), tl)
 		}
 	}
+}
+
+// desyncs are documents where the parser might read raw text, a comment or CDATA differently
+// from budget, and so read tags budget did not count: script escape states in attributes and
+// comments, raw-text names in SVG and MathML and their HTML islands, CDATA, void elements in
+// SVG. The first was a working bypass of budget's earlier guesses.
+var desyncs = []string{
+	`<svg><g></svg><script><a title="<!--<script "></script><b title="</script><i>x</i><i>y</i>">`,
+	`<script><!--<script></script><i>x</i></script><i>y</i>`,
+	`<script><!--<script>--></script><i>x</i>`,
+	`<script><a title="<!--"></script><i>x</i>`,
+	`<!--<script>--><i>x</i></script>`,
+	`<svg><script><!--<script></script><i>x</i></script></svg>`,
+	`<svg><style><i>x</i></style></svg><style><i>y</i></style>`,
+	`<svg><title><style><i>x</i></style></title></svg>`,
+	`<svg><desc><style><i>x</i></style></desc><style><i>y</i></style></svg>`,
+	`<svg><foreignObject><script><i>x</i></script></foreignObject><script><i>y</i></script></svg>`,
+	`<math><annotation-xml encoding="text/html"><style><i>x</i></style></annotation-xml></math>`,
+	`<math><mi><xmp><i>x</i></xmp></mi><mtext><noscript><i>y</i></noscript></mtext></math>`,
+	`<svg><![CDATA[<i>x</i>]]><i>y</i></svg>`,
+	`<math><![CDATA[</math><i>x</i>]]></math>`,
+	`<![CDATA[<i>x</i>]]>`,
+	`<svg><img><style><i>x</i></style><br><title><i>y</i></title></svg>`,
+	`<svg><g/><p><style><i>x</i></style></svg>`,
+	`<noscript><i>x</i></noscript><iframe><i>y</i></iframe><noembed><i>z</i></noembed>`,
+	`<plaintext><i>x</i></plaintext><i>y</i>`,
+	`<xmp></xmp ><i>x</i></xmp>`,
+	`<title><!--</title><i>x</i>--></title>`,
+	`<textarea><![CDATA[</textarea><i>x</i>]]></textarea>`,
+	`<style/><i>x</i></style>`,
+	`<frameset><noframes><i>x</i></noframes></frameset>`,
 }
 
 // FuzzBudget looks for a document whose formatting elements and copies budget counts too few
@@ -283,15 +328,20 @@ func FuzzBudget(f *testing.F) {
 		f.Add(generate(r, 1+r.IntN(60)))
 	}
 	f.Add(fonts(20, 20))
+	for _, seed := range desyncs {
+		f.Add(seed)
+	}
 	f.Fuzz(func(t *testing.T, doc string) {
 		if len(doc) > 64<<10 {
 			return
 		}
-		eachReading(doc, func(out string, cut bool, tl tally) {
-			if real := parsedFormatting(out); !cut && real > tl.formatting+tl.copies {
-				t.Fatalf("budget counted %d formatting elements and %d copies, the parser built %d", tl.formatting, tl.copies, real)
-			}
-		})
+		out, cut, tl := budget(doc)
+		if real := parsedFormatting(out); !cut && real > tl.formatting+tl.copies {
+			t.Fatalf("budget counted %d formatting elements and %d copies, the parser built %d", tl.formatting, tl.copies, real)
+		}
+		if over, built, counted := overCounts(doc); over {
+			t.Fatalf("the parser built %d elements and attributes, budget counted %d", built, counted)
+		}
 		HTMLToText(doc)
 		VisibleText(doc, "p{display:none}")
 	})
@@ -379,21 +429,19 @@ func TestTextOutputCap(t *testing.T) {
 	t.Logf("%d bytes from %d, cut %v", len(text), len(doc), cut)
 }
 
-// Within the budgets, the tree read through budget's copy gives the text the document's own
-// tree gives, wherever the parser reads raw text or CDATA; and budget counts what the parser
-// reads as markup in SVG and MathML, which the tokenizer alone reads as raw text.
+// Within the budgets and outside SVG and MathML, the tree read through budget's copy gives the
+// text the document's own tree gives, raw text included; and nothing in the desync documents,
+// nor a bomb hidden in raw text in SVG or MathML, makes the parser build more than budget
+// counted.
 func TestBudgetReadsLikeParser(t *testing.T) {
 	raws := []string{
 		"<style>", "</style>", "<title>", "</title>", "<textarea>", "</textarea>", "<xmp>", "</xmp>",
 		"<noscript>", "</noscript>", "<iframe>", "</iframe>", "<noembed>", "</noembed>", "<noframes>",
-		"</noframes>", "<script>", "</script>", "<![CDATA[", "]]>", "<svg>", "</svg>", "<math>", "</math>",
-		"<mtext>", "<mi>", "<mglyph>", "<foreignObject>", "</foreignObject>", "<desc>", "<annotation-xml encoding=text/html>",
-		"<table>", "<td>", "<select>", "<p>", "<b>", "&amp;", "&lt;", "<", "&", "x", " ", "<!--", "-->",
+		"</noframes>", "<script>", "</script>", "<![CDATA[", "]]>", "<table>", "<td>", "<select>", "<p>",
+		"<b>", "&amp;", "&lt;", "<", "&", "x", " ", "<!--", "-->", "<!--<script>", "<plaintext>",
 	}
 	r := rand.New(rand.NewPCG(5, 6))
-	const docs = 20_000
-	unsettled := 0
-	for range docs {
+	for range 20_000 {
 		var b strings.Builder
 		for range 1 + r.IntN(40) {
 			b.WriteString(raws[r.IntN(len(raws))])
@@ -404,30 +452,63 @@ func TestBudgetReadsLikeParser(t *testing.T) {
 			continue
 		}
 		want, _ := treeToText(root, textLimit(doc))
-		read, _, settled, _ := readBudgeted(doc)
-		if !settled {
-			unsettled++
-			continue
-		}
+		read, _, _ := parseBudgeted(doc)
 		if got, _ := treeToText(read, textLimit(doc)); got != want {
 			t.Fatalf("%q:\n got %q\nwant %q", doc, got, want)
 		}
 	}
-	// What is left unsettled nests raw text in SVG or MathML many times over.
-	if unsettled > docs/100 {
-		t.Errorf("%d of %d documents unsettled", unsettled, docs)
+	for _, doc := range desyncs {
+		if over, built, counted := overCounts(doc); over {
+			t.Errorf("%q: the parser built %d, budget counted %d", doc, built, counted)
+		}
 	}
-	t.Logf("%d of %d documents unsettled", unsettled, docs)
+	smuggled := `<svg><g></svg><script><a title="<!--<script "></script><b title="</script>` + fonts(400, 12_000) + `">`
 	for name, doc := range map[string]string{
 		"svg style": "<svg><style>" + fonts(400, 20_000),
 		"svg title": "<svg><title>" + fonts(400, 20_000),
 		"math":      "<math><mi><svg><style>" + fonts(400, 20_000),
-		"forged":    `<style data-postbox-budget="0">x</style><!--0--><svg><style data-postbox-budget="1">` + fonts(400, 20_000),
+		"smuggled":  smuggled,
 	} {
+		// In SVG or MathML the raw text is text to the parser too; the smuggled tags are tags
+		// to both, and cut.
 		var text string
 		mem := allocated(func() { text = HTMLToText(doc) })
-		if !strings.HasSuffix(text, TooComplex) || mem > 150<<20 {
+		if name == "smuggled" && !strings.HasSuffix(text, TooComplex) || mem > 150<<20 {
 			t.Errorf("%s: %d MB, …%q", name, mem>>20, text[max(0, len(text)-60):])
+		}
+	}
+}
+
+// Each end tag makes the parser search its stack of open elements, and </p> and </br> make an
+// element: under 500 open elements, 512 KiB of them is cut well within a second, and the tree
+// holds no more elements than the budget's.
+func TestBudgetStackWork(t *testing.T) {
+	for _, end := range []string{"</p>", "</p >", "</br>", "</h1>", "</li>", "</dd>", "</ul>", "</x>"} {
+		doc := strings.Repeat("<div>", 500) + strings.Repeat(end, (512<<10-2500)/len(end))
+		start := time.Now()
+		root, cut, err := parseBudgeted(doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		HTMLToText(doc)
+		d := time.Since(start)
+		n := 0
+		var walk func(*nethtml.Node)
+		walk = func(x *nethtml.Node) {
+			if x.Type == nethtml.ElementNode {
+				n++
+			}
+			for c := x.FirstChild; c != nil; c = c.NextSibling {
+				walk(c)
+			}
+		}
+		walk(root)
+		t.Logf("%s: %v, cut %v, %d elements", end, d, cut, n)
+		if n > maxElements+3 || d > 3*time.Second {
+			t.Errorf("%s: %d elements in %v", end, n, d)
+		}
+		if over, built, counted := overCounts(doc); over {
+			t.Errorf("%s: built %d, counted %d", end, built, counted)
 		}
 	}
 }

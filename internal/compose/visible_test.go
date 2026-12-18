@@ -96,7 +96,7 @@ func TestVisibleTextKeeps(t *testing.T) {
 func TestVisibleTextLargeStyleSheet(t *testing.T) {
 	const n = 150000
 	css := strings.Repeat(".a{display:block}", n) + ".a{display:none}"
-	html := strings.Repeat(`<p class="a">x</p>`, maxElements-10) + "<p>kept</p>"
+	html := strings.Repeat(`<p class="a">x`, maxElements-10) + "<p>kept</p>"
 	var classes strings.Builder
 	for i := range n {
 		fmt.Fprintf(&classes, "c%d ", i)
