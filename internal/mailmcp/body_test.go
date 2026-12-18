@@ -158,7 +158,7 @@ func TestMessageIDCut(t *testing.T) {
 // whose transfer encoding breaks are each marked as cut, with their own last line.
 func TestUnreadBodiesAreMarked(t *testing.T) {
 	deep := readOne(t, bodyHandler(t, "<p>start</p>"+strings.Repeat("<div>", 600)+"lost"), 0)
-	if !deep.BodyCut || !strings.HasSuffix(deep.Body, msgBodyComplex) {
+	if !deep.BodyCut || deep.Body != msgBodyComplex {
 		t.Errorf("deep: cut %v, body %q", deep.BodyCut, deep.Body)
 	}
 	var b strings.Builder

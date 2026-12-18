@@ -265,13 +265,19 @@ func (h *Handler) listConversations(ctx context.Context, s *session, in listArgs
 	return wrapped{out}, nil
 }
 
+// maxCursor is the longest cursor read; one this server gives is at most 31 characters.
+const maxCursor = 40
+
 func parseCursor(v string) (*pbmail.Cursor, error) {
 	if v == "" {
 		return nil, nil
 	}
+	if len(v) > maxCursor {
+		return nil, userError(fmt.Sprintf("A cursor can be at most %d characters. Use the next value from the previous page.", maxCursor))
+	}
 	bad := userError("That cursor is not one this server gave. Use the next value from the previous page.")
 	secs, uid, ok := strings.Cut(v, ".")
-	if !ok || len(v) > 40 {
+	if !ok {
 		return nil, bad
 	}
 	s, err1 := strconv.ParseInt(secs, 10, 64)
@@ -468,7 +474,10 @@ func (h *Handler) readConversation(ctx context.Context, s *session, in readArgs)
 		// marked, so what was read never passes for the whole. A conversion cut comes first in
 		// the text, so it is the one named.
 		if end := bodyEnd(src, complex); end != "" {
-			text, o.BodyCut = text+"\n"+end, true
+			if text != "" {
+				end = "\n" + end
+			}
+			text, o.BodyCut = text+end, true
 		}
 		o.Body, o.Truncated = cut(text, in.Offset, min(bodyLimit, totalLimit-total))
 		total += len([]rune(o.Body))

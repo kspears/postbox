@@ -320,7 +320,7 @@ func (h *Handler) restore(ctx context.Context, s *session, in restoreArgs) (any,
 	}
 	for _, id := range in.Entries {
 		if len(id) > maxEntryID {
-			return nil, userError("That is not an entry id. Use the ids activity gives.")
+			return nil, userError(fmt.Sprintf("An entry id can be at most %d characters. Use the ids activity gives.", maxEntryID))
 		}
 	}
 	in.Entries = unique(in.Entries)

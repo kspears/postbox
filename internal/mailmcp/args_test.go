@@ -68,10 +68,14 @@ func TestArgumentCaps(t *testing.T) {
 		},
 		"restore entry": func() (any, error) { return h.restore(ctx, s, restoreArgs{Entries: []string{long(maxEntryID + 1)}}) },
 	}
+	// A refusal for length names the cap.
+	caps := map[string]string{"cursor": "40", "restore entry": "64"}
 	for name, call := range calls {
 		var ue userError
 		if _, err := call(); !errors.As(err, &ue) {
 			t.Errorf("%s: got %v, want a refusal", name, err)
+		} else if c, ok := caps[name]; ok && !strings.Contains(err.Error(), c) {
+			t.Errorf("%s: %q does not name the cap, %s", name, err, c)
 		}
 	}
 }
