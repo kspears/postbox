@@ -136,7 +136,7 @@ var replyHeaders = []string{"From", "Reply-To", "To", "Cc", "Subject", "Date", "
 // replyDraft starts a reply to the message at ref, quoting its text. It reads the original's
 // header fields and body part alone, so replying to mail with large attachments reads none of
 // them, and turns the body into text once the connection is back in the pool. quoteCut reports
-// that the body was longer than the server reads, so the quote holds its start only.
+// that the quote holds the body's start only (see bodyEnd).
 func (h *Handler) replyDraft(ctx context.Context, s *session, ref replyRef, all bool, me compose.Person) (d *compose.Draft, quoteCut bool, err error) {
 	var src pbmail.Source
 	err = h.pool.Do(ctx, s.account(), func(c *pbmail.Conn) (err error) {
@@ -154,8 +154,9 @@ func (h *Handler) replyDraft(ctx context.Context, s *session, ref replyRef, all 
 		return nil, false, err
 	}
 	// The quote leaves out what the original hides from a person, as reading does.
+	var complex bool
 	if src.HTML {
-		err = convert(ctx, func() { o.Text = bodyText(src.Text, true) })
+		err = convert(ctx, func() { o.Text, complex = bodyText(src.Text, true) })
 	} else {
 		o.Text = strings.ReplaceAll(src.Text, "\r\n", "\n")
 	}
@@ -168,7 +169,7 @@ func (h *Handler) replyDraft(ctx context.Context, s *session, ref replyRef, all 
 	}
 	d = compose.Respond(o, mode, []compose.Person{me})
 	d.From = me
-	return d, src.Truncated, nil
+	return d, bodyEnd(src, complex) != "", nil
 }
 
 // checkDraft refuses draft arguments past their caps, before anything reads them.

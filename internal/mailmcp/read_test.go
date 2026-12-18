@@ -20,7 +20,7 @@ func TestBodyTextDropsHiddenText(t *testing.T) {
 	html := `<html><head><style>.x{display:none}</style></head><body>
 <p>Visible words</p><p hidden>attribute hidden</p><p class="x">sheet hidden</p>
 <p style="display:none">inline hidden</p><script>alert(1)</script></body></html>`
-	got := bodyText(html, true)
+	got, _ := bodyText(html, true)
 	if !strings.Contains(got, "Visible words") {
 		t.Errorf("visible text missing: %q", got)
 	}

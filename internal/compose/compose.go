@@ -322,13 +322,19 @@ func TextToHTML(text string) string {
 
 // HTMLToText is a readable plain-text version of an HTML body: one line per paragraph, quoted
 // passages marked "> ", list items "- " or "1. ", and a link's address after its text when the
-// two differ.
+// two differ. A document past the work budget (see budget) is converted up to where it passes
+// it, and the text ends in a line of TooComplex.
 func HTMLToText(doc string) string {
+	doc, cut, _ := budget(doc)
 	root, err := nethtml.Parse(strings.NewReader(doc))
 	if err != nil {
 		return ""
 	}
-	return treeToText(root)
+	text := treeToText(root)
+	if cut {
+		text = strings.TrimRight(text+"\n\n"+TooComplex, "\n")
+	}
+	return text
 }
 
 // treeToText is HTMLToText for a parsed document.

@@ -122,7 +122,8 @@ func TestStripQuoted(t *testing.T) {
 
 func TestStripQuotedHTMLBlockquote(t *testing.T) {
 	html := `<div>Works for me.</div><div class="gmail_quote"><div>On Thu, Sam wrote:</div><blockquote class="gmail_quote"><div>Lunch at noon?</div></blockquote></div>`
-	got, ok := stripQuoted(bodyText(html, true))
+	text, _ := bodyText(html, true)
+	got, ok := stripQuoted(text)
 	if !ok || strings.Contains(got, "Lunch") || !strings.HasPrefix(got, "Works for me.") {
 		t.Errorf("html: %v %q", ok, got)
 	}

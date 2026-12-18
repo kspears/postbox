@@ -86,7 +86,8 @@ func TestLongBodyIsMarked(t *testing.T) {
 	if !first.BodyCut || !first.Truncated || utf8.RuneCountInString(first.Body) != bodyLimit {
 		t.Errorf("first read: cut %v, truncated %v, %d characters", first.BodyCut, first.Truncated, len(first.Body))
 	}
-	whole := redact(bodyText(html[:maxSourceBytes], true)) + "\n" + msgBodyCut
+	text, _ := bodyText(html[:maxSourceBytes], true)
+	whole := redact(text) + "\n" + msgBodyCut
 	last := readOne(t, h, utf8.RuneCountInString(whole)-100)
 	if !last.BodyCut || last.Truncated || !strings.HasSuffix(last.Body, "\n"+msgBodyCut) {
 		t.Errorf("last read: cut %v, truncated %v, ends %q", last.BodyCut, last.Truncated, last.Body[max(0, len(last.Body)-60):])
@@ -147,5 +148,33 @@ func TestMessageIDCut(t *testing.T) {
 	e.describe(msgs[0])
 	if utf8.RuneCountInString(e.MessageID) != maxMessageID+utf8.RuneCountInString(cutMark) || !strings.HasSuffix(e.MessageID, cutMark) {
 		t.Errorf("message id: %d characters", utf8.RuneCountInString(e.MessageID))
+	}
+}
+
+// A body the parser refuses (nested over 512 deep), one past compose's work budget, and one
+// whose transfer encoding breaks are each marked as cut, with their own last line.
+func TestUnreadBodiesAreMarked(t *testing.T) {
+	deep := readOne(t, bodyHandler(t, "<p>start</p>"+strings.Repeat("<div>", 600)+"lost"), 0)
+	if !deep.BodyCut || !strings.HasSuffix(deep.Body, msgBodyComplex) {
+		t.Errorf("deep: cut %v, body %q", deep.BodyCut, deep.Body)
+	}
+	var b strings.Builder
+	b.WriteString("<p>start")
+	for i := range 400 {
+		fmt.Fprintf(&b, "<font color=%d>", i)
+	}
+	b.WriteString(strings.Repeat("</p><p>x", 20_000))
+	complex := readOne(t, bodyHandler(t, b.String()), 0)
+	if !complex.BodyCut || !strings.HasPrefix(complex.Body, "start") {
+		t.Errorf("complex: cut %v, body %q…", complex.BodyCut, complex.Body[:min(40, len(complex.Body))])
+	}
+	if got := bodyEnd(pbmail.Source{Damaged: true}, false); got != msgBodyDamaged {
+		t.Errorf("damaged: %q", got)
+	}
+	if got := bodyEnd(pbmail.Source{Damaged: true, Truncated: true}, true); got != msgBodyComplex {
+		t.Errorf("all three: %q", got)
+	}
+	if got := bodyEnd(pbmail.Source{}, false); got != "" {
+		t.Errorf("whole: %q", got)
 	}
 }

@@ -349,8 +349,15 @@ func (c *Conn) bodyLayout(folder string, uid imap.UID) (layout, error) {
 
 // decodeBody decodes a fetched body part to valid UTF-8.
 func decodeBody(raw []byte, part *imap.BodyStructureSinglePart) string {
-	text, _ := io.ReadAll(textDecoder(bytes.NewReader(raw), part))
-	return strings.ToValidUTF8(string(text), "�")
+	text, _ := decodeText(raw, part)
+	return text
+}
+
+// decodeText is decodeBody reporting whether decoding stopped at a fault, so the text is what
+// came before it.
+func decodeText(raw []byte, part *imap.BodyStructureSinglePart) (string, bool) {
+	text, err := io.ReadAll(textDecoder(bytes.NewReader(raw), part))
+	return strings.ToValidUTF8(string(text), "�"), err != nil
 }
 
 // decoder undoes a part's Content-Transfer-Encoding.

@@ -7,6 +7,7 @@ import (
 	nethtml "golang.org/x/net/html"
 
 	"github.com/kspears/postbox/internal/compose"
+	pbmail "github.com/kspears/postbox/internal/mail"
 	"github.com/kspears/postbox/internal/render"
 )
 
@@ -23,8 +24,13 @@ const (
 // start, and the result says so.
 const maxSourceBytes = 512 << 10
 
-// msgBodyCut ends the text of a body longer than maxSourceBytes.
-const msgBodyCut = "[The rest of this message is too long to read here.]"
+// The lines that end the text of a body not read whole: longer than maxSourceBytes, too
+// complex to convert (compose.VisibleText), or with a broken transfer encoding.
+const (
+	msgBodyCut     = "[The rest of this message is too long to read here.]"
+	msgBodyComplex = "[The rest of this message is too complex to read here.]"
+	msgBodyDamaged = "[The rest of this message could not be decoded.]"
+)
 
 // maxConversions is how many bodies are turned into text at once across the process: about
 // 50 MB each at most, with the processor shared anyway.
@@ -45,12 +51,26 @@ func convert(ctx context.Context, f func()) error {
 	return nil
 }
 
+// bodyEnd is the line that ends a body's text when it is not the whole body, or "".
+func bodyEnd(src pbmail.Source, complex bool) string {
+	switch {
+	case complex:
+		return msgBodyComplex
+	case src.Truncated:
+		return msgBodyCut
+	case src.Damaged:
+		return msgBodyDamaged
+	}
+	return ""
+}
+
 // bodyText is a message body as plain text, without what Postbox's rendering would hide from a
 // person. An HTML body's hidden attribute becomes display:none first, because the sanitiser
-// drops the attribute and the text would show.
-func bodyText(source string, html bool) string {
+// drops the attribute and the text would show. cut reports that the text is not the whole
+// body, which is too complex to convert (see compose.VisibleText).
+func bodyText(source string, html bool) (text string, cut bool) {
 	if !html {
-		return strings.TrimSpace(source)
+		return strings.TrimSpace(source), false
 	}
 	if strings.Contains(strings.ToLower(source), "hidden") {
 		source = unhideAttribute(source)

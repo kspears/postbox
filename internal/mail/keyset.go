@@ -163,6 +163,9 @@ type Source struct {
 	HTML   bool
 	// Truncated reports that the part is longer than the limit asked for, so Text is its start.
 	Truncated bool
+	// Damaged reports that the part's transfer encoding is malformed, so Text is what came
+	// before the fault. It is not set for a truncated part, whose encoding may end mid-way.
+	Damaged bool
 }
 
 // BodySource returns one message's body part, decoded, and the header fields named, if any,
@@ -206,7 +209,9 @@ func (c *Conn) BodySource(folder string, uid imap.UID, limit int, header ...stri
 	if len(raw) > limit {
 		raw, src.Truncated = raw[:limit], true
 	}
-	src.Text = decodeBody(raw, l.bodyPart)
+	var damaged bool
+	src.Text, damaged = decodeText(raw, l.bodyPart)
+	src.Damaged = damaged && !src.Truncated
 	if len(src.Text) > limit { // a charset can grow when decoded to UTF-8
 		cut := limit
 		for cut > 0 && !utf8.RuneStart(src.Text[cut]) {

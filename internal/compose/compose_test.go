@@ -3,6 +3,7 @@ package compose
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"mime"
 	"strings"
 	"testing"
@@ -318,13 +319,13 @@ func TestHTMLToTextLinkText(t *testing.T) {
 // Each list item's number was found by counting the items before it, so a long list took
 // quadratic time: 40,000 items took about 10 seconds.
 func TestHTMLToTextLongList(t *testing.T) {
-	const n = 100000
+	const n = maxElements - 2 // within the work budget
 	start := time.Now()
 	got := HTMLToText("<ol>" + strings.Repeat("<li>a", n) + "</ol>")
 	if d := time.Since(start); d > 5*time.Second {
 		t.Fatalf("took %v", d)
 	}
-	if !strings.HasPrefix(got, "1. a\n2. a\n") || !strings.HasSuffix(got, "\n100000. a") {
+	if !strings.HasPrefix(got, "1. a\n2. a\n") || !strings.HasSuffix(got, fmt.Sprintf("\n%d. a", n)) {
 		t.Errorf("numbering: %q … %q", got[:20], got[len(got)-20:])
 	}
 	nested := `<ol><li>a<ol><li>x</li><li>y</li></ol></li><p>gap</p><li>b</li><li>c</li></ol><ol><li>d</li></ol>`

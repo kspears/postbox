@@ -275,7 +275,7 @@ mail". Each tool carries MCP annotations saying whether it only reads.
 | `search` | `query`; `in` (a folder; default the Inbox); `offset` | Up to 50 messages matching every word, newest first, each as a conversation of that message alone with its `folder`, and `next`. Scope is Postbox's: with `in` set to Junk or Trash, that folder only; otherwise every folder but those two and the server's. | no |
 | `read_conversation` | `folder`, `id`; or `folder`, `uid` and `offset` for one message | Every message of the conversation, the owner's replies in Sent included. | no |
 | `set_flags` | `folder`, `uids`, `read` and/or `flagged` (true or false) | The number changed. | no |
-| `save_draft` | `to`, `cc`, `subject`, `body`; or `reply_to` (`folder`, `uid`), `all` (true for reply-all), `body` | The draft's `folder` and `uid`, and `quote_truncated: true` when the original's body is longer than the server reads, so the quote holds its start only. A reply reads the original's header fields and body part alone, never its attachments. | yes |
+| `save_draft` | `to`, `cc`, `subject`, `body`; or `reply_to` (`folder`, `uid`), `all` (true for reply-all), `body` | The draft's `folder` and `uid`, and `quote_truncated: true` when the quote holds the start of the original's body only: the body is longer than the server reads, past the work budget, or broken part-way (see the body limits below). A reply reads the original's header fields and body part alone, never its attachments. | yes |
 | `move` | `folder`, `uids`, `to` (a destination), `reason` (one line, at most 200 characters) | One result per message: `moved`, `kept`, `not_found` or `failed`, with the log entry's `id`. | yes |
 | `restore` | `entries` (log entry ids, at most 50) or `since` (a time no earlier than 00:00 UTC yesterday); only moves since 00:00 UTC yesterday | One result per entry: `put_back` with the folder, or `not_found`. | yes |
 | `unsubscribe` | `folder`, `uid` | `unsubscribed`, or `could_not` with the reason. | yes |
@@ -330,7 +330,9 @@ and `body`.
   it, each rule keeping only its last declaration of each hiding property, and rules are
   looked up by selector, so the work grows with the body's size, never with rules times
   elements or selectors times declarations: a crafted style sheet cannot hold the server's
-  CPU. `snippet` is Postbox's own. Remote content is never fetched.
+  CPU. What a declaration's value does is decided once, when the rule or style attribute is
+  read, so a long value costs its length once, not once per element it styles. `snippet` is
+  Postbox's own. Remote content is never fetched.
 - In a conversation read, every message but the oldest leaves out the earlier messages it
   quotes, which the result already holds: each run of lines starting `>` (an HTML
   `blockquote` included) becomes the line `> [quoted text omitted]`, the "On <date>, <person>
@@ -345,6 +347,23 @@ and `body`.
   while it runs. A longer body's text ends in the line "[The rest of this message is too long
   to read here.]", which `offset` reaches too, and the message carries `body_cut: true` on
   every read, so what was read never passes for the whole.
+- Turning HTML into text has a work budget, in Postbox's `compose` package so webmail's quotes
+  have it too: at most 50,000 elements, 150,000 attributes, 512 KiB of style (style elements
+  and attributes together), 200,000 copies of formatting elements and 20 million steps over
+  the parser's list of them. The copies matter because a formatting element left open is
+  copied into every later paragraph: 400 open fonts before 2,000 paragraphs would be 800,000.
+  A tokenizer pass counts all of these before anything is built, never counting fewer than
+  the parser makes, and the parser reads the pass's copy of the document, written back token
+  by token, so both read the same tags. A body past a budget is converted up to the tag that
+  passes it; its text ends in "[The rest of this message is too complex to read here.]" and
+  it is marked `body_cut`. A newsletter of the largest size read here, written with every
+  element styled and old templates' open fonts, uses under half of each budget.
+- A body the HTML parser refuses, nested over 512 elements deep, has that line alone. A body
+  whose transfer encoding (base64 or quoted-printable) breaks part-way is read up to the fault
+  and ends in "[The rest of this message could not be decoded.]". Both are marked `body_cut`;
+  when several apply, the line names the one that cuts the text first. Webmail shows such
+  bodies as before, apart from its quote of a body past the work budget, which ends in
+  "[The rest of this message is too complex to show as text.]".
 - Bodies are fetched one at a time and turned into text once the connection is back in the
   pool, so a slow body never holds one of a mailbox's two connections. At most two bodies are
   turned into text at once across the server; a call waits for its turn as long as its request
@@ -989,8 +1008,8 @@ Live, by hand, after the deploy:
 |---|---|
 | `cmd/postbox-mcp/` | New. |
 | `internal/mcp/` (name is the implementer's) | New: tools, sign-in and throttle, configuration, the log, the summary, unsubscribe. |
-| `internal/mail/` | Extended: read and set keywords and report them in listings; fetch the unsubscribe, signature and authentication headers; report whether a folder accepts `\Deleted` and keywords; report where a moved message went; a pool keyed by address and password; a login that sends its own program name and a made-up address per mailbox in place of the caller's; `replied`; paging that survives moves; a body source read up to a limit, with the header fields a reply needs and without attachments. Postbox's behaviour is unchanged. |
-| `internal/compose/` | Used as is (`Parse`, `Respond`, `Build`, `HTMLToText`), with hidden-text removal added where it is needed, `ParseHeader` for a reply read without its body, and HTML to text made linear for webmail too: numbered lists, quotes written at most 10 deep, and link text. |
+| `internal/mail/` | Extended: read and set keywords and report them in listings; fetch the unsubscribe, signature and authentication headers; report whether a folder accepts `\Deleted` and keywords; report where a moved message went; a pool keyed by address and password; a login that sends its own program name and a made-up address per mailbox in place of the caller's; `replied`; paging that survives moves; a body source read up to a limit, with the header fields a reply needs and without attachments, reporting a broken transfer encoding. Postbox's behaviour is unchanged. |
+| `internal/compose/` | Used as is (`Parse`, `Respond`, `Build`, `HTMLToText`), with hidden-text removal added where it is needed, `ParseHeader` for a reply read without its body, and HTML to text made linear for webmail too: numbered lists, quotes written at most 10 deep, and link text. A work budget on turning HTML into text, which webmail's quotes get too: a quote of a body past it ends in a line saying so. |
 | `internal/auth/`, `internal/store/`, `internal/config/`, `internal/api/` | Left alone. |
 | `Dockerfile` | Builds and ships the second program. |
 | `deploy/ci/compose.yaml`, `deploy/ci/test.sh` | A `postbox-mcp` service, an HTTPS unsubscribe listener, and the steps for criteria 1 to 25. |

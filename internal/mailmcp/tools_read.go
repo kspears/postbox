@@ -446,8 +446,9 @@ func (h *Handler) readConversation(ctx context.Context, s *session, in readArgs)
 			return nil, err
 		}
 		var text string
+		var complex bool
 		err = convert(ctx, func() {
-			text = bodyText(src.Text, src.HTML)
+			text, complex = bodyText(src.Text, src.HTML)
 			// In a conversation, a reply's quote of earlier messages repeats what the result
 			// already holds; the oldest message keeps its quote, which may be all there is.
 			if in.ID != 0 && i > 0 {
@@ -458,10 +459,11 @@ func (h *Handler) readConversation(ctx context.Context, s *session, in readArgs)
 		if err != nil {
 			return nil, err
 		}
-		// A body longer than the server reads ends in a line saying so, which offset reaches
-		// too, and is marked, so what was read never passes for the whole.
-		if src.Truncated {
-			text, o.BodyCut = text+"\n"+msgBodyCut, true
+		// A body not read whole ends in a line saying why, which offset reaches too, and is
+		// marked, so what was read never passes for the whole. A conversion cut comes first in
+		// the text, so it is the one named.
+		if end := bodyEnd(src, complex); end != "" {
+			text, o.BodyCut = text+"\n"+end, true
 		}
 		o.Body, o.Truncated = cut(text, in.Offset, min(bodyLimit, totalLimit-total))
 		total += len([]rune(o.Body))

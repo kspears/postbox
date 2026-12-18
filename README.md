@@ -242,7 +242,9 @@ selector (`div.x`, `.a .b`), white on white, a zero height with hidden overflow,
 off screen, opacity nested to under 0.1 or set with `calc()`. The untrusted-content wrapper, not this filter, is what keeps such text from being
 taken as instructions. A conversation's `snippet` is the one Postbox shows in its list, which can include text
 the message hides. The server reads at most 512 KiB of a message's body; Claude reads a longer
-one as its start, marked `body_cut`, and a reply to it quotes that start.
+one as its start, marked `body_cut`, and a reply to it quotes that start. The same goes for a
+body too complex to convert within the server's work budget, nested over 512 elements deep, or
+with a broken transfer encoding.
 
 ## Development
 

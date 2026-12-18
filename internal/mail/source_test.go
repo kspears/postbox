@@ -8,6 +8,8 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/emersion/go-imap/v2"
+
 	"github.com/kspears/postbox/internal/clock"
 	"github.com/kspears/postbox/internal/mail/mailtest"
 )
@@ -91,5 +93,28 @@ func TestBodySource(t *testing.T) {
 	}
 	if src.Text != "<p>éé" || !src.Truncated || src.Header != nil {
 		t.Errorf("cut source: %q truncated %v header %q", src.Text, src.Truncated, src.Header)
+	}
+}
+
+// A transfer encoding that breaks part-way is reported, so the text is not passed off as the
+// whole part; webmail's decodeBody shows what came before, as it always has.
+func TestDecodeTextDamaged(t *testing.T) {
+	for _, c := range []struct {
+		encoding, raw, text string
+		damaged             bool
+	}{
+		{"base64", "aGVsbG8gd29ybGQh\r\n", "hello world!", false},
+		{"base64", "aGVsbG8gd29ybGQh\r\n!!!!bW9yZQ==", "hello world!", true},
+		{"quoted-printable", "caf=C3=A9 ok", "café ok", false},
+		{"quoted-printable", "caf=C3=A9 \x01 lost", "café ", true},
+	} {
+		part := &imap.BodyStructureSinglePart{Type: "text", Subtype: "plain", Encoding: c.encoding}
+		text, damaged := decodeText([]byte(c.raw), part)
+		if text != c.text || damaged != c.damaged {
+			t.Errorf("%s %q: %q damaged %v", c.encoding, c.raw, text, damaged)
+		}
+		if got := decodeBody([]byte(c.raw), part); got != text {
+			t.Errorf("decodeBody %q, decodeText %q", got, text)
+		}
 	}
 }
