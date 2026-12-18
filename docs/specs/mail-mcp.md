@@ -388,7 +388,8 @@ and `body`.
   to read here.]", which `offset` reaches too, and the message carries `body_cut: true` on
   every read, so what was read never passes for the whole.
 - Turning HTML into text has a work budget, in Postbox's `compose` package so webmail's quotes
-  have it too: at most 50,000 elements, 150,000 attributes, 512 KiB of style (style elements
+  have it too: at most 50,000 elements written (the parser adds a few more, such as a table's
+  rows, bounded by those written), 150,000 attributes, 512 KiB of style (style elements
   and attributes together), 600,000 units of copied formatting elements, 20 million steps
   over the parser's list of them and 5 million over its stack of open elements. The copies
   matter because a formatting element left open is copied into every later paragraph,
@@ -427,11 +428,13 @@ and `body`.
   bounded from outside. Each body is turned into text (hidden text removed, rendered, quotes
   taken out, redacted) in a child process: the server's own binary started in its internal
   mode, with an empty environment, the body on its standard input and the text on its
-  standard output, and no network or file use. The server kills it after 10 seconds or when
-  the request ends, and reads at most 8 MiB of its answer. The child keeps the memory its
+  standard output; it opens no mail, connection or file of its own (the Go runtime reads the
+  container's processor quota). The server kills it after 10 seconds or when the request
+  ends, and reads at most 8 MiB of its answer. The child keeps the memory its
   runtime holds under 64 MiB (a garbage collector target of half that, and a watchdog that
   exits past it), which the costliest body the work budget lets through needs, and raises its
-  own `oom_score_adj` so the kernel stops it before the server. A body whose conversion fails
+  own `oom_score_adj` so the kernel stops it before the server. A helper the kernel stops sets
+  the container's `OOMKilled` flag, though the server goes on running. A body whose conversion fails
   any of these ways is "[This message could not be turned into text.]", marked `body_cut`;
   the rest of the result is read as usual, and a reply to it quotes that line.
 - Bodies are given newest message first until 16,000 characters in total, or until the call
@@ -1056,7 +1059,7 @@ Live, by hand, after the deploy:
 | Packaging | Second program in the Postbox image | One release, one pin | agent default |
 | MCP library | The official Go SDK | Maintained with the protocol | agent default |
 | Cleanup cadence | Twice a day, in the example prompt | Kevin's "once or twice a day" | user |
-| Conversion in a child process | Each body is turned into text by the server's binary started in an internal mode, killed after 10 s or when the request ends, its memory held under 64 MiB, its answer read up to 8 MiB, at most two at once and one per mailbox | Three audits in a row found a new way for one email to make conversion take seconds or gigabytes; a child bounds the cases nobody has found yet, at the cost of a process start per body: about 3 ms at 0.5 CPU, so plain-text bodies go through it too. Two children at their limit and the server reading headers at its own fit 256 MiB; heavy bodies, headers and attached messages read at once in two mailboxes peaked at 149 MiB | agent default, 2026-12-18 |
+| Conversion in a child process | Each body is turned into text by the server's binary started in an internal mode, killed after 10 s or when the request ends, its memory held under 64 MiB, its answer read up to 8 MiB, at most two at once and one per mailbox | Three audits in a row found a new way for one email to make conversion take seconds or gigabytes; a child bounds the cases nobody has found yet, at the cost of a process start per body: about 7 ms per body measured in a container at production limits (0.5 CPU, 256 MiB), so plain-text bodies go through it too. Two children at their limit and the server reading headers at its own fit 256 MiB; heavy bodies, headers and attached messages read at once in two mailboxes peaked at 149 MiB | agent default, 2026-12-18 |
 | A read's conversion time | `read_conversation` spends at most 20 s in conversion helpers; the bodies left come back `body_omitted`, as past the 16,000 characters | A sender can thread a hundred messages that each convert slowly to nothing, which the character total never stops, so one call could hold a conversion slot and the container's processor for minutes; 20 s is twice the helper's own limit and far above an ordinary conversation's total. Lowering the helpers' priority (nice 19) was measured and did not shorten the server's own work while two helpers ran, so it is not done | agent default, 2026-12-18 |
 | Resource limits | 512 KiB of a body read, two conversions at once, 4 requests in progress per mailbox, a 512 KiB request body, caps on every free-text argument and on sender-written header values, ENVELOPE only for headers up to 32 KiB, header fields and structures read in batches weighed by header and message size, at most 384 KiB of them at once across the process, and at most 20 people of a list kept | One message or one app password cannot exhaust the container (0.5 CPU, 256 MiB) every mailbox shares; each cap sits well above legitimate use | agent default, 2026-12-16 |
 

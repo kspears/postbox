@@ -243,11 +243,15 @@ off screen, opacity nested to under 0.1 or set with `calc()`. The untrusted-cont
 taken as instructions. A conversation's `snippet` is the one Postbox shows in its list, which can include text
 the message hides. The server reads at most 512 KiB of a message's body; Claude reads a longer
 one as its start, marked `body_cut`, and a reply to it quotes that start. The same goes for a
-body too complex to convert within the server's work budget, nested over 512 elements deep, or
-with a broken transfer encoding. Each body is turned into text in a short-lived child process,
-the server's own binary in an internal mode, stopped after 10 seconds or 64 MiB of memory; a body
-it cannot convert so reads "[This message could not be turned into text.]", marked
-`body_cut`, and the rest of the conversation is read as usual.
+body too complex to convert within the server's work budget or with a broken transfer
+encoding; a body nested over 512 elements deep, which the HTML parser refuses, is a line saying
+so alone. Each body is turned into text in a short-lived child process, the server's own binary
+in an internal mode, stopped after 10 seconds, at 64 MiB of memory, or when the request ends; a
+body it cannot convert so reads "[This message could not be turned into text.]", marked
+`body_cut`, and the rest of the conversation is read as usual. A helper the kernel stops for
+memory sets the container's `OOMKilled` flag while the server keeps running. One
+`read_conversation` call spends at most 20 seconds in these helpers; the bodies left come back
+`body_omitted`, to be read one at a time.
 
 Postbox and the server read the sender, recipients and subject a list or conversation shows
 from the mail server's ENVELOPE when a message's header is at most 32 KiB, so ordinary mail
@@ -255,7 +259,9 @@ looks as it always has. A longer header is read from those fields, each cut at 3
 1 MiB, from the header's first 32 KiB only; a cut list ends in a person named `[…]` and a cut
 subject in `[…]`. Read that way, a broken or grouped `From` (an entry with no domain, a source
 route, a group's name) shows only the addresses that parse, where dovecot would have made up
-the missing parts. The server refuses to reply to a message whose header is that long. It shows
+the missing parts. The server refuses to reply to a message whose header passes 1 MiB or whose reply fields
+(`From`, `Reply-To`, `To`, `Cc`, `Subject`, `Date`, `Message-ID`, `In-Reply-To` and
+`References` together) pass 32 KiB. It shows
 the first 20 people of a list and how many more there are, or just that there are more when it
 does not know: a cut header, or a conversation's participants, which it stops reading at 20. A
 message whose structure the mail server will not give is shown with no sender or subject, and
