@@ -686,6 +686,7 @@ func TestHeaderReadingReleased(t *testing.T) {
 		uids = append(uids, u)
 	}
 	s := newHeaderServer(t, msgs)
+	s.pool.LimitHeaderReading = true
 	for range 4 {
 		func() {
 			defer func() { recover() }()
@@ -769,5 +770,27 @@ func TestHeadersMalformed(t *testing.T) {
 		if h, ok := got[u]; ok {
 			t.Errorf("%s: fields given: %v", name, h)
 		}
+	}
+}
+
+// A pool that does not limit header reading, as webmail's, never waits for its weight.
+func TestHeaderReadingUnlimited(t *testing.T) {
+	msgs := map[imap.UID]fakeMsg{1: plainMsg("Hi", "1@example.test", []person{{"Alice", "alice"}}, nil)}
+	s := newHeaderServer(t, msgs)
+	if !headerReading.TryAcquire(maxHeaderReading) {
+		t.Fatal("header reading's weight is held")
+	}
+	defer headerReading.Release(maxHeaderReading)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	err := s.pool.Do(ctx, acct("pw"), func(c *Conn) error {
+		if _, err := c.Messages("INBOX", []imap.UID{1}); err != nil {
+			return err
+		}
+		_, err := c.BodySource("INBOX", 1, 1000)
+		return err
+	})
+	if err != nil {
+		t.Errorf("an unlimited pool waited: %v", err)
 	}
 }

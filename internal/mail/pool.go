@@ -47,6 +47,11 @@ type Pool struct {
 	// participants) a message or conversation is read with; the rest are counted or marked,
 	// never kept. 0, as webmail reads, keeps every one. Set it before the first Do.
 	PeopleLimit int
+	// LimitHeaderReading makes the pool's header batches and body structures share
+	// headerReading's weight with every other pool that sets it, for a program that reads
+	// strangers' mailboxes on a small memory limit. Webmail leaves it off and reads as many at
+	// once as it is asked to. Set it before the first Do.
+	LimitHeaderReading bool
 
 	mu       sync.Mutex
 	accounts map[string]*accountConns
@@ -104,6 +109,19 @@ func (c *Conn) context() context.Context {
 		return context.Background()
 	}
 	return c.ctx
+}
+
+// weigh waits, as long as the call lasts, for n bytes of headerReading's weight when the pool
+// limits header reading, and returns what gives them back.
+func (c *Conn) weigh(n int64) (release func(), err error) {
+	if c.pool == nil || !c.pool.LimitHeaderReading {
+		return func() {}, nil
+	}
+	n = min(n, maxHeaderReading)
+	if err := headerReading.Acquire(c.context(), n); err != nil {
+		return nil, err
+	}
+	return func() { headerReading.Release(n) }, nil
 }
 
 // peopleLimit is the pool's PeopleLimit.

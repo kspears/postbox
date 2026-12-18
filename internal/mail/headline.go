@@ -30,8 +30,8 @@ const CutMark = "[…]"
 // list cannot push the others out, each cut at maxEnvelopeBytes by the server; a longer one
 // still is read as its first maxEnvelopeBytes. Messages are read in batches of at most
 // envelopeBudget bytes and maxBatch messages, each turned into what the caller keeps before
-// the next is read, and at most maxHeaderReading bytes of batches are read at once across the
-// process: at 270 bytes of memory each, about 100 MB.
+// the next is read, and, in a pool that limits header reading, at most maxHeaderReading bytes
+// of batches are read at once across the process: at 270 bytes of memory each, about 100 MB.
 //
 // The structure (BODYSTRUCTURE) read with them holds the envelope of every attached message,
 // which the gate on the header does not see: dovecot 2.4.5 gives up to about 13 MB of it for
@@ -48,7 +48,8 @@ const (
 	maxStructureCost  = 192 << 10
 )
 
-// headerReading holds the bytes of the batches being read.
+// headerReading holds the bytes of the batches being read by pools that limit header reading
+// (see Pool.LimitHeaderReading).
 var headerReading = semaphore.NewWeighted(maxHeaderReading)
 
 // headerSteps are the lengths a header is placed between, by asking for the byte after each.
@@ -179,11 +180,11 @@ func (c *Conn) headlines(uids []imap.UID, stamps map[imap.UID]stamp, recipients 
 // of headerReading's weight, and calls each for each. The weight is given back however it
 // ends, a panic included, and waiting for it ends with the call's context.
 func (c *Conn) headlineWeighed(batch []imap.UID, cost int64, stamps map[imap.UID]stamp, recipients bool, each func(headline)) error {
-	weight := min(cost, maxHeaderReading)
-	if err := headerReading.Acquire(c.context(), weight); err != nil {
+	release, err := c.weigh(cost)
+	if err != nil {
 		return err
 	}
-	defer headerReading.Release(weight)
+	defer release()
 	got, err := c.headlineBatch(batch, stamps, recipients)
 	if refused(err) {
 		got, err = map[imap.UID]headline{}, nil

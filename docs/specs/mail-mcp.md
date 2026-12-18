@@ -343,7 +343,8 @@ at most 384 KiB of batches are read at once, about 100 MB at the worst ratio mea
 the number of mailboxes; the structure read again to fetch a body counts 192 KiB of it, and a
 conversation list keeps of each structure only where its text part is. A call waits for its
 turn only as long as it lasts, and a batch's share is given back however it ends, a panic
-included. A batch the mail server refuses is read again one message at a time,
+included. This limit is the server's alone: webmail, which shares the reading code, reads
+as many at once as it is asked to, as before. A batch the mail server refuses is read again one message at a time,
 and a message it still refuses is shown with no header fields, and in `read_conversation` with
 the body "[The mail server could not read this message.]" and `body_cut`. The unsubscribe
 headers are read the same way, up to 32 KiB, never from a header over 1 MiB; a message whose
