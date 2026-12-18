@@ -347,6 +347,15 @@ func shortHeadline(raw []byte) (subject, messageID string, date time.Time) {
 			d = f.value
 		}
 	}
+	// The cut field is the last given, so it is the one that counts: a cut Message-ID or date
+	// leaves none, whatever came before.
+	switch {
+	case cut == nil:
+	case strings.EqualFold(cut.name, "Message-ID"):
+		id = ""
+	case strings.EqualFold(cut.name, "Date"):
+		d = ""
+	}
 	subjCut := cut != nil && strings.EqualFold(cut.name, "Subject")
 	if subjCut {
 		v := cut.value

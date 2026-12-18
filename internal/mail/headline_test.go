@@ -461,6 +461,16 @@ func TestFallbackCut(t *testing.T) {
 	if _, id, _ := shortHeadline(cut("Subject: Hi\r\nMessage-ID: <" + strings.Repeat("a", maxEnvelopeBytes) + ">")); id != "" {
 		t.Errorf("cut Message-ID: %.20q", id)
 	}
+	// The last of a field given more than once counts, so an earlier one does not stand in for
+	// a last one that was cut.
+	_, id, _ = shortHeadline(cut("Message-ID: <early@example.test>\r\nDate: Mon, 14 Dec 2026 10:00:00 +0000\r\nSubject: Hi\r\nMessage-ID: <" + strings.Repeat("a", maxEnvelopeBytes) + ">"))
+	if id != "" {
+		t.Errorf("an earlier Message-ID stood in for a cut last one: %q", id)
+	}
+	_, _, date := shortHeadline(cut("Date: Mon, 14 Dec 2026 10:00:00 +0000\r\nSubject: Hi\r\nDate: " + strings.Repeat("x", maxEnvelopeBytes)))
+	if !date.IsZero() {
+		t.Errorf("an earlier Date stood in for a cut last one: %v", date)
+	}
 	var list strings.Builder
 	for i := 0; list.Len() < 2*maxEnvelopeBytes; i++ {
 		fmt.Fprintf(&list, `"Last, First %d" <lf%d@example.org>, `, i, i)
