@@ -87,10 +87,10 @@ func entryDay(id string) (time.Time, bool) {
 // these values; restore finds a message by its folders and uids.
 func (e *entry) describe(m pbmail.Message) {
 	if len(m.From) > 0 {
-		from := peopleOut(m.From[:1])[0]
-		e.Sender = from.Email
-		if from.Name != "" {
-			e.Sender = from.Name + " <" + from.Email + ">"
+		name, email := clip(m.From[0].Name, maxName), clip(m.From[0].Email, maxEmail)
+		e.Sender = email
+		if name != "" {
+			e.Sender = name + " <" + email + ">"
 		}
 	}
 	e.Subject = clip(m.Subject, maxHeaderSubject)

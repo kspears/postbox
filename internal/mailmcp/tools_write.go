@@ -102,11 +102,8 @@ type moveOut struct {
 }
 
 func (h *Handler) move(ctx context.Context, s *session, in moveArgs) (any, error) {
-	if err := checkFolders(in.Folder, in.To); err != nil {
+	if err := h.checkFolderArgs(in.Folder, in.To); err != nil {
 		return nil, err
-	}
-	if h.ownFolder(in.Folder) || h.ownFolder(in.To) {
-		return nil, userError(msgOwnFolder)
 	}
 	if strings.EqualFold(in.To, "INBOX") {
 		return nil, userError(msgUseRestore)

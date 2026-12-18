@@ -45,6 +45,20 @@ func checkFolders(names ...string) error {
 	return nil
 }
 
+// checkFolderArgs refuses a call naming a folder too long (checkFolders), then one naming the
+// server's own folder.
+func (h *Handler) checkFolderArgs(names ...string) error {
+	if err := checkFolders(names...); err != nil {
+		return err
+	}
+	for _, n := range names {
+		if h.ownFolder(n) {
+			return userError(msgOwnFolder)
+		}
+	}
+	return nil
+}
+
 type folderOut struct {
 	Name   string `json:"name"`
 	Role   string `json:"role"`
@@ -216,11 +230,8 @@ type listArgs struct {
 }
 
 func (h *Handler) listConversations(ctx context.Context, s *session, in listArgs) (any, error) {
-	if err := checkFolders(in.Folder); err != nil {
+	if err := h.checkFolderArgs(in.Folder); err != nil {
 		return nil, err
-	}
-	if h.ownFolder(in.Folder) {
-		return nil, userError(msgOwnFolder)
 	}
 	before, err := parseCursor(in.Before)
 	if err != nil {
@@ -290,11 +301,8 @@ func (h *Handler) search(ctx context.Context, s *session, in searchArgs) (any, e
 	if from == "" {
 		from = "INBOX"
 	}
-	if err := checkFolders(from); err != nil {
+	if err := h.checkFolderArgs(from); err != nil {
 		return nil, err
-	}
-	if h.ownFolder(from) {
-		return nil, userError(msgOwnFolder)
 	}
 	if utf8.RuneCountInString(in.Query) > pbmail.MaxSearchQuery {
 		return nil, userError(fmt.Sprintf("The query can be at most %d characters.", pbmail.MaxSearchQuery))
@@ -365,11 +373,8 @@ type messageOut struct {
 }
 
 func (h *Handler) readConversation(ctx context.Context, s *session, in readArgs) (any, error) {
-	if err := checkFolders(in.Folder); err != nil {
+	if err := h.checkFolderArgs(in.Folder); err != nil {
 		return nil, err
-	}
-	if h.ownFolder(in.Folder) {
-		return nil, userError(msgOwnFolder)
 	}
 	if (in.ID == 0) == (in.UID == 0) {
 		return nil, userError("Give either id, for a conversation, or uid, for one message.")
@@ -496,11 +501,8 @@ type flagArgs struct {
 }
 
 func (h *Handler) setFlags(ctx context.Context, s *session, in flagArgs) (any, error) {
-	if err := checkFolders(in.Folder); err != nil {
+	if err := h.checkFolderArgs(in.Folder); err != nil {
 		return nil, err
-	}
-	if h.ownFolder(in.Folder) {
-		return nil, userError(msgOwnFolder)
 	}
 	if len(in.UIDs) == 0 || len(in.UIDs) > maxUIDs {
 		return nil, userError("Give between 1 and 50 uids.")

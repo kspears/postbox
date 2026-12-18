@@ -163,17 +163,22 @@ func eachFolder[T any](folders []string, fn func(string) ([]T, error)) ([][]T, e
 	return out, nil
 }
 
+// PanicText describes a recovered panic for a log line: a runtime error's own text, never the
+// panic's value otherwise, which may hold mail.
+func PanicText(v any) string {
+	if re, ok := v.(runtime.Error); ok {
+		return "panic: " + re.Error()
+	}
+	return "panic"
+}
+
 func recovered[T any](fn func(string) ([]T, error), folder string) (out []T, err error) {
 	defer func() {
 		v := recover()
 		if v == nil {
 			return
 		}
-		what := "panic"
-		if re, ok := v.(runtime.Error); ok {
-			what += ": " + re.Error()
-		}
-		log.Printf("search: %s\n%s", what, debug.Stack())
+		log.Printf("search: %s\n%s", PanicText(v), debug.Stack())
 		out, err = nil, ErrInternal
 	}()
 	return fn(folder)

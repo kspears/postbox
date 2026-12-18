@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"runtime"
 	"runtime/debug"
 	"strings"
 
@@ -121,11 +120,7 @@ func tool[In any](h *Handler, name string, body func(context.Context, *session, 
 			if v == nil {
 				return
 			}
-			what := "panic"
-			if re, ok := v.(runtime.Error); ok {
-				what += ": " + re.Error()
-			}
-			h.logf(sess.caller, sess.mailbox, name, what+"\n"+string(debug.Stack()))
+			h.logf(sess.caller, sess.mailbox, name, pbmail.PanicText(v)+"\n"+string(debug.Stack()))
 			res = errorResult(msgInternal)
 		}()
 		out, err := body(ctx, sess, in)

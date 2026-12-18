@@ -212,11 +212,11 @@ func recipients(people []compose.Person) string {
 	var b strings.Builder
 	for i, p := range people {
 		email := clip(p.Email, maxEmail)
-		if i > 0 && b.Len()+len(email) > maxLogReason-50 {
-			fmt.Fprintf(&b, ", %s %d more", cutMark, len(people)-i)
-			break
-		}
 		if i > 0 {
+			if b.Len()+len(email) > maxLogReason-50 {
+				fmt.Fprintf(&b, ", %s %d more", cutMark, len(people)-i)
+				break
+			}
 			b.WriteString(", ")
 		}
 		b.WriteString(email)
