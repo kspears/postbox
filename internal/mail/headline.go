@@ -2,7 +2,6 @@ package mail
 
 import (
 	"bytes"
-	"context"
 	"errors"
 	"maps"
 	"mime"
@@ -168,37 +167,44 @@ func (c *Conn) headlines(uids []imap.UID, stamps map[imap.UID]stamp, recipients 
 		if i+1 < len(uids) && len(batch) < maxBatch && cost+stamps[uids[i+1]].cost() <= envelopeBudget {
 			continue
 		}
-		weight := min(cost, maxHeaderReading)
-		if err := headerReading.Acquire(context.Background(), weight); err != nil {
-			return err
-		}
-		got, err := c.headlineBatch(batch, stamps, recipients)
-		if refused(err) {
-			got, err = map[imap.UID]headline{}, nil
-			for _, uid := range batch {
-				one, oneErr := c.headlineBatch([]imap.UID{uid}, stamps, recipients)
-				if refused(oneErr) {
-					one, oneErr = map[imap.UID]headline{uid: {uid: uid, unreadable: true}}, nil
-				}
-				if oneErr != nil {
-					err = oneErr
-					break
-				}
-				maps.Copy(got, one)
-			}
-		}
-		if err == nil {
-			for _, uid := range batch {
-				if h, ok := got[uid]; ok {
-					each(h)
-				}
-			}
-		}
-		headerReading.Release(weight)
-		if err != nil {
+		if err := c.headlineWeighed(batch, cost, stamps, recipients, each); err != nil {
 			return err
 		}
 		batch, cost = batch[:0], 0
+	}
+	return nil
+}
+
+// headlineWeighed reads one batch of headlines, cost bytes of header reading, under that much
+// of headerReading's weight, and calls each for each. The weight is given back however it
+// ends, a panic included, and waiting for it ends with the call's context.
+func (c *Conn) headlineWeighed(batch []imap.UID, cost int64, stamps map[imap.UID]stamp, recipients bool, each func(headline)) error {
+	weight := min(cost, maxHeaderReading)
+	if err := headerReading.Acquire(c.context(), weight); err != nil {
+		return err
+	}
+	defer headerReading.Release(weight)
+	got, err := c.headlineBatch(batch, stamps, recipients)
+	if refused(err) {
+		got, err = map[imap.UID]headline{}, nil
+		for _, uid := range batch {
+			one, oneErr := c.headlineBatch([]imap.UID{uid}, stamps, recipients)
+			if refused(oneErr) {
+				one, oneErr = map[imap.UID]headline{uid: {uid: uid, unreadable: true}}, nil
+			}
+			if oneErr != nil {
+				return oneErr
+			}
+			maps.Copy(got, one)
+		}
+	}
+	if err != nil {
+		return err
+	}
+	for _, uid := range batch {
+		if h, ok := got[uid]; ok {
+			each(h)
+		}
 	}
 	return nil
 }

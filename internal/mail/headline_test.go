@@ -647,3 +647,52 @@ func TestStructureFailure(t *testing.T) {
 		t.Errorf("conversations: %+v", convs)
 	}
 }
+
+// A panic while a header batch is read gives its weight back, and a call waiting for weight
+// gives up with its context, so neither leaves later calls waiting for ever.
+func TestHeaderReadingReleased(t *testing.T) {
+	msgs := map[imap.UID]fakeMsg{}
+	var uids []imap.UID
+	for u := imap.UID(1); u <= 5; u++ {
+		msgs[u] = plainMsg("Hi", fmt.Sprintf("%d@example.test", u), []person{{"Alice", "alice"}}, nil)
+		uids = append(uids, u)
+	}
+	s := newHeaderServer(t, msgs)
+	for range 4 {
+		func() {
+			defer func() { recover() }()
+			s.pool.Do(context.Background(), acct("pw"), func(c *Conn) error {
+				stamps, err := c.stamps(uids)
+				if err != nil {
+					return err
+				}
+				return c.headlines(uids, stamps, false, func(headline) { panic("each") })
+			})
+		}()
+	}
+	if !headerReading.TryAcquire(maxHeaderReading) {
+		t.Fatal("a panic kept header reading's weight")
+	}
+	// All the weight held elsewhere, a read waits only as long as its context.
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	err := s.pool.Do(ctx, acct("pw"), func(c *Conn) error {
+		_, err := c.Messages("INBOX", uids)
+		return err
+	})
+	if err == nil || time.Since(start) > 2*time.Second {
+		t.Errorf("a waiting read: %v after %v", err, time.Since(start))
+	}
+	// So does a body's structure, which is read under the same weight.
+	ctx2, cancel2 := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel2()
+	err = s.pool.Do(ctx2, acct("pw"), func(c *Conn) error {
+		_, err := c.BodySource("INBOX", 1, 1000)
+		return err
+	})
+	headerReading.Release(maxHeaderReading)
+	if err == nil {
+		t.Error("a body's structure was read past the weight")
+	}
+}

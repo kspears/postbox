@@ -207,7 +207,7 @@ func (c *Conn) summarise(threads [][]imap.UID) ([]Conversation, error) {
 
 	// Each batch is reduced to the conversation before the next is read: the participants,
 	// found in linear time, the first message's subject, and the latest message's structure.
-	var withText []*imapclient.FetchMessageBuffer
+	var withText []textAt
 	seen := make([]map[string]bool, len(convs))
 	// With a people limit, a conversation keeps that many participants; more marks one with
 	// others, who are not counted, since that would mean keeping them.
@@ -247,7 +247,9 @@ func (c *Conn) summarise(threads [][]imap.UID) ([]Conversation, error) {
 			conv.Subject = h.subject
 		}
 		if h.uid == conv.UIDs[len(conv.UIDs)-1] {
-			withText = append(withText, &imapclient.FetchMessageBuffer{UID: h.uid, BodyStructure: h.structure})
+			if t, ok := textOf(h.uid, h.structure); ok {
+				withText = append(withText, t)
+			}
 		}
 	})
 	if err != nil {

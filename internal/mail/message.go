@@ -360,6 +360,12 @@ func (c *Conn) bodyLayout(folder string, uid imap.UID) (layout, error) {
 	if _, err := c.Client.Select(folder, nil).Wait(); err != nil {
 		return layout{}, err
 	}
+	// A structure holds the envelope of every attached message, as much as a batch of
+	// headlines may cost, so it is read under the same weight (see headerReading).
+	if err := headerReading.Acquire(c.context(), maxStructureCost); err != nil {
+		return layout{}, err
+	}
+	defer headerReading.Release(maxStructureCost)
 	bufs, err := c.Fetch(imap.UIDSetNum(uid), &imap.FetchOptions{UID: true, BodyStructure: &imap.FetchItemBodyStructure{Extended: true}}).Collect()
 	if err != nil {
 		return layout{}, err

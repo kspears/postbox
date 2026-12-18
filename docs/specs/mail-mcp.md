@@ -340,7 +340,10 @@ the next, and the participants are gathered in linear time. The structure read w
 see: dovecot gives up to about 13 MB of it for one message, 45 MB of memory to read, so a
 message also counts for its size, up to 192 KiB, in a batch's 128 KiB. Across the whole process
 at most 384 KiB of batches are read at once, about 100 MB at the worst ratio measured, whatever
-the number of mailboxes. A batch the mail server refuses is read again one message at a time,
+the number of mailboxes; the structure read again to fetch a body counts 192 KiB of it, and a
+conversation list keeps of each structure only where its text part is. A call waits for its
+turn only as long as it lasts, and a batch's share is given back however it ends, a panic
+included. A batch the mail server refuses is read again one message at a time,
 and a message it still refuses is shown with no header fields, and in `read_conversation` with
 the body "[The mail server could not read this message.]" and `body_cut`. The unsubscribe headers are read
 the same way, up to 32 KiB with a field the cut leaves part of dropped, never from a header

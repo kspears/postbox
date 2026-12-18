@@ -93,6 +93,17 @@ type Conn struct {
 	password [32]byte
 	created  time.Time
 	broken   bool
+	// ctx is the context of the call using the connection, for the waits inside a command
+	// (see headerReading).
+	ctx context.Context
+}
+
+// context is the context of the call using c.
+func (c *Conn) context() context.Context {
+	if c.ctx == nil {
+		return context.Background()
+	}
+	return c.ctx
 }
 
 // peopleLimit is the pool's PeopleLimit.
@@ -293,9 +304,9 @@ func (p *Pool) Do(ctx context.Context, acct Account, fn func(*Conn) error) error
 	defer p.put(c)
 	stop := context.AfterFunc(limited, func() { c.Client.Close() })
 	// Should fn panic, the connection is in a state nothing knows, and is closed, not reused.
-	c.broken = true
+	c.broken, c.ctx = true, limited
 	err = fn(c)
-	c.broken = false
+	c.broken, c.ctx = false, nil
 	stop()
 
 	var status *imap.Error
@@ -345,7 +356,7 @@ func (p *Pool) Stream(ctx context.Context, acct Account, fn func(*Conn) error) e
 	defer c.Close()
 	stop := context.AfterFunc(ctx, func() { c.Close() })
 	defer stop()
-	err = fn(&Conn{Client: c, pool: p})
+	err = fn(&Conn{Client: c, pool: p, ctx: ctx})
 	var status *imap.Error
 	switch {
 	case err == nil, ctx.Err() != nil, errors.As(err, &status):

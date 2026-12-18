@@ -11,7 +11,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/emersion/go-imap/v2"
-	"github.com/emersion/go-imap/v2/imapclient"
 	nethtml "golang.org/x/net/html"
 
 	"github.com/kspears/postbox/internal/render"
@@ -26,28 +25,42 @@ const (
 	snippetRunes = 160 // longest snippet shown
 )
 
-// snippets returns the start of each message's text, keyed by UID. Messages without a text
-// part get none.
-func (c *Conn) snippets(msgs []*imapclient.FetchMessageBuffer) (map[imap.UID]string, error) {
+// textAt is where a message's text part is, and what reading it needs: what textPart picks,
+// without the rest of the structure, which can hold the envelopes of attached messages.
+type textAt struct {
+	uid  imap.UID
+	path []int
+	part *imap.BodyStructureSinglePart // its type, encoding and parameters only
+}
+
+// textOf is textAt for the message uid of structure bs, and false when it has no text part.
+func textOf(uid imap.UID, bs imap.BodyStructure) (textAt, bool) {
+	path, part := textPart(bs)
+	if part == nil {
+		return textAt{}, false
+	}
+	return textAt{uid, path, &imap.BodyStructureSinglePart{
+		Type: part.Type, Subtype: part.Subtype, Params: part.Params, Encoding: part.Encoding,
+	}}, true
+}
+
+// snippets returns the start of each message's text, keyed by UID.
+func (c *Conn) snippets(texts []textAt) (map[imap.UID]string, error) {
 	type want struct {
 		part    *imap.BodyStructureSinglePart
 		section *imap.FetchItemBodySection
 	}
 	wanted := map[imap.UID]want{}
 	sections := map[string]*imap.FetchItemBodySection{}
-	for _, m := range msgs {
-		path, part := textPart(m.BodyStructure)
-		if part == nil {
-			continue
-		}
+	for _, m := range texts {
 		// One section per part path, shared by every message whose text sits at that path.
-		key := fmt.Sprint(path)
+		key := fmt.Sprint(m.path)
 		s := sections[key]
 		if s == nil {
-			s = section(path, snippetFetch)
+			s = section(m.path, snippetFetch)
 			sections[key] = s
 		}
-		wanted[m.UID] = want{part: part, section: s}
+		wanted[m.uid] = want{part: m.part, section: s}
 	}
 	out := map[imap.UID]string{}
 	if len(wanted) == 0 {
