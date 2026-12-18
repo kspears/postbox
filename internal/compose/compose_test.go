@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"mime"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/emersion/go-message"
+	nethtml "golang.org/x/net/html"
 )
 
 var when = time.Date(2026, 11, 19, 10, 0, 0, 0, time.UTC)
@@ -88,6 +90,43 @@ func TestBuildHasTextAndHTML(t *testing.T) {
 	}
 	if !strings.Contains(o.HTML, "<blockquote") || !strings.Contains(o.HTML, `<a href="https://example.org/plan">`) {
 		t.Errorf("the HTML part does not quote or link: %s", o.HTML)
+	}
+}
+
+// The text part of a rich-text message is made under the same budget as any HTML read as
+// text: a forward carries a stranger's HTML. Past the budget it ends in TooComplex, and the
+// HTML part is sent whole.
+func TestBuildTextKeepsBudget(t *testing.T) {
+	d := draft()
+	d.Text, d.HTML = "", "<p>start</p>"+strings.Repeat("<p>x</p>", maxElements+10)+"<p>end</p>"
+	raw, err := Build(d, when, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entity, err := message.Read(bytes.NewReader(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var text, html string
+	entity.Walk(func(_ []int, p *message.Entity, _ error) error {
+		mt, _, _ := mime.ParseMediaType(p.Header.Get("Content-Type"))
+		if strings.HasPrefix(mt, "multipart/") {
+			return nil
+		}
+		b, _ := io.ReadAll(p.Body)
+		switch {
+		case mt == "text/plain" && text == "":
+			text = string(b)
+		case mt == "text/html":
+			html = string(b)
+		}
+		return nil
+	})
+	if !strings.HasPrefix(text, "start") || !strings.HasSuffix(strings.TrimSpace(text), TooComplex) {
+		t.Errorf("text part: %.40q ... %q", text, text[max(0, len(text)-80):])
+	}
+	if !strings.Contains(html, "<p>end</p>") {
+		t.Error("the HTML part was cut")
 	}
 }
 
@@ -363,5 +402,26 @@ func TestHTMLToTextNestedLinks(t *testing.T) {
 		if !strings.Contains(got, "word word") {
 			t.Errorf("%s: text lost", unit)
 		}
+	}
+}
+
+// White space after a link's text, in many text nodes, is gathered in time linear in its
+// length, however long the address it is weighed against. The tree is parsed without the
+// budget, which would cut so many nodes under so long a link before this is reached.
+func TestLinksShowingAddressPendingSpace(t *testing.T) {
+	cost := func(n int) time.Duration {
+		in := `<a href="https://x.test/` + strings.Repeat("p", 4*n) + `">x` + strings.Repeat("<span>\u2003</span>", n) + `</a>`
+		root, err := nethtml.Parse(strings.NewReader(in))
+		if err != nil {
+			t.Fatal(err)
+		}
+		start := time.Now()
+		linksShowingAddress(root)
+		return time.Since(start)
+	}
+	cost(1 << 12)
+	small, large := cost(1<<13), cost(1<<16)
+	if large > 30*small+50*time.Millisecond {
+		t.Errorf("8 times the nodes took %v, against %v", large, small)
 	}
 }

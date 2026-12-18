@@ -538,7 +538,7 @@ func newChunk(data string) chunk {
 type linkText struct {
 	href    string
 	text    strings.Builder // from the first character that is not white space to the last so far
-	pending string          // the white space after text, written once more text follows
+	pending strings.Builder // the white space after text, written once more text follows
 	long    bool            // pending is longer than href
 	over    bool            // the text is longer than href, so it is not href
 }
@@ -550,7 +550,7 @@ func (l *linkText) add(c chunk) {
 	s := c.s
 	if l.text.Len() == 0 {
 		s = s[c.start:] // leading white space is trimmed
-	} else if !l.long && strings.HasSuffix(l.pending, " ") && strings.HasPrefix(s, " ") {
+	} else if !l.long && strings.HasSuffix(l.pending.String(), " ") && strings.HasPrefix(s, " ") {
 		s = s[1:] // runs of spaces across text nodes collapse to one
 	}
 	if c.start == len(c.s) { // all white space
@@ -560,22 +560,23 @@ func (l *linkText) add(c chunk) {
 		return
 	}
 	core := s[:len(s)-(len(c.s)-c.end)]
-	if l.long || l.text.Len()+len(l.pending)+len(core) > len(l.href) {
+	if l.long || l.text.Len()+l.pending.Len()+len(core) > len(l.href) {
 		l.over = true
 		return
 	}
-	l.text.WriteString(l.pending)
+	l.text.WriteString(l.pending.String())
 	l.text.WriteString(core)
-	l.pending, l.long = "", false
+	l.pending.Reset()
+	l.long = false
 	l.addPending(c.s[c.end:])
 }
 
 func (l *linkText) addPending(s string) {
-	if l.long || len(l.pending)+len(s) > len(l.href) {
+	if l.long || l.pending.Len()+len(s) > len(l.href) {
 		l.long = true
 		return
 	}
-	l.pending += s
+	l.pending.WriteString(s)
 }
 
 func attr(n *nethtml.Node, key string) string {

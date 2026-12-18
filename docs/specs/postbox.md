@@ -628,6 +628,7 @@ performance panel, median of five tries.
 | Embedded images of a forwarded message | Attached as files | The forward quotes the original's text, which does not show them | agent default |
 | Identity chosen for a reply | The one in the original's To, then Cc, then the login address | The address the mail was sent to is the one to answer from | agent default |
 | A paragraph in the plain-text part of rich mail | One line | The editor makes a paragraph per press of Enter | agent default |
+| Plain-text part of rich mail past the work budget | Made under the same budget as any HTML read as text: past it the part ends in "[The rest of this message is too complex to show as text.]", and the HTML part goes whole | A forward carries a stranger's HTML, and making text from it unbounded costs memory and time without limit | agent default |
 | Where Settings lives | A dialog from the account menu | Settings are few; no page of their own is needed | agent default |
 | HTML part of a plain-text message | Made from the text: escaped, line breaks kept, links and quoted lines marked | Every message goes out with both parts, as criterion 21 asks, before the rich-text editor exists | agent default |
 | Reply to one's own message | Goes to the original recipients, or back to oneself when there were none | Matches other mail clients | agent default |
