@@ -305,7 +305,11 @@ Header values a sender writes are cut in every result and log entry, on a charac
 with `[…]` at the end of a cut value: a subject at 300 characters, a person's name or an
 attachment's name or type at 200, an address at 320 and a Message-ID at 250. A list of people
 (`participants`, `from`, `to`, `cc`) shows its first 20 and an attachment list its first 50,
-then one entry with no address whose name is `[…] <n> more`. A saved draft's log entry
+then one entry with no address whose name is `[…] <n> more`, or `[…] more` when the number is
+not known: the list's header was cut (see below), or the list is `participants`. The server
+keeps no more than 20 people of a list while it reads the mail, so a list of thousands costs no
+memory: it counts the rest of a message's lists, but not a conversation's participants, since
+telling who is new among them would mean keeping them. A saved draft's log entry
 names its recipients, which a reply to everyone takes from the original, until its reason
 reaches about 950 characters, then `[…] <n> more`; any reason is cut at 1,000 characters,
 when written and again when `activity` shows it, as subjects and senders are. The draft keeps
@@ -329,7 +333,14 @@ bytes of memory per byte of the fields it is made from, and dovecot 2.4.5's imap
 when the fields it picks out of a header for ENVELOPE or `HEADER.FIELDS` pass about 10 MB, so
 one received message could make its folder unlistable. Messages are read in batches of at most
 128 KiB of header and 32 messages, each reduced to what the list or conversation keeps before
-the next, and the participants are gathered in linear time. The unsubscribe headers are read
+the next, and the participants are gathered in linear time. The structure read with the header
+(BODYSTRUCTURE) carries the envelope of every attached message, which the 32 KiB gate does not
+see: dovecot gives up to about 13 MB of it for one message, 45 MB of memory to read, so a
+message also counts for its size, up to 192 KiB, in a batch's 128 KiB. Across the whole process
+at most 384 KiB of batches are read at once, about 100 MB at the worst ratio measured, whatever
+the number of mailboxes. A batch the mail server refuses is read again one message at a time,
+and a message it still refuses is shown with no header fields, and in `read_conversation` with
+the body "[The mail server could not read this message.]" and `body_cut`. The unsubscribe headers are read
 the same way, up to 32 KiB with a field the cut leaves part of dropped, never from a header
 over 1 MiB (so such a message offers no unsubscribe). A reply refuses an original whose header
 passes 1 MiB or whose reply fields pass 32 KiB: "Message <uid> in <folder> has a header too
@@ -1013,7 +1024,7 @@ Live, by hand, after the deploy:
 | Packaging | Second program in the Postbox image | One release, one pin | agent default |
 | MCP library | The official Go SDK | Maintained with the protocol | agent default |
 | Cleanup cadence | Twice a day, in the example prompt | Kevin's "once or twice a day" | user |
-| Resource limits | 512 KiB of a body read, two conversions at once, 4 requests in progress per mailbox, a 512 KiB request body, caps on every free-text argument and on sender-written header values, ENVELOPE only for headers up to 32 KiB and header fields read in batches | One message or one app password cannot exhaust the container (0.5 CPU, 256 MiB) every mailbox shares; each cap sits well above legitimate use | agent default, 2026-12-16 |
+| Resource limits | 512 KiB of a body read, two conversions at once, 4 requests in progress per mailbox, a 512 KiB request body, caps on every free-text argument and on sender-written header values, ENVELOPE only for headers up to 32 KiB, header fields and structures read in batches weighed by header and message size, at most 384 KiB of them at once across the process, and at most 20 people of a list kept | One message or one app password cannot exhaust the container (0.5 CPU, 256 MiB) every mailbox shares; each cap sits well above legitimate use | agent default, 2026-12-16 |
 
 ## Open questions
 

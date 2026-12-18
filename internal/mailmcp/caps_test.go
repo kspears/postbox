@@ -132,3 +132,41 @@ func TestDraftEntryCaps(t *testing.T) {
 		t.Errorf("a short reason changed: %q", short.Reason)
 	}
 }
+
+// The entry after a list's first people gives their number only when the server knows it: the
+// people the pool's limit counted, not those after a cut header.
+func TestPeopleMore(t *testing.T) {
+	ps := func(n int, cut bool) []pbmail.Person {
+		out := make([]pbmail.Person, n)
+		for i := range out {
+			out[i] = pbmail.Person{Name: "P", Email: "p@example.test"}
+		}
+		if cut {
+			out = append(out, pbmail.Person{Name: cutMark})
+		}
+		return out
+	}
+	for _, tc := range []struct {
+		people []pbmail.Person
+		left   int
+		want   string // the last entry's name, "" for none
+	}{
+		{ps(5, false), 0, ""},
+		{ps(20, false), 0, ""},
+		{ps(25, false), 0, cutMark + " 5 more"},
+		{ps(20, false), 80, cutMark + " 80 more"},
+		{ps(20, true), 0, cutMark + " more"},
+		{ps(3, true), 0, cutMark + " more"},
+		{ps(20, true), 7, cutMark + " more"},
+	} {
+		out := peopleOut(tc.people, tc.left)
+		last := out[len(out)-1]
+		got := ""
+		if last.Email == "" {
+			got = last.Name
+		}
+		if got != tc.want || len(out) > maxPeople+1 {
+			t.Errorf("%d people, %d left: %d out, last %q, want %q", len(tc.people), tc.left, len(out), got, tc.want)
+		}
+	}
+}

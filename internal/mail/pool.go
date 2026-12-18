@@ -43,6 +43,11 @@ type Pool struct {
 	// account, and program is the name it logs in with.
 	program string
 
+	// PeopleLimit is the most people of each list (From, To, Cc, a conversation's
+	// participants) a message or conversation is read with; the rest are counted or marked,
+	// never kept. 0, as webmail reads, keeps every one. Set it before the first Do.
+	PeopleLimit int
+
 	mu       sync.Mutex
 	accounts map[string]*accountConns
 }
@@ -88,6 +93,14 @@ type Conn struct {
 	password [32]byte
 	created  time.Time
 	broken   bool
+}
+
+// peopleLimit is the pool's PeopleLimit.
+func (c *Conn) peopleLimit() int {
+	if c.pool == nil {
+		return 0
+	}
+	return c.pool.PeopleLimit
 }
 
 // key names the pool entry for account and the password with this SHA-256.

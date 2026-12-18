@@ -252,7 +252,11 @@ looks as it always has. A longer header is read from those fields, each cut at 3
 1 MiB, from the header's first 32 KiB only; a cut list ends in a person named `[…]` and a cut
 subject in `[…]`. Read that way, a broken or grouped `From` (an entry with no domain, a source
 route, a group's name) shows only the addresses that parse, where dovecot would have made up
-the missing parts. The server refuses to reply to a message whose header is that long.
+the missing parts. The server refuses to reply to a message whose header is that long. It shows
+the first 20 people of a list and how many more there are, or just that there are more when it
+does not know: a cut header, or a conversation's participants, which it stops reading at 20. A
+message whose structure the mail server will not give is shown with no sender or subject, and
+its body says the mail server could not read it.
 
 ## Development
 

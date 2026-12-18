@@ -27,6 +27,10 @@ func bodyHandler(t *testing.T, html string) *Handler {
 	return scriptedHandler(t, html, "m7@example.test")
 }
 
+// refusedMessage, given as the HTML, makes the scripted server refuse the message's header
+// fields and structure.
+const refusedMessage = "refused"
+
 // scriptedHandler is bodyHandler for a message whose Message-ID is messageID.
 func scriptedHandler(t *testing.T, html, messageID string) *Handler {
 	t.Helper()
@@ -40,6 +44,8 @@ func scriptedHandler(t *testing.T, html, messageID string) *Handler {
 			return "* 1 EXISTS\r\n* OK [UIDVALIDITY 1] ok\r\n" + tag + " OK [READ-WRITE] done\r\n", false
 		case verb != "UID":
 			return tag + " OK\r\n", false
+		case html == refusedMessage && strings.Contains(line, "BODYSTRUCTURE"):
+			return tag + " NO [SERVERBUG] cannot read it\r\n", false
 		case strings.Contains(line, "ENVELOPE"):
 			return `* 1 FETCH (UID 7 FLAGS (\Seen) INTERNALDATE "16-Dec-2026 10:00:00 +0000" ` +
 				`ENVELOPE ("Wed, 16 Dec 2026 10:00:00 +0000" "Long news" (("Alice" NIL "alice" "example.test")) NIL NIL ` +
@@ -157,6 +163,10 @@ func TestMessageIDCut(t *testing.T) {
 // A body the parser refuses (nested over 512 deep), one past compose's work budget, and one
 // whose transfer encoding breaks are each marked as cut, with their own last line.
 func TestUnreadBodiesAreMarked(t *testing.T) {
+	// A message whose structure the server refuses has that line for its body.
+	if o := readOne(t, bodyHandler(t, refusedMessage), 0); !o.BodyCut || o.Body != msgUnreadable {
+		t.Errorf("refused: cut %v, body %q", o.BodyCut, o.Body)
+	}
 	deep := readOne(t, bodyHandler(t, "<p>start</p>"+strings.Repeat("<div>", 600)+"lost"), 0)
 	if !deep.BodyCut || deep.Body != msgBodyComplex {
 		t.Errorf("deep: cut %v, body %q", deep.BodyCut, deep.Body)

@@ -151,13 +151,22 @@ func clip(v string, limit int) string {
 
 // peopleOut is a list of people for a result: the first maxPeople, each cut, and then one
 // with no address saying how many more there were.
-func peopleOut(ps []pbmail.Person) []pbmail.Person {
+func peopleOut(ps []pbmail.Person, left int) []pbmail.Person {
+	// A list ending in a person named cutMark with no address goes on past what was read, so
+	// how many more there are is not known.
+	cut := len(ps) > 0 && ps[len(ps)-1] == pbmail.Person{Name: cutMark}
+	if cut {
+		ps = ps[:len(ps)-1]
+	}
 	out := make([]pbmail.Person, 0, min(len(ps), maxPeople+1))
 	for _, p := range ps[:min(len(ps), maxPeople)] {
 		out = append(out, pbmail.Person{Name: clip(p.Name, maxName), Email: clip(p.Email, maxEmail)})
 	}
-	if len(ps) > maxPeople {
-		out = append(out, pbmail.Person{Name: fmt.Sprintf("%s %d more", cutMark, len(ps)-maxPeople)})
+	switch more := len(ps) - len(out) + left; {
+	case cut:
+		out = append(out, pbmail.Person{Name: cutMark + " more"})
+	case more > 0:
+		out = append(out, pbmail.Person{Name: fmt.Sprintf("%s %d more", cutMark, more)})
 	}
 	return out
 }
@@ -174,7 +183,7 @@ func isKept(folder string, flags []imap.Flag) bool {
 // in Sent answers.
 func conversationOut(folder string, c pbmail.Conversation, answered map[string]bool) convOut {
 	out := convOut{
-		ID: c.ID, UIDs: c.UIDs, Subject: subjectOut(c.Subject), Participants: peopleOut(c.Participants), Snippet: redact(c.Snippet),
+		ID: c.ID, UIDs: c.UIDs, Subject: subjectOut(c.Subject), Participants: peopleOut(c.Participants, 0), Snippet: redact(c.Snippet),
 		Date: rfc3339(c.Date), Count: c.Count, Unread: c.Unread, Flagged: c.Flagged,
 		Attachments: c.Attachments, KeptUIDs: []imap.UID{},
 	}
@@ -442,6 +451,11 @@ func (h *Handler) readConversation(ctx context.Context, s *session, in readArgs)
 			o.BodyOmitted = true
 			continue
 		}
+		if m.Unreadable {
+			o.Body, o.BodyCut = msgUnreadable, true
+			total += len([]rune(o.Body))
+			continue
+		}
 		if !m.HasBody {
 			continue
 		}
@@ -489,7 +503,7 @@ func (h *Handler) readConversation(ctx context.Context, s *session, in readArgs)
 // value a sender writes redacted where mail text is and cut.
 func messageHeaders(m pbmail.Message) messageOut {
 	o := messageOut{
-		Folder: m.Folder, UID: m.UID, From: peopleOut(m.From), To: peopleOut(m.To), Cc: peopleOut(m.Cc),
+		Folder: m.Folder, UID: m.UID, From: peopleOut(m.From, m.FromLeft), To: peopleOut(m.To, m.ToLeft), Cc: peopleOut(m.Cc, m.CcLeft),
 		Date: rfc3339(m.Date), Subject: subjectOut(m.Subject), Unread: m.Unread, Flagged: m.Flagged,
 		Kept: isKept(m.Folder, m.Flags), Attachments: []attachmentOut{},
 	}

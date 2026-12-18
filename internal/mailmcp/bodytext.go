@@ -30,6 +30,8 @@ const maxSourceBytes = 512 << 10
 const (
 	msgBodyCut     = "[The rest of this message is too long to read here.]"
 	msgBodyComplex = "[The rest of this message is too complex to read here.]"
+	// msgUnreadable is the body of a message the mail server would not give the structure of.
+	msgUnreadable  = "[The mail server could not read this message.]"
 	msgBodyDamaged = "[The rest of this message could not be decoded.]"
 )
 

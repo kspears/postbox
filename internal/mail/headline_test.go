@@ -1,6 +1,7 @@
 package mail
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"net/textproto"
@@ -23,6 +24,8 @@ import (
 type fakeMsg struct {
 	header   string
 	envelope string
+	size     int  // RFC822.SIZE; 0 for the header and a short body
+	broken   bool // the server refuses any FETCH of its BODYSTRUCTURE
 }
 
 // person is a test address as an ENVELOPE address and as a header address.
@@ -100,7 +103,11 @@ func newHeaderServer(t *testing.T, msgs map[imap.UID]fakeMsg) *headerServer {
 		case verb == "SELECT":
 			return fmt.Sprintf("* %d EXISTS\r\n* OK [UIDVALIDITY 1] ok\r\n", len(msgs)) + tag + " OK [READ-WRITE] done\r\n", false
 		case verb == "UID" && strings.Contains(line, " FETCH "):
-			return s.fetch(line, msgs) + tag + " OK done\r\n", false
+			out, ok := s.fetch(line, msgs)
+			if !ok {
+				return tag + " NO [SERVERBUG] cannot read the message\r\n", false
+			}
+			return out + tag + " OK done\r\n", false
 		}
 		return tag + " OK\r\n", false
 	})
@@ -137,13 +144,18 @@ func pick(header string, names []string) string {
 	return b.String() + "\r\n"
 }
 
-func (s *headerServer) fetch(line string, msgs map[imap.UID]fakeMsg) string {
+func (s *headerServer) fetch(line string, msgs map[imap.UID]fakeMsg) (string, bool) {
 	words := strings.SplitN(line, " ", 5)
 	uids, items := parseUIDs(words[3]), words[4]
 	s.mu.Lock()
 	s.log = append(s.log, fetchLog{items, uids})
 	s.mu.Unlock()
 	var b strings.Builder
+	for _, uid := range uids {
+		if msgs[uid].broken && strings.Contains(items, "BODYSTRUCTURE") {
+			return "", false
+		}
+	}
 	for i, uid := range uids {
 		m, ok := msgs[uid]
 		if !ok {
@@ -152,6 +164,9 @@ func (s *headerServer) fetch(line string, msgs map[imap.UID]fakeMsg) string {
 		fmt.Fprintf(&b, "* %d FETCH (UID %d", i+1, uid)
 		if strings.Contains(items, "FLAGS") {
 			b.WriteString(` FLAGS (\Seen)`)
+		}
+		if strings.Contains(items, "RFC822.SIZE") {
+			fmt.Fprintf(&b, " RFC822.SIZE %d", cmp.Or(m.size, len(m.header)+8))
 		}
 		if strings.Contains(items, "INTERNALDATE") {
 			fmt.Fprintf(&b, ` INTERNALDATE "16-Dec-2026 10:%02d:00 +0000"`, uid%60)
@@ -180,7 +195,7 @@ func (s *headerServer) fetch(line string, msgs map[imap.UID]fakeMsg) string {
 		}
 		b.WriteString(")\r\n")
 	}
-	return b.String()
+	return b.String(), true
 }
 
 // asked returns the UIDs each FETCH whose items contain item asked for, and the largest
@@ -512,5 +527,123 @@ func TestBodySourceLongHeader(t *testing.T) {
 	}
 	if asked, _ := s.asked("HEADER.FIELDS"); asked[1] {
 		t.Error("asked for the fields of a header over maxFilteredHeader")
+	}
+}
+
+// With a people limit, a message keeps at most that many people of each list and counts the
+// rest, or, when its header was cut, marks that there are more; a conversation keeps that many
+// participants and marks more. Nothing larger is kept.
+func TestPeopleLimit(t *testing.T) {
+	many := persons("Rcpt", 100)
+	msgs := map[imap.UID]fakeMsg{
+		1: plainMsg("Lots", "1@example.test", many[:50], many),
+		2: hostileMsg(200 << 10),
+		3: plainMsg("Re: Lots", "3@example.test", persons("Other", 30), nil),
+	}
+	s := newHeaderServer(t, msgs)
+	s.pool.PeopleLimit = 20
+	var got []Message
+	err := s.pool.Do(context.Background(), acct("pw"), func(c *Conn) (err error) {
+		got, err = c.Messages("INBOX", []imap.UID{1, 2})
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("%d messages", len(got))
+	}
+	m := got[0]
+	if len(m.From) != 20 || m.FromLeft != 30 || len(m.To) != 20 || m.ToLeft != 80 || m.To[19] != (Person{"Rcpt 19", "rcpt.19@example.test"}) {
+		t.Errorf("message 1: from %d + %d, to %d + %d", len(m.From), m.FromLeft, len(m.To), m.ToLeft)
+	}
+	for name, list := range map[string][]Person{"from": got[1].From, "to": got[1].To, "cc": got[1].Cc} {
+		if len(list) != 21 || list[20] != (Person{Name: CutMark}) {
+			t.Errorf("message 2 %s: %d, ends %v", name, len(list), list[max(len(list)-2, 0):])
+		}
+	}
+	convs := s.summarise(t, [][]imap.UID{{1, 3}, {2}})
+	for i, c := range convs {
+		if n := len(c.Participants); n != 21 || c.Participants[20] != (Person{Name: CutMark}) {
+			t.Errorf("conversation %d: %d participants, ends %v", i, n, c.Participants[max(n-2, 0):])
+		}
+	}
+	// Without a limit, as webmail reads, every person is kept.
+	s.pool.PeopleLimit = 0
+	err = s.pool.Do(context.Background(), acct("pw"), func(c *Conn) (err error) {
+		got, err = c.Messages("INBOX", []imap.UID{1})
+		return err
+	})
+	if err != nil || len(got[0].To) != 100 || got[0].ToLeft != 0 {
+		t.Errorf("no limit: %v, %d people", err, len(got[0].To))
+	}
+}
+
+// BODYSTRUCTURE carries the envelope of every attached message, which the header gate does not
+// see, so a batch is weighed by the messages' sizes too: one FETCH asks for the structure of
+// at most envelopeBudget bytes of message, or of one message.
+func TestStructureBatches(t *testing.T) {
+	msgs := map[imap.UID]fakeMsg{}
+	var uids []imap.UID
+	for u := imap.UID(1); u <= 40; u++ {
+		m := plainMsg("Hi", fmt.Sprintf("%d@example.test", u), []person{{"Alice", "alice"}}, nil)
+		m.size = int(u) * 10 << 10
+		msgs[u] = m
+		uids = append(uids, u)
+	}
+	s := newHeaderServer(t, msgs)
+	err := s.pool.Do(context.Background(), acct("pw"), func(c *Conn) error {
+		got, err := c.Messages("INBOX", uids)
+		if err == nil && len(got) != 40 {
+			t.Errorf("%d messages", len(got))
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, l := range s.log {
+		size := 0
+		for _, u := range l.uids {
+			size += min(msgs[u].size, maxStructureCost)
+		}
+		if strings.Contains(l.items, "BODYSTRUCTURE") && len(l.uids) > 1 && size > envelopeBudget {
+			t.Errorf("one FETCH asked for the structure of %d bytes of mail", size)
+		}
+	}
+}
+
+// A message the server cannot give the structure of costs that message alone: it is read
+// without it and marked, and the rest of the list or conversation is read as usual.
+func TestStructureFailure(t *testing.T) {
+	msgs := map[imap.UID]fakeMsg{}
+	for u := imap.UID(1); u <= 5; u++ {
+		msgs[u] = plainMsg("Hi", fmt.Sprintf("%d@example.test", u), []person{{"Alice", "alice"}}, nil)
+	}
+	bad := msgs[3]
+	bad.broken = true
+	msgs[3] = bad
+	s := newHeaderServer(t, msgs)
+	var got []Message
+	err := s.pool.Do(context.Background(), acct("pw"), func(c *Conn) (err error) {
+		got, err = c.Messages("INBOX", []imap.UID{1, 2, 3, 4, 5})
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 5 {
+		t.Fatalf("%d messages", len(got))
+	}
+	for _, m := range got {
+		if m.Unreadable != (m.UID == 3) || m.UID != 3 && (m.Subject != "Hi" || !m.HasBody) {
+			t.Errorf("message %d: unreadable %v, subject %q, body %v", m.UID, m.Unreadable, m.Subject, m.HasBody)
+		}
+	}
+	convs := s.summarise(t, [][]imap.UID{{1, 2}, {3}, {4, 5}})
+	if len(convs) != 3 || convs[0].Subject != "Hi" || convs[2].Subject != "Hi" {
+		t.Errorf("conversations: %+v", convs)
 	}
 }

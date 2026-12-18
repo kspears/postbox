@@ -209,6 +209,9 @@ func (c *Conn) summarise(threads [][]imap.UID) ([]Conversation, error) {
 	// found in linear time, the first message's subject, and the latest message's structure.
 	var withText []*imapclient.FetchMessageBuffer
 	seen := make([]map[string]bool, len(convs))
+	// With a people limit, a conversation keeps that many participants; more marks one with
+	// others, who are not counted, since that would mean keeping them.
+	limit, more := c.peopleLimit(), make([]bool, len(convs))
 	err = c.headlines(order, stamps, false, func(h headline) {
 		i := owner[h.uid]
 		conv := &convs[i]
@@ -223,12 +226,20 @@ func (c *Conn) summarise(threads [][]imap.UID) ([]Conversation, error) {
 		}
 		for _, a := range h.from {
 			p := Person{Name: a.Name, Email: strings.ToLower(a.Addr())}
-			if !seen[i][p.Email] {
-				seen[i][p.Email] = true
-				conv.Participants = append(conv.Participants, p)
+			if seen[i][p.Email] {
+				continue
 			}
+			if limit > 0 && len(conv.Participants) == limit {
+				more[i] = true
+				break
+			}
+			seen[i][p.Email] = true
+			conv.Participants = append(conv.Participants, p)
 		}
-		if h.fromCut && !seen[i][CutMark] {
+		switch {
+		case limit > 0:
+			more[i] = more[i] || h.fromCut || h.fromLeft > 0
+		case h.fromCut && !seen[i][CutMark]:
 			seen[i][CutMark] = true
 			conv.Participants = append(conv.Participants, Person{Name: CutMark})
 		}
@@ -249,6 +260,9 @@ func (c *Conn) summarise(threads [][]imap.UID) ([]Conversation, error) {
 	}
 	for i := range convs {
 		convs[i].Snippet = snippets[convs[i].UIDs[len(convs[i].UIDs)-1]]
+		if more[i] {
+			convs[i].Participants = append(convs[i].Participants, Person{Name: CutMark})
+		}
 	}
 	return convs, nil
 }

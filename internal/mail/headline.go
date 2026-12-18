@@ -2,6 +2,9 @@ package mail
 
 import (
 	"bytes"
+	"context"
+	"errors"
+	"maps"
 	"mime"
 	netmail "net/mail"
 	"strings"
@@ -10,6 +13,7 @@ import (
 	"github.com/emersion/go-imap/v2"
 	"github.com/emersion/go-message/charset"
 	gomail "github.com/emersion/go-message/mail"
+	"golang.org/x/sync/semaphore"
 )
 
 // CutMark ends a value that a limit cut short; a list cut short ends in a person of that name.
@@ -27,13 +31,26 @@ const CutMark = "[…]"
 // list cannot push the others out, each cut at maxEnvelopeBytes by the server; a longer one
 // still is read as its first maxEnvelopeBytes. Messages are read in batches of at most
 // envelopeBudget bytes and maxBatch messages, each turned into what the caller keeps before
-// the next is read.
+// the next is read, and at most maxHeaderReading bytes of batches are read at once across the
+// process: at 270 bytes of memory each, about 100 MB.
+//
+// The structure (BODYSTRUCTURE) read with them holds the envelope of every attached message,
+// which the gate on the header does not see: dovecot 2.4.5 gives up to about 13 MB of it for
+// one message, which takes 45 MB of memory to read, and about 75 bytes for each byte of a
+// small message. So a message also counts for its size, up to maxStructureCost, in a batch.
+// A batch the server refuses is read again one message at a time, and a message it still
+// refuses is read without its header fields or structure, and marked.
 const (
 	maxEnvelopeBytes  = 32 << 10
 	maxFilteredHeader = 1 << 20
 	envelopeBudget    = 128 << 10
 	maxBatch          = 32
+	maxHeaderReading  = 3 * envelopeBudget
+	maxStructureCost  = 192 << 10
 )
+
+// headerReading holds the bytes of the batches being read.
+var headerReading = semaphore.NewWeighted(maxHeaderReading)
 
 // headerSteps are the lengths a header is placed between, by asking for the byte after each.
 var headerSteps = []int64{4 << 10, 8 << 10, 16 << 10, maxEnvelopeBytes, maxFilteredHeader}
@@ -53,17 +70,20 @@ type stamp struct {
 	flags   []imap.Flag
 	arrived time.Time
 	header  int64 // the first of headerSteps the header is no longer than, or more than the last
+	size    int64 // RFC822.SIZE
 }
 
-// cost is how many bytes of header reading the message counts for in a batch.
+// cost is how many bytes of header reading the message counts for in a batch, its structure
+// included.
 func (s stamp) cost() int64 {
+	structure := min(s.size, maxStructureCost)
 	switch {
 	case s.header <= maxEnvelopeBytes:
-		return s.header
+		return s.header + structure
 	case s.header <= maxFilteredHeader:
-		return 4 * maxEnvelopeBytes // four sections
+		return 4*maxEnvelopeBytes + structure // four sections
 	}
-	return maxEnvelopeBytes
+	return maxEnvelopeBytes + structure
 }
 
 // headline is what the list and a conversation take from one message's header and structure.
@@ -72,8 +92,34 @@ type headline struct {
 	subject, messageID    string
 	date                  time.Time
 	from, to, cc          []imap.Address
-	fromCut, toCut, ccCut bool
-	structure             imap.BodyStructure
+	fromCut, toCut, ccCut bool // the header was cut inside the list
+	unreadable            bool // the server refused to give its header fields and structure
+	// fromLeft, toLeft and ccLeft count the people the pool's PeopleLimit left out.
+	fromLeft, toLeft, ccLeft int
+	structure                imap.BodyStructure
+}
+
+// limit keeps at most n people of each list, 0 keeping all, and counts the rest. What is kept
+// is copied, so the rest can be freed.
+func (h *headline) limit(n int) {
+	if n == 0 {
+		return
+	}
+	keep := func(addrs []imap.Address) (out []imap.Address, left int) {
+		for _, a := range addrs {
+			switch {
+			case a.IsGroupStart() || a.IsGroupEnd():
+			case len(out) < n:
+				out = append(out, a)
+			default:
+				left++
+			}
+		}
+		return out, left
+	}
+	h.from, h.fromLeft = keep(h.from)
+	h.to, h.toLeft = keep(h.to)
+	h.cc, h.ccLeft = keep(h.cc)
 }
 
 func headerPart(offset, size int64, names ...string) *imap.FetchItemBodySection {
@@ -91,14 +137,14 @@ func (c *Conn) stamps(uids []imap.UID) (map[imap.UID]stamp, error) {
 		probes[i] = headerPart(n, 1)
 	}
 	bufs, err := c.Fetch(imap.UIDSetNum(uids...), &imap.FetchOptions{
-		UID: true, Flags: true, InternalDate: true, BodySection: probes,
+		UID: true, Flags: true, InternalDate: true, RFC822Size: true, BodySection: probes,
 	}).Collect()
 	if err != nil {
 		return nil, err
 	}
 	out := make(map[imap.UID]stamp, len(bufs))
 	for _, b := range bufs {
-		s := stamp{flags: b.Flags, arrived: b.InternalDate, header: maxFilteredHeader + 1}
+		s := stamp{flags: b.Flags, arrived: b.InternalDate, header: maxFilteredHeader + 1, size: b.RFC822Size}
 		for i, p := range probes {
 			if len(b.FindBodySection(p)) == 0 {
 				s.header = headerSteps[i]
@@ -122,18 +168,46 @@ func (c *Conn) headlines(uids []imap.UID, stamps map[imap.UID]stamp, recipients 
 		if i+1 < len(uids) && len(batch) < maxBatch && cost+stamps[uids[i+1]].cost() <= envelopeBudget {
 			continue
 		}
-		got, err := c.headlineBatch(batch, stamps, recipients)
-		if err != nil {
+		weight := min(cost, maxHeaderReading)
+		if err := headerReading.Acquire(context.Background(), weight); err != nil {
 			return err
 		}
-		for _, uid := range batch {
-			if h, ok := got[uid]; ok {
-				each(h)
+		got, err := c.headlineBatch(batch, stamps, recipients)
+		if refused(err) {
+			got, err = map[imap.UID]headline{}, nil
+			for _, uid := range batch {
+				one, oneErr := c.headlineBatch([]imap.UID{uid}, stamps, recipients)
+				if refused(oneErr) {
+					one, oneErr = map[imap.UID]headline{uid: {uid: uid, unreadable: true}}, nil
+				}
+				if oneErr != nil {
+					err = oneErr
+					break
+				}
+				maps.Copy(got, one)
 			}
+		}
+		if err == nil {
+			for _, uid := range batch {
+				if h, ok := got[uid]; ok {
+					each(h)
+				}
+			}
+		}
+		headerReading.Release(weight)
+		if err != nil {
+			return err
 		}
 		batch, cost = batch[:0], 0
 	}
 	return nil
+}
+
+// refused reports an error that is the server's answer to a command, NO or BAD, after which
+// the connection goes on working.
+func refused(err error) bool {
+	var ie *imap.Error
+	return errors.As(err, &ie)
 }
 
 func (c *Conn) headlineBatch(uids []imap.UID, stamps map[imap.UID]stamp, recipients bool) (map[imap.UID]headline, error) {
@@ -161,6 +235,7 @@ func (c *Conn) headlineBatch(uids []imap.UID, stamps map[imap.UID]stamp, recipie
 				h.subject, h.messageID, h.date = e.Subject, e.MessageID, e.Date
 				h.from, h.to, h.cc = e.From, e.To, e.Cc
 			}
+			h.limit(c.peopleLimit())
 			out[b.UID] = h
 		}
 	}
@@ -176,8 +251,10 @@ func (c *Conn) headlineBatch(uids []imap.UID, stamps map[imap.UID]stamp, recipie
 			return nil, err
 		}
 		for _, b := range bufs {
-			out[b.UID] = readHeadline(b.UID, b.BodyStructure, recipients,
+			h := readHeadline(b.UID, b.BodyStructure, recipients,
 				b.FindBodySection(sShort), b.FindBodySection(sFrom), b.FindBodySection(sTo), b.FindBodySection(sCc))
+			h.limit(c.peopleLimit())
+			out[b.UID] = h
 		}
 	}
 	if len(long) > 0 {
@@ -188,7 +265,9 @@ func (c *Conn) headlineBatch(uids []imap.UID, stamps map[imap.UID]stamp, recipie
 		}
 		for _, b := range bufs {
 			raw := b.FindBodySection(start)
-			out[b.UID] = readHeadline(b.UID, b.BodyStructure, recipients, raw, raw, raw, raw)
+			h := readHeadline(b.UID, b.BodyStructure, recipients, raw, raw, raw, raw)
+			h.limit(c.peopleLimit())
+			out[b.UID] = h
 		}
 	}
 	return out, nil

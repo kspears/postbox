@@ -50,8 +50,14 @@ type Message struct {
 	HasBody     bool         `json:"hasBody"`
 	Attachments []Attachment `json:"attachments"`
 	// Flags holds the message's flags and keywords, for the mail MCP server.
-	Flags     []imap.Flag `json:"-"`
-	messageID string
+	Flags []imap.Flag `json:"-"`
+	// FromLeft, ToLeft and CcLeft count the people the pool's PeopleLimit left out of From, To
+	// and Cc, for the mail MCP server.
+	FromLeft, ToLeft, CcLeft int `json:"-"`
+	// Unreadable marks a message the server refused to give the header fields and structure
+	// of: it is shown with none, for the mail MCP server to say so.
+	Unreadable bool `json:"-"`
+	messageID  string
 }
 
 // layout is what a message's structure says to show.
@@ -220,8 +226,10 @@ func (c *Conn) messages(folder string, uids []imap.UID) ([]Message, error) {
 			From:        cutList(people(h.from), h.fromCut),
 			To:          cutList(people(h.to), h.toCut),
 			Cc:          cutList(people(h.cc), h.ccCut),
-			Subject:     h.subject,
-			messageID:   h.messageID,
+			FromLeft:    h.fromLeft, ToLeft: h.toLeft, CcLeft: h.ccLeft,
+			Unreadable: h.unreadable,
+			Subject:    h.subject,
+			messageID:  h.messageID,
 		}
 		if !h.date.IsZero() {
 			m.Date = h.date
