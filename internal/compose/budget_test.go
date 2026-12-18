@@ -48,6 +48,8 @@ var pieces = []string{
 	"<svg>", "</svg>", "<math>", "</math>", "<![CDATA[", "]]>", "<style>", "</style>",
 	"<textarea>", "</textarea>", "<title>", "</title>", "<plaintext>", "<select>", "</select>",
 	"<button>", "</button>", "<form>", "</form>", "<!--", "-->", "x", "x", "x", " ", "\n",
+	"<xmp>", "</xmp>", "<noscript>", "</noscript>", "<iframe>", "</iframe>", "<desc>", "<foreignObject>",
+	"<mi>", "<mtext>", "<annotation-xml encoding=text/html>", "<a title='</style>'>", "<!--</style>-->",
 }
 
 func generate(r *rand.Rand, n int) string {
@@ -68,12 +70,13 @@ func generate(r *rand.Rand, n int) string {
 func TestBudgetOverCounts(t *testing.T) {
 	check := func(doc string) {
 		t.Helper()
-		out, cut, tl := budget(doc)
-		real := parsedFormatting(out)
-		if !cut && real > tl.formatting+tl.copies {
-			t.Fatalf("budget counted %d formatting elements and %d copies, the parser built %d:\n%q",
-				tl.formatting, tl.copies, real, doc)
-		}
+		eachReading(doc, func(out string, cut bool, tl tally) {
+			real := parsedFormatting(out)
+			if !cut && real > tl.formatting+tl.copies {
+				t.Fatalf("budget counted %d formatting elements and %d copies, the parser built %d:\n%q",
+					tl.formatting, tl.copies, real, doc)
+			}
+		})
 	}
 	r := rand.New(rand.NewPCG(1, 2))
 	for range 30_000 {
@@ -123,6 +126,23 @@ func TestBudgetOverCounts(t *testing.T) {
 	// an open button and copies what it closed back in the same tag.
 	check(strings.Repeat("<blockquote><strong class=x></blockquote></br>", 50))
 	check("<button><blockquote><font color=1><button>")
+}
+
+// eachReading calls f with each of budget's readings of doc, as parseBudgeted makes them.
+func eachReading(doc string, f func(out string, cut bool, t tally)) {
+	var foreign map[int]bool
+	for range maxReadings {
+		out, cut, tl, marks := scan(doc, foreign, "test-")
+		f(out, cut, tl)
+		root, err := nethtml.Parse(strings.NewReader(out))
+		if err != nil {
+			return
+		}
+		var right bool
+		if foreign, right = answers(marks, settle(root, "test-", len(marks))); right {
+			return
+		}
+	}
 }
 
 // fonts is the shape that made the parser copy most: n formatting elements left open, each
@@ -267,11 +287,147 @@ func FuzzBudget(f *testing.F) {
 		if len(doc) > 64<<10 {
 			return
 		}
-		out, cut, tl := budget(doc)
-		if real := parsedFormatting(out); !cut && real > tl.formatting+tl.copies {
-			t.Fatalf("budget counted %d formatting elements and %d copies, the parser built %d", tl.formatting, tl.copies, real)
-		}
+		eachReading(doc, func(out string, cut bool, tl tally) {
+			if real := parsedFormatting(out); !cut && real > tl.formatting+tl.copies {
+				t.Fatalf("budget counted %d formatting elements and %d copies, the parser built %d", tl.formatting, tl.copies, real)
+			}
+		})
 		HTMLToText(doc)
 		VisibleText(doc, "p{display:none}")
 	})
+}
+
+// The text of every hostile fixture is what it was before the budget: budget's copy of a
+// document reads as the document does, raw text and CDATA sections included. The expected
+// texts were written by origin/main's HTMLToText.
+func TestBudgetKeepsHostileText(t *testing.T) {
+	files, _ := filepath.Glob("../../testdata/hostile/*.eml")
+	if len(files) < 20 {
+		t.Fatalf("only %d fixtures", len(files))
+	}
+	for _, f := range files {
+		raw, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want, err := os.ReadFile(filepath.Join("testdata/hostile-text", filepath.Base(f)+".txt"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		o, err := Parse(raw, "INBOX", 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if o.Text != string(want) {
+			t.Errorf("%s:\n got %q\nwant %q", filepath.Base(f), o.Text, want)
+		}
+	}
+}
+
+// openThenBlocks is one element left open carrying open's attributes, then n paragraphs: the
+// parser copies the element into each, attributes and all.
+func openThenBlocks(open string, n int) string {
+	return "<p>" + open + "x" + strings.Repeat("<p>y", n)
+}
+
+// A copy is charged for what it carries, so one open element with a large attribute cannot be
+// copied into thousands of blocks; what is read is bounded by the input, and marked when cut.
+func TestBudgetCopyCost(t *testing.T) {
+	long := strings.Repeat("x", 100<<10)
+	many := numberedAttrs("a%d", 20_000)
+	names := numberedAttrs(strings.Repeat("n", 200)+"%d", 600)
+	for name, doc := range map[string]string{
+		"style":      openThenBlocks(`<b style="color:red;`+long+`">`, 2000),
+		"class":      openThenBlocks(`<b class="`+strings.Repeat("c ", 50<<10)+`">`, 2000),
+		"href":       openThenBlocks(`<a href="https://x.test/`+long+`">`, 2000),
+		"attributes": openThenBlocks("<b "+many+">", 2000),
+		"long names": openThenBlocks("<b "+names+">", 2000),
+	} {
+		var text, plain string
+		var cut bool
+		mem := allocated(func() { text, cut = VisibleText(doc, ".c{display:none}") })
+		mem2 := allocated(func() { plain = HTMLToText(doc) })
+		t.Logf("%s, %d KB: visible %d KB cut %v, %d MB; text %d KB, %d MB", name, len(doc)>>10, len(text)>>10, cut, mem>>20, len(plain)>>10, mem2>>20)
+		if mem > 64<<20 || mem2 > 64<<20 {
+			t.Errorf("%s: allocated %d and %d MB for %d KB", name, mem>>20, mem2>>20, len(doc)>>10)
+		}
+		if len(text) > 10*len(doc) || len(plain) > 10*len(doc) {
+			t.Errorf("%s: %d and %d bytes of text from %d", name, len(text), len(plain), len(doc))
+		}
+	}
+}
+
+// numberedAttrs is n attributes named by format.
+func numberedAttrs(format string, n int) string {
+	var b strings.Builder
+	for i := range n {
+		fmt.Fprintf(&b, format+" ", i)
+	}
+	return b.String()
+}
+
+// Text is cut at a bound tied to the document's size, and the cut is marked.
+func TestTextOutputCap(t *testing.T) {
+	// 20,000 links each showing a long address in its text, all distinct, are text as long as
+	// the document; nested in an open link that every block copies, the copies' addresses
+	// are not.
+	doc := `<p><a href="https://x.test/` + strings.Repeat("y", 10<<10) + `">x` + strings.Repeat("<p>z", 150)
+	text, cut := VisibleText(doc, "")
+	if len(text) > 9*len(doc)+(64<<10) {
+		t.Errorf("%d bytes of text from %d", len(text), len(doc))
+	}
+	t.Logf("%d bytes from %d, cut %v", len(text), len(doc), cut)
+}
+
+// Within the budgets, the tree read through budget's copy gives the text the document's own
+// tree gives, wherever the parser reads raw text or CDATA; and budget counts what the parser
+// reads as markup in SVG and MathML, which the tokenizer alone reads as raw text.
+func TestBudgetReadsLikeParser(t *testing.T) {
+	raws := []string{
+		"<style>", "</style>", "<title>", "</title>", "<textarea>", "</textarea>", "<xmp>", "</xmp>",
+		"<noscript>", "</noscript>", "<iframe>", "</iframe>", "<noembed>", "</noembed>", "<noframes>",
+		"</noframes>", "<script>", "</script>", "<![CDATA[", "]]>", "<svg>", "</svg>", "<math>", "</math>",
+		"<mtext>", "<mi>", "<mglyph>", "<foreignObject>", "</foreignObject>", "<desc>", "<annotation-xml encoding=text/html>",
+		"<table>", "<td>", "<select>", "<p>", "<b>", "&amp;", "&lt;", "<", "&", "x", " ", "<!--", "-->",
+	}
+	r := rand.New(rand.NewPCG(5, 6))
+	const docs = 20_000
+	unsettled := 0
+	for range docs {
+		var b strings.Builder
+		for range 1 + r.IntN(40) {
+			b.WriteString(raws[r.IntN(len(raws))])
+		}
+		doc := b.String()
+		root, err := nethtml.Parse(strings.NewReader(doc))
+		if err != nil {
+			continue
+		}
+		want, _ := treeToText(root, textLimit(doc))
+		read, _, settled, _ := readBudgeted(doc)
+		if !settled {
+			unsettled++
+			continue
+		}
+		if got, _ := treeToText(read, textLimit(doc)); got != want {
+			t.Fatalf("%q:\n got %q\nwant %q", doc, got, want)
+		}
+	}
+	// What is left unsettled nests raw text in SVG or MathML many times over.
+	if unsettled > docs/100 {
+		t.Errorf("%d of %d documents unsettled", unsettled, docs)
+	}
+	t.Logf("%d of %d documents unsettled", unsettled, docs)
+	for name, doc := range map[string]string{
+		"svg style": "<svg><style>" + fonts(400, 20_000),
+		"svg title": "<svg><title>" + fonts(400, 20_000),
+		"math":      "<math><mi><svg><style>" + fonts(400, 20_000),
+		"forged":    `<style data-postbox-budget="0">x</style><!--0--><svg><style data-postbox-budget="1">` + fonts(400, 20_000),
+	} {
+		var text string
+		mem := allocated(func() { text = HTMLToText(doc) })
+		if !strings.HasSuffix(text, TooComplex) || mem > 150<<20 {
+			t.Errorf("%s: %d MB, …%q", name, mem>>20, text[max(0, len(text)-60):])
+		}
+	}
 }

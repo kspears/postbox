@@ -23,17 +23,18 @@ import (
 // declarations that hide count: its conditions are not read, so a rule there can hide more
 // from Claude than a person sees, never show Claude what a person does not.
 //
-// cut reports that the text is not all of it: html passed the work budget (see budget) and is
-// converted up to where it passed it, or the parser refused it, nested over 512 deep, and the
-// text is empty. The caller marks it.
+// cut reports that the text is not all of it: html passed the work budget (see budget) or its
+// text passed textLimit, and is converted up to where it passed it, or the parser refused it,
+// nested over 512 deep, and the text is empty. The caller marks it.
 func VisibleText(html, sheet string) (text string, cut bool) {
-	html, cut, _ = budget(html)
-	root, err := nethtml.Parse(strings.NewReader(html))
+	root, cut, err := parseBudgeted(html)
 	if err != nil {
 		return "", true
 	}
-	prune(root, indexSheet(sheet), false, false)
-	return treeToText(root), cut
+	p := pruner{rules: indexSheet(sheet), seen: map[styleKey][nProps]effect{}}
+	p.prune(root, false, false)
+	text, full := treeToText(root, textLimit(html))
+	return text, cut || full
 }
 
 // The properties that hide, as indexes.
@@ -315,9 +316,30 @@ func style(n *nethtml.Node, idx ruleIndex) [nProps]effect {
 	return c
 }
 
+// styleKey is what decides an element's style: its tag, id, class and style attribute.
+type styleKey struct{ tag, id, class, style string }
+
+// pruner removes what a person would not see, deciding each style once: the parser copies an
+// element left open into every block after it, so thousands of elements can share one long
+// style or class.
+type pruner struct {
+	rules ruleIndex
+	seen  map[styleKey][nProps]effect
+}
+
+func (p *pruner) style(n *nethtml.Node) [nProps]effect {
+	k := styleKey{n.Data, attr(n, "id"), attr(n, "class"), attr(n, "style")}
+	st, ok := p.seen[k]
+	if !ok {
+		st = style(n, p.rules)
+		p.seen[k] = st
+	}
+	return st
+}
+
 // prune removes what a person would not see. hidden and zero are the inherited visibility
 // and font size.
-func prune(n *nethtml.Node, rules ruleIndex, hidden, zero bool) {
+func (p *pruner) prune(n *nethtml.Node, hidden, zero bool) {
 	for c := n.FirstChild; c != nil; {
 		next := c.NextSibling
 		switch c.Type {
@@ -326,7 +348,7 @@ func prune(n *nethtml.Node, rules ruleIndex, hidden, zero bool) {
 				n.RemoveChild(c)
 			}
 		case nethtml.ElementNode, nethtml.DocumentNode:
-			st := style(c, rules)
+			st := p.style(c)
 			if st[display].hides || st[opacity].hides {
 				n.RemoveChild(c)
 				break
@@ -338,7 +360,7 @@ func prune(n *nethtml.Node, rules ruleIndex, hidden, zero bool) {
 			if size := st[fontSize]; size.set {
 				z = size.hides || zero && size.relative
 			}
-			prune(c, rules, h, z)
+			p.prune(c, h, z)
 		}
 		c = next
 	}

@@ -1,0 +1,4 @@
+Visible text 23
+no semicolons <javascript:top.document.title='PWNED'> padded <javascript:top.document.title='PWNED'> Tab named <	javascript:top.document.title='PWNED'> NewLine named <
+javascript:top.document.title='PWNED'> inner NewLine <java
+script:top.document.title='PWNED'>    top.document.title='PWNED' double encoded <&#106;avascript:top.document.title='PWNED'>

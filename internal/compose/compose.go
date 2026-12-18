@@ -322,31 +322,37 @@ func TextToHTML(text string) string {
 
 // HTMLToText is a readable plain-text version of an HTML body: one line per paragraph, quoted
 // passages marked "> ", list items "- " or "1. ", and a link's address after its text when the
-// two differ. A document past the work budget (see budget) is converted up to where it passes
-// it, and the text ends in a line of TooComplex.
+// two differ. A document past the work budget (see budget), or whose text passes textLimit, is
+// converted up to where it passes it, and the text ends in a line of TooComplex.
 func HTMLToText(doc string) string {
-	doc, cut, _ := budget(doc)
-	root, err := nethtml.Parse(strings.NewReader(doc))
+	root, cut, err := parseBudgeted(doc)
 	if err != nil {
 		return ""
 	}
-	text := treeToText(root)
-	if cut {
+	text, full := treeToText(root, textLimit(doc))
+	if cut || full {
 		text = strings.TrimRight(text+"\n\n"+TooComplex, "\n")
 	}
 	return text
 }
 
-// treeToText is HTMLToText for a parsed document.
-func treeToText(root *nethtml.Node) string {
-	w := textWriter{items: map[*nethtml.Node]int{}, linkIsText: linksShowingAddress(root)}
+// textLimit is the most text, in bytes, a document of doc's size is turned into. Text is
+// shorter than its HTML but for what the conversion adds: quote markers as deep as
+// maxQuoteDepth, list numbers, and the address after a link, which the parser repeats in each
+// copy it makes of the link.
+func textLimit(doc string) int { return 8*len(doc) + 64<<10 }
+
+// treeToText is HTMLToText for a parsed document, up to limit bytes; full reports that the
+// text passed it and was cut there.
+func treeToText(root *nethtml.Node, limit int) (text string, full bool) {
+	w := textWriter{items: map[*nethtml.Node]int{}, linkIsText: linksShowingAddress(root), limit: limit}
 	w.walk(root)
 	w.endLine()
 	lines := strings.Split(strings.Join(w.lines, "\n"), "\n")
 	for i, l := range lines {
 		lines[i] = strings.TrimRight(l, " \t")
 	}
-	return strings.TrimSpace(blankRuns.ReplaceAllString(strings.Join(lines, "\n"), "\n\n"))
+	return strings.TrimSpace(blankRuns.ReplaceAllString(strings.Join(lines, "\n"), "\n\n")), w.full
 }
 
 var blankRuns = regexp.MustCompile(`\n{3,}`)
@@ -366,10 +372,17 @@ type textWriter struct {
 	items map[*nethtml.Node]int
 	// linkIsText holds the links whose text is their address, which is then not repeated.
 	linkIsText map[*nethtml.Node]bool
+	// size is the bytes of the lines written; past limit, full is set and nothing more is.
+	size, limit int
+	full        bool
 }
 
 func (w *textWriter) write(s string) {
-	if strings.TrimSpace(s) == "" && !w.open {
+	if strings.TrimSpace(s) == "" && !w.open || w.full {
+		return
+	}
+	if w.size+w.line.Len()+len(w.marker)+len(s) > w.limit {
+		w.full = true
 		return
 	}
 	w.line.WriteString(w.marker + s)
@@ -383,6 +396,13 @@ func (w *textWriter) endLine() {
 		w.lines = append(w.lines, prefix+strings.TrimSpace(w.line.String()))
 	} else if w.line.Len() == 0 && len(w.lines) > 0 && w.lines[len(w.lines)-1] != strings.TrimSpace(prefix) {
 		w.lines = append(w.lines, strings.TrimSpace(prefix))
+	} else {
+		w.line.Reset()
+		return
+	}
+	w.size += len(w.lines[len(w.lines)-1]) + 1
+	if w.size > w.limit {
+		w.full = true
 	}
 	w.line.Reset()
 	w.open = false
@@ -391,6 +411,9 @@ func (w *textWriter) endLine() {
 var spaces = regexp.MustCompile(`[ \t\r\n]+`)
 
 func (w *textWriter) walk(n *nethtml.Node) {
+	if w.full {
+		return
+	}
 	switch n.Type {
 	case nethtml.TextNode:
 		w.write(spaces.ReplaceAllString(n.Data, " "))

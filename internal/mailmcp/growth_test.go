@@ -64,6 +64,19 @@ var readPathShapes = map[string]struct {
 	"classes times elements": {true, func(n int) string { return pair(`<p class="a b c d e f g h">x</p>`, "", n) }},
 	"long style attribute":   {true, func(n int) string { return `<p style="font-size:` + repeatTo("1 ", n) + `">x` }},
 	"style attrs then p":     {true, func(n int) string { return pair(`<p style="display:none;opacity:.5;font:12px a">x`, "<p>y", n) }},
+	// One element left open carrying something large, then blocks, each of which the parser
+	// gives a copy of the element.
+	"open style then p": {true, func(n int) string {
+		return `<p><b style="color:red;` + repeatTo("x", n/2) + `">x` + repeatTo("<p>y", n/2)
+	}},
+	"open class then p": {true, func(n int) string { return `<p><b class="` + repeatTo("c ", n/2) + `">x` + repeatTo("<p>y", n/2) }},
+	"open href then p": {true, func(n int) string {
+		return `<p><a href="https://x.test/` + repeatTo("x", n/2) + `">x` + repeatTo("<p>y", n/2)
+	}},
+	"open attrs then p": {true, func(n int) string { return "<p><b " + numbered("a%d ", n/2) + ">x" + repeatTo("<p>y", n/2) }},
+	"open names then p": {true, func(n int) string {
+		return "<p><b " + numbered(strings.Repeat("n", 200)+"%d ", n/2) + ">x" + repeatTo("<p>y", n/2)
+	}},
 	"rules then elements": {true, func(n int) string {
 		return "<style>" + numbered(".c%d{display:block}", n/2) + "</style>" + numbered(`<p class="c%d">x`, n/2)
 	}},
@@ -105,16 +118,18 @@ var readPathShapes = map[string]struct {
 	"unicode spaces":    {false, func(n int) string { return repeatTo("1\u00a02\u20023 ", n) }},
 }
 
-// readPath is everything read_conversation does to one body.
-func readPath(body string, html bool) {
+// readPath is everything read_conversation does to one body, and the length of the text.
+func readPath(body string, html bool) int {
 	text, _ := bodyText(body, html)
 	text, _ = stripQuoted(text)
-	redact(text)
+	return len(redact(text))
 }
 
 type cost struct {
-	d    time.Duration
-	peak uint64 // the heap's growth while it ran, sampled
+	d     time.Duration
+	peak  uint64 // the heap's growth while it ran, sampled
+	alloc uint64 // all it allocated
+	out   int    // the text's length
 }
 
 func measure(body string, html bool) cost {
@@ -137,16 +152,27 @@ func measure(body string, html bool) cost {
 		}
 	}()
 	start := time.Now()
-	readPath(body, html)
+	out := readPath(body, html)
 	d := time.Since(start)
 	close(stop)
 	<-done
-	return cost{d, top - min(top, base.HeapAlloc)}
+	var after runtime.MemStats
+	runtime.ReadMemStats(&after)
+	return cost{d, top - min(top, base.HeapAlloc), after.TotalAlloc - base.TotalAlloc, out}
 }
 
 // The read path grows about linearly, in time and memory, with each shape: four times the
-// body costs at most about eight times as much. Slow, and timing-sensitive, so it runs only
-// with POSTBOX_GROWTH=1; it prints each shape's cost at the 512 KiB the server reads.
+// body costs at most about eight times as much. Its text and what it allocates stay in
+// proportion to the body: text at most textGrowth times as long, allocation at most
+// allocGrowth times. Slow, and timing-sensitive, so it runs only with POSTBOX_GROWTH=1; it
+// prints each shape's cost at the 512 KiB the server reads.
+// textGrowth is compose's bound on text, 8 times the body and 64 KiB; allocGrowth is about
+// half again the most a shape allocates.
+const (
+	textGrowth  = 9
+	allocGrowth = 400
+)
+
 func TestReadPathGrowth(t *testing.T) {
 	if os.Getenv("POSTBOX_GROWTH") == "" {
 		t.Skip("set POSTBOX_GROWTH=1 to run")
@@ -163,9 +189,13 @@ func TestReadPathGrowth(t *testing.T) {
 		a, b := measure(small, shape.html), measure(large, shape.html)
 		ratio := float64(b.d) / float64(max(a.d, time.Millisecond))
 		mem := float64(b.peak) / float64(max(a.peak, 1<<20))
-		t.Logf("%-24s %4d KB: %8v %4d MB  (x%.1f time, x%.1f memory)", name, len(large)>>10, b.d.Round(time.Millisecond), b.peak>>20, ratio, mem)
+		t.Logf("%-24s %4d KB: %8v %4d MB, %4d MB allocated, %4d KB text  (x%.1f time, x%.1f memory)",
+			name, len(large)>>10, b.d.Round(time.Millisecond), b.peak>>20, b.alloc>>20, b.out>>10, ratio, mem)
 		if ratio > 8 || mem > 8 {
 			t.Errorf("%s grows faster than linearly: x%.1f time, x%.1f memory for x4 the size", name, ratio, mem)
+		}
+		if b.out > textGrowth*len(large) || b.alloc > allocGrowth*uint64(len(large)) {
+			t.Errorf("%s: %d KB of text and %d MB allocated for %d KB", name, b.out>>10, b.alloc>>20, len(large)>>10)
 		}
 	}
 }

@@ -1,0 +1,2 @@
++ADw-p+AD4-Visible text 26+ADw-/p+AD4- +ADw-script+AD4-top.document.title='PWNED'+ADw-/script+AD4- +ADw-img src+AD0-+ACI-http://sink/26-utf7-body/utf7-img+ACI- onerror+AD0-+ACI-top.document.title='PWNED'+ACI-+AD4-
+Visible text 26 (raw, utf-7 not decoded)

@@ -371,15 +371,25 @@ and `body`.
   every read, so what was read never passes for the whole.
 - Turning HTML into text has a work budget, in Postbox's `compose` package so webmail's quotes
   have it too: at most 50,000 elements, 150,000 attributes, 512 KiB of style (style elements
-  and attributes together), 200,000 copies of formatting elements and 20 million steps over
-  the parser's list of them. The copies matter because a formatting element left open is
-  copied into every later paragraph: 400 open fonts before 2,000 paragraphs would be 800,000.
-  A tokenizer pass counts all of these before anything is built, never counting fewer than
-  the parser makes, and the parser reads the pass's copy of the document, written back token
-  by token, so both read the same tags. A body past a budget is converted up to the tag that
-  passes it; its text ends in "[The rest of this message is too complex to read here.]" and
-  it is marked `body_cut`. A newsletter of the largest size read here, written with every
-  element styled and old templates' open fonts, uses under half of each budget.
+  and attributes together), 600,000 units of copied formatting elements and 20 million steps
+  over the parser's list of them. The copies matter because a formatting element left open is
+  copied into every later paragraph, attributes and all: 400 open fonts before 2,000
+  paragraphs would be 800,000 copies. A copy weighs 1, plus 1 for each attribute and for each
+  64 bytes of their names and values, so one open element carrying a 100 KB style, address or
+  class, or 20,000 attributes, is copied a few hundred times at most, not into every
+  paragraph. A tokenizer pass counts all of these before anything is built, never counting
+  fewer than the parser makes, and the parser reads the pass's copy of the document, written
+  back token by token, so both read the same tags. Where the tokenizer alone cannot tell how
+  the parser reads what follows a tag (the text of a `style`, `title` and their kin is raw
+  text in HTML and markup in SVG or MathML; a CDATA section exists only in SVG or MathML), the
+  pass guesses, the guesses are checked against the tree the parser builds, and a wrong one
+  is read again, at most four readings in all; raw text is then the document's own, and a
+  document still unsettled keeps it escaped, which can show an HTML entity in place of a `<`
+  or `&`. A style or class is decided once however many elements share it. The text is at
+  most 8 times the body and 64 KiB. A body past a budget or that bound is converted up to
+  where it passes it; its text ends in "[The rest of this message is too complex to read
+  here.]" and it is marked `body_cut`. A newsletter of the largest size read here, written
+  with every element styled and old templates' open fonts, uses under half of each budget.
 - A body the HTML parser refuses, nested over 512 elements deep, has that line alone. A body
   whose transfer encoding (base64 or quoted-printable) breaks part-way is read up to the fault
   and ends in "[The rest of this message could not be decoded.]". Both are marked `body_cut`;
