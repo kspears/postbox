@@ -504,7 +504,7 @@ func TestBudgetStackWork(t *testing.T) {
 		}
 		walk(root)
 		t.Logf("%s: %v, cut %v, %d elements", end, d, cut, n)
-		if n > maxElements+3 || d > 3*time.Second {
+		if n > maxElements+3 || d > slow*3*time.Second {
 			t.Errorf("%s: %d elements in %v", end, n, d)
 		}
 		if over, built, counted := overCounts(doc); over {
