@@ -173,12 +173,16 @@ services:
       # Unsubscribe requests must never reach this name's addresses; dovecot stands in for the
       # mail server's public name.
       POSTBOX_MCP_OWN_NAME: dovecot
+      # The server's own heap target, under the container's limit; the conversion helper starts
+      # with an empty environment and sets its own.
+      GOMEMLIMIT: 192MiB
     # A production container's limits, under which the body conversion helper must work.
     read_only: true
     security_opt: ["no-new-privileges:true"]
     cap_drop: [ALL]
     pids_limit: 256
     mem_limit: 256m
+    memswap_limit: 256m
     cpus: 0.5
     tmpfs:
       - /tmp:size=16m
@@ -200,11 +204,13 @@ services:
       POSTBOX_CLIENT_IP_HEADER: X-Test-Client-IP
       POSTBOX_TRUSTED_PROXY: 172.29.77.11
       POSTBOX_MCP_DAILY_LIMIT: "3"
+      GOMEMLIMIT: 192MiB
     read_only: true
     security_opt: ["no-new-privileges:true"]
     cap_drop: [ALL]
     pids_limit: 256
     mem_limit: 256m
+    memswap_limit: 256m
     cpus: 0.5
     tmpfs:
       - /tmp:size=16m
