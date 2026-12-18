@@ -1,7 +1,6 @@
 package mailmcp
 
 import (
-	"context"
 	"slices"
 	"strings"
 
@@ -31,28 +30,12 @@ const (
 	msgBodyCut     = "[The rest of this message is too long to read here.]"
 	msgBodyComplex = "[The rest of this message is too complex to read here.]"
 	// msgUnreadable is the body of a message the mail server would not give the structure of.
-	msgUnreadable  = "[The mail server could not read this message.]"
-	msgBodyDamaged = "[The rest of this message could not be decoded.]"
+	msgUnreadable = "[The mail server could not read this message.]"
+	// msgConvertFailed is the body of a message the helper could not turn into text, within its
+	// time and memory (see convert).
+	msgConvertFailed = "[This message could not be turned into text.]"
+	msgBodyDamaged   = "[The rest of this message could not be decoded.]"
 )
-
-// maxConversions is how many bodies are turned into text at once across the process: about
-// 50 MB each at most, with the processor shared anyway.
-const maxConversions = 2
-
-var conversions = make(chan struct{}, maxConversions)
-
-// convert runs f, which turns a fetched body into text, once fewer than maxConversions others
-// are running. It waits as long as ctx allows.
-func convert(ctx context.Context, f func()) error {
-	select {
-	case conversions <- struct{}{}:
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-	defer func() { <-conversions }()
-	f()
-	return nil
-}
 
 // bodyEnd is the line that ends a body's text when it is not the whole body, or "".
 func bodyEnd(src pbmail.Source, complex bool) string {

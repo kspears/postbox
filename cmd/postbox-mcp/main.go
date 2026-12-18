@@ -19,6 +19,10 @@ import (
 )
 
 func main() {
+	// The server starts itself so to turn one body into text in a child process.
+	if len(os.Args) == 2 && os.Args[1] == mailmcp.ConvertArg {
+		os.Exit(mailmcp.RunConverter())
+	}
 	if len(os.Args) > 1 {
 		fmt.Fprintln(os.Stderr, "usage: postbox-mcp\n\nSettings come from POSTBOX_* environment variables; see the README.")
 		os.Exit(2)

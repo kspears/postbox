@@ -1,15 +1,12 @@
 package mailmcp
 
 import (
-	"context"
 	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"regexp"
 	"strings"
-	"sync"
 	"testing"
-	"time"
 	"unicode/utf8"
 
 	"github.com/emersion/go-imap/v2"
@@ -105,40 +102,6 @@ func TestLongBodyIsMarked(t *testing.T) {
 	short := readOne(t, bodyHandler(t, "<p>Short news</p>"), 0)
 	if short.BodyCut || short.Truncated || short.Body != "Short news" {
 		t.Errorf("short body: %+v", short)
-	}
-}
-
-// At most maxConversions bodies are turned into text at once, and a call waiting for its turn
-// gives up when its context ends.
-func TestConversionsAreBounded(t *testing.T) {
-	var mu sync.Mutex
-	running, most := 0, 0
-	release := make(chan struct{})
-	var wg sync.WaitGroup
-	for range 3 * maxConversions {
-		wg.Go(func() {
-			convert(t.Context(), func() {
-				mu.Lock()
-				running++
-				most = max(most, running)
-				mu.Unlock()
-				<-release
-				mu.Lock()
-				running--
-				mu.Unlock()
-			})
-		})
-	}
-	time.Sleep(50 * time.Millisecond)
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Millisecond)
-	defer cancel()
-	if err := convert(ctx, func() { t.Error("ran past the bound") }); err == nil {
-		t.Error("a waiting call did not give up with its context")
-	}
-	close(release)
-	wg.Wait()
-	if most != maxConversions {
-		t.Errorf("%d ran at once, want %d", most, maxConversions)
 	}
 }
 

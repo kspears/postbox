@@ -173,7 +173,15 @@ services:
       # Unsubscribe requests must never reach this name's addresses; dovecot stands in for the
       # mail server's public name.
       POSTBOX_MCP_OWN_NAME: dovecot
+    # A production container's limits, under which the body conversion helper must work.
     read_only: true
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    pids_limit: 256
+    mem_limit: 256m
+    cpus: 0.5
+    tmpfs:
+      - /tmp:size=16m
     volumes:
       - ca:/ca:ro
 
@@ -193,6 +201,13 @@ services:
       POSTBOX_TRUSTED_PROXY: 172.29.77.11
       POSTBOX_MCP_DAILY_LIMIT: "3"
     read_only: true
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    pids_limit: 256
+    mem_limit: 256m
+    cpus: 0.5
+    tmpfs:
+      - /tmp:size=16m
     volumes:
       - ca:/ca:ro
 

@@ -470,20 +470,19 @@ func (h *Handler) readConversation(ctx context.Context, s *session, in readArgs)
 		if err != nil {
 			return nil, err
 		}
-		var text string
-		var complex bool
-		err = convert(ctx, func() {
-			text, complex = bodyText(src.Text, src.HTML)
-			// In a conversation, a reply's quote of earlier messages repeats what the result
-			// already holds; the oldest message keeps its quote, which may be all there is.
-			if in.ID != 0 && i > 0 {
-				text, o.QuoteOmitted = stripQuoted(text)
-			}
-			text = redact(text)
-		})
+		// In a conversation, a reply's quote of earlier messages repeats what the result
+		// already holds; the oldest message keeps its quote, which may be all there is.
+		res, err := convert(ctx, s.mailbox, job{Source: src.Text, HTML: src.HTML, Strip: in.ID != 0 && i > 0, Redact: true})
 		if err != nil {
 			return nil, err
 		}
+		if res.Failed {
+			o.Body, o.BodyCut = msgConvertFailed, true
+			total += len([]rune(o.Body))
+			continue
+		}
+		text, complex := res.Text, res.Cut
+		o.QuoteOmitted = res.Quote
 		// A body not read whole ends in a line saying why, which offset reaches too, and is
 		// marked, so what was read never passes for the whole. A conversion cut comes first in
 		// the text, so it is the one named.

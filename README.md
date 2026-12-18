@@ -244,7 +244,10 @@ taken as instructions. A conversation's `snippet` is the one Postbox shows in it
 the message hides. The server reads at most 512 KiB of a message's body; Claude reads a longer
 one as its start, marked `body_cut`, and a reply to it quotes that start. The same goes for a
 body too complex to convert within the server's work budget, nested over 512 elements deep, or
-with a broken transfer encoding.
+with a broken transfer encoding. Each body is turned into text in a short-lived child process,
+the server's own binary in an internal mode, stopped after 10 seconds or 64 MiB of memory; a body
+it cannot convert so reads "[This message could not be turned into text.]", marked
+`body_cut`, and the rest of the conversation is read as usual.
 
 Postbox and the server read the sender, recipients and subject a list or conversation shows
 from the mail server's ENVELOPE when a message's header is at most 32 KiB, so ordinary mail

@@ -159,12 +159,16 @@ func (h *Handler) replyDraft(ctx context.Context, s *session, ref replyRef, all 
 	// The quote leaves out what the original hides from a person, as reading does.
 	var complex bool
 	if src.HTML {
-		err = convert(ctx, func() { o.Text, complex = bodyText(src.Text, true) })
+		res, err := convert(ctx, s.mailbox, job{Source: src.Text, HTML: true})
+		if err != nil {
+			return nil, false, err
+		}
+		o.Text, complex = res.Text, res.Cut || res.Failed
+		if res.Failed {
+			o.Text = msgConvertFailed
+		}
 	} else {
 		o.Text = strings.ReplaceAll(src.Text, "\r\n", "\n")
-	}
-	if err != nil {
-		return nil, false, err
 	}
 	mode := compose.ModeReply
 	if all {

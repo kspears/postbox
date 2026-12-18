@@ -225,7 +225,9 @@ dropped once its connections have gone.
 
 All new:
 
-- `postbox-mcp` runs the server. It takes no arguments.
+- `postbox-mcp` runs the server. It takes no arguments of its own: the one it knows,
+  `--postbox-internal-convert`, is internal, the mode in which the server starts itself to turn
+  one body into text (below), and is not for anyone to run.
 - `POST /mcp/<mailbox address>` speaks MCP over Streamable HTTP, stateless: no session, no
   server-initiated stream. Other methods on that path answer 405. A request body is at most
   512 KiB, which holds the largest call `save_draft` can make even with every character
@@ -410,8 +412,20 @@ and `body`.
   "[The rest of this message is too complex to show as text.]".
 - Bodies are fetched one at a time and turned into text once the connection is back in the
   pool, so a slow body never holds one of a mailbox's two connections. At most two bodies are
-  turned into text at once across the server; a call waits for its turn as long as its request
-  lasts. Text in more than 10 nested quotes is written 10 deep.
+  turned into text at once across the server, at most one of them for any one mailbox; a call
+  waits for its turn as long as its request lasts. Text in more than 10 nested quotes is
+  written 10 deep.
+- The work budget bounds what is known to make conversion costly; what nobody has found yet is
+  bounded from outside. Each body is turned into text (hidden text removed, rendered, quotes
+  taken out, redacted) in a child process: the server's own binary started in its internal
+  mode, with an empty environment, the body on its standard input and the text on its
+  standard output, and no network or file use. The server kills it after 10 seconds or when
+  the request ends, and reads at most 8 MiB of its answer. The child keeps the memory its
+  runtime holds under 64 MiB (a garbage collector target of half that, and a watchdog that
+  exits past it), which the costliest body the work budget lets through needs, and raises its
+  own `oom_score_adj` so the kernel stops it before the server. A body whose conversion fails
+  any of these ways is "[This message could not be turned into text.]", marked `body_cut`;
+  the rest of the result is read as usual, and a reply to it quotes that line.
 - Bodies are given newest message first until 16,000 characters in total. Older messages come
   with `body_omitted: true` and are read one at a time with `uid`.
 
@@ -1024,6 +1038,7 @@ Live, by hand, after the deploy:
 | Packaging | Second program in the Postbox image | One release, one pin | agent default |
 | MCP library | The official Go SDK | Maintained with the protocol | agent default |
 | Cleanup cadence | Twice a day, in the example prompt | Kevin's "once or twice a day" | user |
+| Conversion in a child process | Each body is turned into text by the server's binary started in an internal mode, killed after 10 s or when the request ends, its memory held under 64 MiB, its answer read up to 8 MiB, at most two at once and one per mailbox | Three audits in a row found a new way for one email to make conversion take seconds or gigabytes; a child bounds the cases nobody has found yet, at the cost of a process start per body: about 3 ms at 0.5 CPU, so plain-text bodies go through it too. Two children at their limit and the server reading headers at its own fit 256 MiB; heavy bodies, headers and attached messages read at once in two mailboxes peaked at 149 MiB | agent default, 2026-12-18 |
 | Resource limits | 512 KiB of a body read, two conversions at once, 4 requests in progress per mailbox, a 512 KiB request body, caps on every free-text argument and on sender-written header values, ENVELOPE only for headers up to 32 KiB, header fields and structures read in batches weighed by header and message size, at most 384 KiB of them at once across the process, and at most 20 people of a list kept | One message or one app password cannot exhaust the container (0.5 CPU, 256 MiB) every mailbox shares; each cap sits well above legitimate use | agent default, 2026-12-16 |
 
 ## Open questions
