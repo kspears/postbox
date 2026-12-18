@@ -93,7 +93,7 @@ var (
 	reURL = regexp.MustCompile(`(?i)\bhttps?://[^\s<>]+`)
 	// reScheme finds where a link starts within what reURL found.
 	reScheme = regexp.MustCompile(`(?i)https?://`)
-	reSSN = regexp.MustCompile(`\b\d{3}-\d{2}-\d{4}\b`)
+	reSSN    = regexp.MustCompile(`\b\d{3}-\d{2}-\d{4}\b`)
 	// reDate finds a date with a four-digit year, written year first (2026-12-11) or day or month
 	// first (11-12-2026), and the time after it, if any (07:15, 7:15:37.123).
 	reDate = regexp.MustCompile(`\b(?:` + year + `-` + month + `-` + day + `|` + day + `-` + day + `-` + year + `)` +
