@@ -2,6 +2,7 @@ package mail
 
 import (
 	"cmp"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -206,8 +207,11 @@ func (c *Conn) summarise(threads [][]imap.UID) ([]Conversation, error) {
 	}
 
 	// Each batch is reduced to the conversation before the next is read: the participants,
-	// found in linear time, the first message's subject, and the latest message's structure.
-	var withText []textAt
+	// found in linear time, the first message's subject, and where the latest message's text
+	// is. Messages come oldest first, so a conversation's first headline is its oldest and its
+	// last the latest, of those not expunged since their flags were read.
+	got := map[imap.UID]bool{}
+	latest := make([]textAt, len(convs))
 	seen := make([]map[string]bool, len(convs))
 	// With a people limit, a conversation keeps that many participants; more marks one with
 	// others, who are not counted, since that would mean keeping them.
@@ -215,8 +219,10 @@ func (c *Conn) summarise(threads [][]imap.UID) ([]Conversation, error) {
 	err = c.headlines(order, stamps, false, func(h headline) {
 		i := owner[h.uid]
 		conv := &convs[i]
+		got[h.uid] = true
 		if seen[i] == nil {
 			seen[i] = map[string]bool{}
+			conv.Subject = h.subject
 		}
 		if h.messageID != "" {
 			conv.MessageIDs = append(conv.MessageIDs, h.messageID)
@@ -243,18 +249,37 @@ func (c *Conn) summarise(threads [][]imap.UID) ([]Conversation, error) {
 			seen[i][CutMark] = true
 			conv.Participants = append(conv.Participants, Person{Name: CutMark})
 		}
-		if h.uid == conv.UIDs[0] {
-			conv.Subject = h.subject
-		}
-		if h.uid == conv.UIDs[len(conv.UIDs)-1] {
-			if t, ok := textOf(h.uid, h.structure); ok {
-				withText = append(withText, t)
-			}
-		}
+		latest[i], _ = textOf(h.uid, h.structure)
 	})
 	if err != nil {
 		return nil, err
 	}
+
+	// A message expunged after its flags were read leaves its conversation, and a
+	// conversation with none left is not listed.
+	kept := convs[:0]
+	var withText []textAt
+	for i, conv := range convs {
+		conv.UIDs = slices.DeleteFunc(conv.UIDs, func(uid imap.UID) bool { return !got[uid] })
+		if len(conv.UIDs) == 0 {
+			continue
+		}
+		if len(conv.UIDs) < conv.Count {
+			conv.Count, conv.Unread, conv.Flagged = len(conv.UIDs), false, false
+			maps.DeleteFunc(conv.Flags, func(uid imap.UID, _ []imap.Flag) bool { return !got[uid] })
+			for _, flags := range conv.Flags {
+				conv.Unread = conv.Unread || !slices.Contains(flags, imap.FlagSeen)
+				conv.Flagged = conv.Flagged || slices.Contains(flags, imap.FlagFlagged)
+			}
+			conv.Date = stamps[conv.UIDs[len(conv.UIDs)-1]].arrived
+		}
+		if latest[i].part != nil {
+			withText = append(withText, latest[i])
+		}
+		conv.Participants = cutList(conv.Participants, more[i])
+		kept = append(kept, conv)
+	}
+	convs = kept
 
 	snippets, err := c.snippets(withText)
 	if err != nil {
@@ -262,7 +287,6 @@ func (c *Conn) summarise(threads [][]imap.UID) ([]Conversation, error) {
 	}
 	for i := range convs {
 		convs[i].Snippet = snippets[convs[i].UIDs[len(convs[i].UIDs)-1]]
-		convs[i].Participants = cutList(convs[i].Participants, more[i])
 	}
 	return convs, nil
 }

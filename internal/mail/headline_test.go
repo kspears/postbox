@@ -26,6 +26,7 @@ type fakeMsg struct {
 	envelope string
 	size     int  // RFC822.SIZE; 0 for the header and a short body
 	broken   bool // the server refuses any FETCH of its BODYSTRUCTURE
+	gone     bool // expunged after its flags were read: no FETCH without FLAGS gives it
 }
 
 // person is a test address as an ENVELOPE address and as a header address.
@@ -159,7 +160,7 @@ func (s *headerServer) fetch(line string, msgs map[imap.UID]fakeMsg) (string, bo
 	}
 	for i, uid := range uids {
 		m, ok := msgs[uid]
-		if !ok {
+		if !ok || m.gone && !strings.Contains(items, "FLAGS") {
 			continue
 		}
 		fmt.Fprintf(&b, "* %d FETCH (UID %d", i+1, uid)
@@ -792,5 +793,32 @@ func TestHeaderReadingUnlimited(t *testing.T) {
 	})
 	if err != nil {
 		t.Errorf("an unlimited pool waited: %v", err)
+	}
+}
+
+// A message expunged between reading the flags and the headers leaves its conversation: the
+// subject is the oldest message left's, the snippet and date the newest's, and a conversation
+// with none left is not listed.
+func TestSummariseExpunged(t *testing.T) {
+	msgs := map[imap.UID]fakeMsg{}
+	for u := imap.UID(1); u <= 6; u++ {
+		msgs[u] = plainMsg(fmt.Sprintf("Subject %d", u), fmt.Sprintf("%d@example.test", u), []person{{"Alice", "alice"}}, nil)
+	}
+	for _, u := range []imap.UID{1, 4, 6} {
+		m := msgs[u]
+		m.gone = true
+		msgs[u] = m
+	}
+	s := newHeaderServer(t, msgs)
+	convs := s.summarise(t, [][]imap.UID{{1, 2, 3}, {4}, {5, 6}})
+	if len(convs) != 2 {
+		t.Fatalf("%d conversations: %+v", len(convs), convs)
+	}
+	a, c := convs[0], convs[1]
+	if fmt.Sprint(a.UIDs) != "[2 3]" || a.Count != 2 || a.Subject != "Subject 2" || len(a.Flags) != 2 || a.Snippet == "" {
+		t.Errorf("first: %+v", a)
+	}
+	if fmt.Sprint(c.UIDs) != "[5]" || c.Count != 1 || c.Subject != "Subject 5" || len(c.Flags) != 1 || c.Snippet == "" {
+		t.Errorf("last: %+v", c)
 	}
 }
