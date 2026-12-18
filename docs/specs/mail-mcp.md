@@ -394,7 +394,9 @@ and `body`.
   to read here.]", which `offset` reaches too, and the message carries `body_cut: true` on
   every read, so what was read never passes for the whole.
 - Turning HTML into text has a work budget, in Postbox's `compose` package so webmail's quotes
-  have it too: at most 50,000 elements written (the parser adds a few more, such as a table's
+  have it too. It is the first line, which cuts cheaply the costly shapes found so far; it is
+  not a proof that parsing is bounded (more than one input it counted too low has been
+  found), and for this server the bound is the child process below. At most 50,000 elements written (the parser adds a few more, such as a table's
   rows, bounded by those written), 150,000 attributes, 512 KiB of style (style elements
   and attributes together), 600,000 units of copied formatting elements, 20 million steps
   over the parser's list of them and 5 million over its stack of open elements. The copies
@@ -403,17 +405,22 @@ and `body`.
   weighs 1, plus 1 for each attribute and for each 64 bytes of their names and values, so one
   open element carrying a 100 KB style, address or class, or 20,000 attributes, is copied a
   few hundred times at most, not into every paragraph. The stack matters because most tags
-  make the parser search it: each tag is charged its depth, up to the parser's 512, so 500
-  nested elements before thousands of end tags are cut within half a second. A tokenizer pass
-  counts all of these before anything is built, never counting fewer than the parser makes
-  (an end tag `</p>` or `</br>` counts as an element, since the parser may make one, and the
-  elements the parser adds unwritten, such as a table's rows, are bounded by those written),
+  make the parser search it: each tag is charged its depth, up to the parser's 512; 500
+  nested elements before thousands of end tags were measured cut within half a second. A
+  later `<html>` or `<body>` with attributes counts again every attribute that element has
+  gathered, which the parser looks through to merge them. A tokenizer pass counts all of these
+  before anything is built, meaning not to count fewer than the parser makes (an end tag
+  `</p>` or `</br>` counts as an element, since the parser may make one; a formatting end tag
+  after a `table`, `select`, cell or object is taken not to close it, as the parser leaves it
+  active; and the elements the parser adds unwritten, such as a table's rows, are bounded by
+  those written),
   and the parser reads the pass's copy of the document once, written back token by token, so
   both read the same tags: the copy's text has every `<` escaped, and in raw text (a `style`,
   `script` and their kin) every `&` too, undone in the tree for those elements, so raw text
   in HTML reads as it did. In SVG or MathML, where the parser reads such an element's text as
-  markup and decodes its entities, markup inside one reads as text, and a CDATA section, which
-  exists only there, as a comment, so not at all: both are where mXSS lives, not mail. A style
+  markup and decodes its entities, markup after one reads as text (after a `plaintext`, all
+  the rest of the body), and a CDATA section, which exists only there, ends at its first `>`,
+  what follows that `>` reading as text: both are where mXSS lives, not mail. A style
   or class is decided once however many elements share it. The text is at most 8 times the
   body plus 64 KiB. A body past a budget or that bound is converted up to where it passes it;
   its text ends in "[The rest of this message is too complex to read here.]" and it is marked
@@ -430,8 +437,8 @@ and `body`.
   turned into text at once across the server, at most one of them for any one mailbox; a call
   waits for its turn as long as its request lasts. Text in more than 10 nested quotes is
   written 10 deep.
-- The work budget bounds what is known to make conversion costly; what nobody has found yet is
-  bounded from outside. Each body is turned into text (hidden text removed, rendered, quotes
+- The work budget cuts what is known to make conversion costly; what nobody has found yet,
+  and what the budget counts too low, is bounded from outside. Each body is turned into text (hidden text removed, rendered, quotes
   taken out, redacted) in a child process: the server's own binary started in its internal
   mode, with an empty environment, the body on its standard input and the text on its
   standard output; it opens no mail, connection or file of its own (the Go runtime reads the

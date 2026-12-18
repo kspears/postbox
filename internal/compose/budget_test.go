@@ -331,6 +331,11 @@ func FuzzBudget(f *testing.F) {
 	for _, seed := range desyncs {
 		f.Add(seed)
 	}
+	for _, wrap := range []string{"table", "select", "td", "object"} {
+		f.Add(outOfScope(wrap, 20))
+	}
+	f.Add(merged("html", 20, 20))
+	f.Add(merged("body", 20, 20))
 	f.Fuzz(func(t *testing.T, doc string) {
 		if len(doc) > 64<<10 {
 			return
@@ -511,4 +516,46 @@ func TestBudgetStackWork(t *testing.T) {
 			t.Errorf("%s: built %d, counted %d", end, built, counted)
 		}
 	}
+}
+
+// outOfScope opens 400 distinct fonts, ends them inside wrap, where the parser ignores an end
+// tag whose element is out of scope and so keeps them active, then opens n paragraphs, into
+// each of which the parser copies them.
+func outOfScope(wrap string, n int) string {
+	var b strings.Builder
+	b.WriteString("<p>")
+	for i := range 400 {
+		fmt.Fprintf(&b, "<font color='#%06x'>", i)
+	}
+	b.WriteString("<" + wrap + ">" + strings.Repeat("</font>", 400) + "</" + wrap + ">")
+	b.WriteString(strings.Repeat("<p>x", n))
+	return b.String()
+}
+
+// Shapes found to make the parser costly in ways the budget's count missed are cut.
+func TestBudgetFoundShapes(t *testing.T) {
+	for name, doc := range map[string]string{
+		"fonts ended in a table":      outOfScope("table", 8000),
+		"fonts ended in a select":     outOfScope("select", 8000),
+		"attributes merged into html": merged("html", 140_000, 2000),
+		"attributes merged into body": merged("body", 140_000, 2000),
+	} {
+		var text string
+		mem := allocated(func() { text = HTMLToText(doc) })
+		if !strings.HasSuffix(text, TooComplex) || mem > 150<<20 {
+			t.Errorf("%s: %d MB, …%q", name, mem>>20, text[max(0, len(text)-60):])
+		}
+	}
+}
+
+// merged gives one tag n attributes, then repeats it m times with one: the parser merges each
+// repeat's attributes into the html or body element, looking through those it has each time.
+func merged(tag string, n, m int) string {
+	var b strings.Builder
+	b.WriteString("<" + tag)
+	for i := range n {
+		fmt.Fprintf(&b, " a%d", i)
+	}
+	b.WriteString(">" + strings.Repeat("<"+tag+" a0>", m) + "hello")
+	return b.String()
 }

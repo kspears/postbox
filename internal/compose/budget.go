@@ -13,6 +13,10 @@ import (
 // parser's own tokenizer, before anything is built. A document past a budget is turned into
 // text up to the tag that passes it, and the text is marked as cut.
 //
+// The budget cuts the costly shapes found so far, cheaply; it is not a proof that parsing is
+// bounded, and inputs it counted too low have been found more than once. The MCP server bounds
+// conversion from outside, in a child process; webmail has no bound beyond this.
+//
 // So that budget reads exactly the tags the parser reads, the parser is given budget's copy of
 // the document, written back token by token, rather than the document itself, and reads it
 // once. The copy holds no "<" but where budget read a tag or a comment:
@@ -32,8 +36,10 @@ import (
 // CDATA sections, which the parser reads only in SVG or MathML, are comments in the copy.
 //
 // What changes: in SVG or MathML, the parser decodes the entities in a <style>, <title> or their
-// kin, so markup written inside one there is text, where the document itself would give tags,
-// and a CDATA section's text is a comment, so not text at all.
+// kin, so markup written after one there is text, where the document itself would give tags
+// (after a <plaintext>, all the rest of the document). A CDATA section is the tokenizer's bogus
+// comment in the copy, which ends at its first ">", so what follows that ">", "]]>" included,
+// is text.
 //
 // Ordinary mail stays far inside each: a large newsletter has a few thousand elements, a few
 // attributes each, tens of kilobytes of style, and closes most of its formatting elements.
@@ -51,8 +57,9 @@ const (
 	// maxListWork bounds the parser's scans of its list of formatting elements.
 	maxListWork = 20_000_000
 	// maxStackWork bounds its searches of its stack of open elements: each tag is charged the
-	// stack's depth. About 60 ns each on a laptop; a large newsletter costs 230,000, and
-	// 5 million is a third of a second.
+	// stack's depth. Measured at about 60 ns each on a laptop for the shapes tested, so the
+	// deep-then-end-tag shapes are cut in about a third of a second; a large newsletter costs
+	// 230,000.
 	maxStackWork = 5_000_000
 	// maxDepth is how deep the parser lets elements nest.
 	maxDepth = 512
@@ -88,11 +95,12 @@ var formatting = map[string]bool{
 
 // fences are the start tags after which budget lets no end tag close an earlier formatting
 // element: those that can put a marker in the parser's list, which an end tag does not reach
-// past, and those that start foreign content, where an end tag may close a foreign element
-// instead.
+// past; those that bound the scope the parser looks for the element in (table, and select,
+// whose end tags it ignores), where it leaves the element active; and those that start
+// foreign content, where an end tag may close a foreign element instead.
 var fences = map[string]bool{
 	"td": true, "th": true, "caption": true, "applet": true, "marquee": true, "object": true, "template": true,
-	"svg": true, "math": true,
+	"table": true, "select": true, "svg": true, "math": true,
 }
 
 // quiet holds start tags that never take an element off the parser's stack of open elements.
@@ -171,7 +179,7 @@ func isRaw(x *nethtml.Node) bool {
 // budget, with cut set.
 //
 // The parser copies formatting elements from its list of active ones, so budget keeps a list
-// that never holds fewer of any kind than the parser's:
+// meant never to hold fewer of any kind than the parser's:
 //   - An end tag takes the newest formatting element of its name off the list only when no
 //     fence came after that element. Without a fence there is no marker between them, so the
 //     parser takes off that element too, if it still holds it.
@@ -189,7 +197,7 @@ func isRaw(x *nethtml.Node) bool {
 //
 // Most tags make the parser look through its stack of open elements, for an element in scope
 // or one to close, so each tag is charged the stack's depth, from a stack budget keeps that is
-// never shallower than the parser's (see stack). And </p> and </br> are elements: the parser
+// meant never to be shallower than the parser's (see stack). And </p> and </br> are elements: the parser
 // makes a p or br for them.
 func budget(doc string) (out string, cut bool, t tally) {
 	type open struct {
@@ -197,6 +205,7 @@ func budget(doc string) (out string, cut bool, t tally) {
 		fence, block, cost int
 	}
 	var (
+		merged         = map[string]int{} // attributes html and body may have gathered
 		fence, block   int
 		listed, active int // what the list holds, counted and weighed
 		dirty, inStyle bool
@@ -293,6 +302,13 @@ func budget(doc string) (out string, cut bool, t tally) {
 			t.attrs += k
 			t.work += listed
 			t.stack += depth()
+			// A later html or body start tag with attributes has them merged into the element:
+			// the parser builds a set of every attribute the element has gathered so far, as
+			// large as that many attributes, so they count again.
+			if (tag == "html" || tag == "body") && k > 0 {
+				t.attrs += merged[tag]
+				merged[tag] += k
+			}
 			elements.start(tag)
 			q := quiet[tag]
 			// A tag that is not quiet may take elements off the stack and copy them back itself
@@ -359,9 +375,10 @@ func budget(doc string) (out string, cut bool, t tally) {
 	}
 }
 
-// stack is budget's bound on the parser's stack of open elements, which it can keep only
-// roughly: it takes an element off only where the parser surely does too, so it holds at least
-// the parser's elements but for those the parser adds itself (see depth in budget).
+// stack is budget's estimate of the parser's stack of open elements, which it can keep only
+// roughly: it takes an element off only where it judges the parser surely does too, meaning to
+// hold at least the parser's elements but for those the parser adds itself (see depth in
+// budget).
 type stack struct {
 	names   []string
 	foreign int // the svg and math elements it holds

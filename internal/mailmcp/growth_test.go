@@ -35,6 +35,13 @@ func numbered(format string, size int) string {
 	return b.String()
 }
 
+// outOfScope is 400 distinct fonts ended inside wrap, then paragraphs to size bytes.
+func outOfScope(wrap string, size int) string {
+	head := "<p>" + numbered("<font color=%d>", 400*len("<font color=000>")) + "<" + wrap + ">" +
+		strings.Repeat("</font>", 400) + "</" + wrap + ">"
+	return head + repeatTo("<p>x", size-len(head))
+}
+
 // deepThen is 500 nested elements, then end tags to size bytes.
 func deepThen(end string, size int) string {
 	return strings.Repeat("<div>", 500) + repeatTo(end, size-2500)
@@ -92,6 +99,16 @@ var readPathShapes = map[string]struct {
 	"deep then </dd>": {true, func(n int) string { return deepThen("</dd>", n) }},
 	"deep then </ul>": {true, func(n int) string { return deepThen("</ul>", n) }},
 	"spans then </x>": {true, func(n int) string { return strings.Repeat("<span>", 500) + repeatTo("</x>", n-3000) }},
+	// Formatting elements ended where the parser does not find them in scope, so it keeps
+	// copying them into every later paragraph; and attributes merged into html and body.
+	"fonts ended in a table":  {true, func(n int) string { return outOfScope("table", n) }},
+	"fonts ended in a select": {true, func(n int) string { return outOfScope("select", n) }},
+	"attributes merged into html": {true, func(n int) string {
+		return "<html " + numbered("a%d ", n/2) + ">" + repeatTo("<html a0>", n/2) + "x"
+	}},
+	"attributes merged into body": {true, func(n int) string {
+		return "<body " + numbered("a%d ", n/2) + ">" + repeatTo("<body a0>", n/2) + "x"
+	}},
 	"rules then elements": {true, func(n int) string {
 		return "<style>" + numbered(".c%d{display:block}", n/2) + "</style>" + numbered(`<p class="c%d">x`, n/2)
 	}},

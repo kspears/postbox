@@ -693,6 +693,11 @@ performance panel, median of five tries.
 3. The size of the fixture mailbox used by the integration suite, and whether any speed
    criterion is automated against it. Owner: whoever writes the plan, confirmed by Kevin.
 4. Whether the name "Postbox" stays for a public release. Owner: Kevin.
+5. Known gap: webmail's quote of an HTML message in Reply and Forward, and the text part of
+   rich mail, are bounded only by `compose`'s work budget, which cuts the costly shapes found
+   so far but is not a proof that parsing is bounded: an input the budget counts too low can
+   take webmail's memory and time. The mail MCP server converts in a child process with its
+   own limits; webmail has no such process. Owner: whoever takes it up as a follow-up.
 
 ## Existing code touched
 
