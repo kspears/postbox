@@ -76,6 +76,9 @@ type session struct {
 	mailbox  string
 	password string
 	caller   netip.Addr
+	// done is closed when the HTTP request ends, the caller gone. The SDK does not end a tool's
+	// context then, in stateless mode, so read-only tools end their work on it (see readTool).
+	done <-chan struct{}
 }
 
 type sessionKey struct{}
@@ -143,7 +146,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	sess := &session{mailbox: mailbox, password: password, caller: caller}
+	sess := &session{mailbox: mailbox, password: password, caller: caller, done: r.Context().Done()}
 	if outcome := h.signIn(r.Context(), sess); outcome != "" {
 		h.logf(caller, mailbox, "sign-in", outcome)
 		switch outcome {

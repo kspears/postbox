@@ -31,9 +31,27 @@ const refusedMessage = "refused"
 // scriptedHandler is bodyHandler for a message whose Message-ID is messageID.
 func scriptedHandler(t *testing.T, html, messageID string) *Handler {
 	t.Helper()
+	scripted := scriptedAnswer(html, messageID)
+	uid := regexp.MustCompile(`UID FETCH (\d+)`)
+	addr := mailtest.Listen(t, "* OK ready\r\n", func(tag, verb, line string) (string, bool) {
+		answer, done := scripted(tag, verb, line)
+		// Every uid holds the same message.
+		if m := uid.FindStringSubmatch(line); m != nil {
+			answer = strings.ReplaceAll(answer, "(UID 7 ", "(UID "+m[1]+" ")
+		}
+		return answer, done
+	})
+	clk := &clock.Clock{}
+	server := &pbmail.Server{IMAPAddr: addr, TLS: &tls.Config{InsecureSkipVerify: true}}
+	pool := pbmail.NewPairPool(t.Context(), server, clk.Now, "postbox-mcp")
+	return NewHandler(t.Context(), Config{Folder: DefaultFolder}, pool, clk)
+}
+
+// scriptedAnswer is the scripted server's answer to one command for a message holding html.
+func scriptedAnswer(html, messageID string) func(tag, verb, line string) (string, bool) {
 	partial := regexp.MustCompile(`BODY\.PEEK\[TEXT\]<0\.(\d+)>`)
 	structure := fmt.Sprintf(`("text" "html" ("charset" "utf-8") NIL NIL "8bit" %d 1 NIL NIL NIL NIL)`, len(html))
-	addr := mailtest.Listen(t, "* OK ready\r\n", func(tag, verb, line string) (string, bool) {
+	return func(tag, verb, line string) (string, bool) {
 		switch {
 		case verb == "LOGOUT":
 			return "* BYE\r\n" + tag + " OK\r\n", true
@@ -62,11 +80,7 @@ func scriptedHandler(t *testing.T, html, messageID string) *Handler {
 			return fmt.Sprintf("* 1 FETCH (UID 7 BODY[TEXT]<0> {%d}\r\n%s)\r\n%s OK done\r\n", len(body), body, tag), false
 		}
 		return tag + " OK\r\n", false
-	})
-	clk := &clock.Clock{}
-	server := &pbmail.Server{IMAPAddr: addr, TLS: &tls.Config{InsecureSkipVerify: true}}
-	pool := pbmail.NewPairPool(t.Context(), server, clk.Now, "postbox-mcp")
-	return NewHandler(t.Context(), Config{Folder: DefaultFolder}, pool, clk)
+	}
 }
 
 func readOne(t *testing.T, h *Handler, offset int) messageOut {

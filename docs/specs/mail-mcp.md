@@ -430,8 +430,14 @@ and `body`.
   own `oom_score_adj` so the kernel stops it before the server. A body whose conversion fails
   any of these ways is "[This message could not be turned into text.]", marked `body_cut`;
   the rest of the result is read as usual, and a reply to it quotes that line.
-- Bodies are given newest message first until 16,000 characters in total. Older messages come
-  with `body_omitted: true` and are read one at a time with `uid`.
+- Bodies are given newest message first until 16,000 characters in total, or until the call
+  has spent 20 seconds in conversion helpers. Older messages come with `body_omitted: true`
+  and are read one at a time with `uid`.
+- A read-only tool (`list_folders`, `list_conversations`, `search`, `read_conversation`,
+  `activity`, `get_instructions`) stops when its HTTP request ends, the caller gone: its wait
+  for a connection, a header batch or a conversion slot ends, its helper is killed and no
+  other starts, and its place among the mailbox's requests in flight is free. A tool that
+  changes mail finishes what it started.
 
 Mail text a result carries is redacted on the server before it leaves: bodies, snippets,
 subjects (in `activity` too) and attachment names. The mailbox, the activity log, summaries
@@ -1043,6 +1049,7 @@ Live, by hand, after the deploy:
 | MCP library | The official Go SDK | Maintained with the protocol | agent default |
 | Cleanup cadence | Twice a day, in the example prompt | Kevin's "once or twice a day" | user |
 | Conversion in a child process | Each body is turned into text by the server's binary started in an internal mode, killed after 10 s or when the request ends, its memory held under 64 MiB, its answer read up to 8 MiB, at most two at once and one per mailbox | Three audits in a row found a new way for one email to make conversion take seconds or gigabytes; a child bounds the cases nobody has found yet, at the cost of a process start per body: about 3 ms at 0.5 CPU, so plain-text bodies go through it too. Two children at their limit and the server reading headers at its own fit 256 MiB; heavy bodies, headers and attached messages read at once in two mailboxes peaked at 149 MiB | agent default, 2026-12-18 |
+| A read's conversion time | `read_conversation` spends at most 20 s in conversion helpers; the bodies left come back `body_omitted`, as past the 16,000 characters | A sender can thread a hundred messages that each convert slowly to nothing, which the character total never stops, so one call could hold a conversion slot and the container's processor for minutes; 20 s is twice the helper's own limit and far above an ordinary conversation's total. Lowering the helpers' priority (nice 19) was measured and did not shorten the server's own work while two helpers ran, so it is not done | agent default, 2026-12-18 |
 | Resource limits | 512 KiB of a body read, two conversions at once, 4 requests in progress per mailbox, a 512 KiB request body, caps on every free-text argument and on sender-written header values, ENVELOPE only for headers up to 32 KiB, header fields and structures read in batches weighed by header and message size, at most 384 KiB of them at once across the process, and at most 20 people of a list kept | One message or one app password cannot exhaust the container (0.5 CPU, 256 MiB) every mailbox shares; each cap sits well above legitimate use | agent default, 2026-12-16 |
 
 ## Open questions

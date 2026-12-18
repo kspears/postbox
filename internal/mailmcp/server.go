@@ -28,22 +28,22 @@ func newMCPServer(h *Handler) *mcp.Server {
 		Name:        "list_folders",
 		Description: "List the mailbox's folders with their role (inbox, archive, trash, drafts, sent, junk or none) and their unread and total counts.",
 		Annotations: readOnly,
-	}, tool(h, "list_folders", h.listFolders))
+	}, readTool(h, "list_folders", h.listFolders))
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "list_conversations",
 		Description: "List up to 50 conversations in a folder, newest first. Pass the returned next value as before for the following page. kept_uids are messages move will refuse.",
 		Annotations: readOnly,
-	}, tool(h, "list_conversations", h.listConversations))
+	}, readTool(h, "list_conversations", h.listConversations))
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "search",
 		Description: "Find up to 50 messages matching every word of query, newest first, each as a conversation of that message alone with its folder. From Junk or Trash it searches that folder only; otherwise every folder but those two. Pass next as offset for more.",
 		Annotations: readOnly,
-	}, tool(h, "search", h.search))
+	}, readTool(h, "search", h.search))
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "read_conversation",
 		Description: "Read a conversation by folder and id, the owner's replies in Sent included, or one message by folder and uid, with offset to read on after a truncated body. Never marks mail read.",
 		Annotations: readOnly,
-	}, tool(h, "read_conversation", h.readConversation))
+	}, readTool(h, "read_conversation", h.readConversation))
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "set_flags",
 		Description: "Mark messages read or unread, flagged or unflagged. Not logged.",
@@ -62,7 +62,7 @@ func newMCPServer(h *Handler) *mcp.Server {
 		Name:        "activity",
 		Description: "The activity log between since and until (default: the last two UTC days), newest first, at most 500 entries. Each entry has an id, time, action, state, the message's folders and uids, sender, subject and reason.",
 		Annotations: readOnly,
-	}, tool(h, "activity", h.activity))
+	}, readTool(h, "activity", h.activity))
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "save_draft",
 		Description: "Save a new plain-text draft in Drafts: to, cc, subject and body; or a reply to the message at reply_to (all for reply-all), quoting it below body. Never sends. Logged and counted.",
@@ -77,7 +77,7 @@ func newMCPServer(h *Handler) *mcp.Server {
 		Name:        "get_instructions",
 		Description: "The owner's cleanup instructions in force: text (empty when there are none) and changed, when they were saved. When newer text waits for the owner's flag, also pending, when it was saved; that text is not in force and is not shown. Follow text, and build any new save on text alone. Read them before cleaning up.",
 		Annotations: readOnly,
-	}, tool(h, "get_instructions", h.getInstructions))
+	}, readTool(h, "get_instructions", h.getInstructions))
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "update_instructions",
 		Description: "Save new cleanup instructions, text being the whole of them, at most 5,000 characters. Only on the owner's word in this conversation or from file_summary's moved_back list. They take effect once the owner flags the message in their mail app; tell them so. Logged, counted and shown in full in the next summary.",
@@ -147,6 +147,26 @@ func tool[In any](h *Handler, name string, body func(context.Context, *session, 
 		}
 		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: text}}}, nil, nil
 	}
+}
+
+// readTool is tool for a tool that changes nothing: its work ends with the HTTP request, so a
+// caller that goes away frees its place in flight, its conversion slot and its helper at once.
+// Tools that change mail finish what they started, whatever the caller does.
+func readTool[In any](h *Handler, name string, body func(context.Context, *session, In) (any, error)) mcp.ToolHandlerFor[In, any] {
+	return tool(h, name, func(ctx context.Context, s *session, in In) (any, error) {
+		ctx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		if s.done != nil {
+			go func() {
+				select {
+				case <-s.done:
+					cancel()
+				case <-ctx.Done():
+				}
+			}()
+		}
+		return body(ctx, s, in)
+	})
 }
 
 // userError is a tool error whose text is for the person as it stands.

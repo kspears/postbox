@@ -442,12 +442,26 @@ func (h *Handler) readConversation(ctx context.Context, s *session, in readArgs)
 	if err != nil {
 		return nil, err
 	}
-	// Bodies newest first, until the total is spent. Each is fetched on a connection of the
-	// pool and turned into text once the connection is back, so a slow body never holds one.
+	if err := h.readBodies(ctx, s, msgs, out.Messages, in); err != nil {
+		return nil, err
+	}
+	return wrapped{out}, nil
+}
+
+// maxConversionTime is the most time one read spends in helpers (see convert): past it, the
+// bodies left are omitted, as past totalLimit, so a sender's thread of bodies that are slow to
+// convert holds a conversion slot and the processor for no longer.
+var maxConversionTime = 20 * time.Second
+
+// readBodies fills in the bodies of msgs, newest first, until the total of characters or of
+// conversion time is spent. Each is fetched on a connection of the pool and turned into text
+// once the connection is back, so a slow body never holds one.
+func (h *Handler) readBodies(ctx context.Context, s *session, msgs []pbmail.Message, out []messageOut, in readArgs) error {
 	total := 0
+	var took time.Duration
 	for i := len(msgs) - 1; i >= 0; i-- {
-		m, o := msgs[i], &out.Messages[i]
-		if total >= totalLimit {
+		m, o := msgs[i], &out[i]
+		if total >= totalLimit || took >= maxConversionTime {
 			o.BodyOmitted = true
 			continue
 		}
@@ -468,14 +482,15 @@ func (h *Handler) readConversation(ctx context.Context, s *session, in readArgs)
 			return err
 		})
 		if err != nil {
-			return nil, err
+			return err
 		}
 		// In a conversation, a reply's quote of earlier messages repeats what the result
 		// already holds; the oldest message keeps its quote, which may be all there is.
 		res, err := convert(ctx, s.mailbox, job{Source: src.Text, HTML: src.HTML, Strip: in.ID != 0 && i > 0, Redact: true})
 		if err != nil {
-			return nil, err
+			return err
 		}
+		took += res.Took
 		if res.Failed {
 			o.Body, o.BodyCut = msgConvertFailed, true
 			total += len([]rune(o.Body))
@@ -495,7 +510,7 @@ func (h *Handler) readConversation(ctx context.Context, s *session, in readArgs)
 		o.Body, o.Truncated = cut(text, in.Offset, min(bodyLimit, totalLimit-total))
 		total += len([]rune(o.Body))
 	}
-	return wrapped{out}, nil
+	return nil
 }
 
 // messageHeaders is a message for a result without its body or unsubscribe offer, every header

@@ -39,6 +39,9 @@ var (
 // only the server starts it.
 const ConvertArg = "--postbox-internal-convert"
 
+// helperArgs are the arguments a helper is started with.
+var helperArgs = []string{ConvertArg}
+
 // maxConversions is how many bodies are turned into text at once across the process, one of
 // them at most for any one mailbox, so a mailbox reading many large bodies leaves the other
 // slot to everyone else.
@@ -61,6 +64,8 @@ type result struct {
 	Cut    bool   `json:"cut,omitempty"`
 	Quote  bool   `json:"quote,omitempty"`
 	Failed bool   `json:"-"`
+	// Took is how long the helper ran.
+	Took time.Duration `json:"-"`
 }
 
 func (j job) run() result {
@@ -81,19 +86,24 @@ var conversions slots
 // maxConversions are. It waits as long as ctx allows; ctx ending stops the helper too. Only
 // ctx's end is an error: a helper that fails gives a result marked Failed.
 func convert(ctx context.Context, mailbox string, j job) (result, error) {
+	if err := ctx.Err(); err != nil {
+		return result{}, err
+	}
 	done, err := conversions.acquire(ctx, mailbox)
 	if err != nil {
 		return result{}, err
 	}
 	defer done()
 	j.MaxHeap = childMaxHeap
+	start := time.Now()
 	r, ok := runHelper(ctx, j)
 	if err := ctx.Err(); err != nil {
 		return result{}, err
 	}
 	if !ok {
-		return result{Failed: true}, nil
+		r = result{Failed: true}
 	}
+	r.Took = time.Since(start)
 	return r, nil
 }
 
@@ -108,7 +118,7 @@ func runHelper(ctx context.Context, j job) (result, bool) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, convertTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, exe, ConvertArg)
+	cmd := exec.CommandContext(ctx, exe, helperArgs...)
 	cmd.Env = []string{}
 	cmd.Stdin = bytes.NewReader(in)
 	cmd.WaitDelay = time.Second
