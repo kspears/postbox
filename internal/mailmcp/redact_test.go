@@ -1,6 +1,7 @@
 package mailmcp
 
 import (
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -160,5 +161,59 @@ func TestRedactLong(t *testing.T) {
 	}
 	if want := "https://h.example/x?[…]" + strings.Repeat(")", 1<<20); got != want {
 		t.Errorf("link: got %q…", got[:40])
+	}
+}
+
+// Links one after another, with no space between, are each a link, credentials and query
+// redacted in each.
+func TestRedactJoinedLinks(t *testing.T) {
+	for in, hidden := range map[string][]string{
+		"[https://example.test](https://user:hunterpw@other.test/x)":               {"hunterpw"},
+		"see https://example.test/a,https://user:hunterpw@other.test/x":            {"hunterpw"},
+		"https://a.example.test/x?t=1https://u:hunter2pw@b.example.test/?c=SECRET": {"hunter2pw", "SECRET"},
+		"(https://example.test/a?t=SECRET1)https://u:hunter3pw@c.example.test":     {"SECRET1", "hunter3pw"},
+	} {
+		got := redact(in)
+		for _, h := range hidden {
+			if strings.Contains(got, h) {
+				t.Errorf("%q: %q shows %q", in, got, h)
+			}
+		}
+	}
+}
+
+// Nothing origin/main's redact hid is shown now: for each input, every run of letters and
+// digits its output left out is left out still. The outputs were recorded from origin/main.
+func TestRedactKeepsWhatMainHid(t *testing.T) {
+	recorded := []struct{ in, main string }{
+		{"[https://example.test](https://user:hunterpw@other.test/x)", "[https://example.test](https://[…]@other.test/x)"},
+		{"see https://example.test/a,https://user:hunterpw@other.test/x", "see https://example.test/a,https://user:hunterpw@other.test/x"},
+		{"Reset: https://bank.example.test/reset?token=abc123&u=9#x.", "Reset: https://bank.example.test/reset?[…]."},
+		{"https://user:hunterpw@example.test/x", "https://[…]@example.test/x"},
+		{"(https://example.test/a?t=SECRET1)", "(https://example.test/a?[…])"},
+		{"[link](https://example.test/a?t=SECRET2)", "[link](https://example.test/a?[…])"},
+		{"<https://example.test/a?t=SECRET3>", "\u003chttps://example.test/a?[…]\u003e"},
+		{"\"https://example.test/a?t=SECRET4\"", "\"https://example.test/a?[…]\""},
+		{"'https://example.test/a?t=SECRET5'", "'https://example.test/a?[…]'"},
+		{"https://example.test/a?t=SE\"CRET6", "https://example.test/a?[…]\"CRET6"},
+		{"https://example.test/a?t=SE'CRET7", "https://example.test/a?[…]'CRET7"},
+		{"https://example.test/a(b)?t=SECRET8", "https://example.test/a(b)?t=SECRET8"},
+		{"https://example.test/magic/aB3dE5fG7hI9jK1lM3nO5pQ/go", "https://example.test/magic/[token]/go"},
+		{"https://a.example.test/?next=https://b.example.test/?token=SECRET9", "https://a.example.test/?[…]"},
+		{"HTTPS://USER:hunter2pw@EXAMPLE.TEST/X", "HTTPS://[…]@EXAMPLE.TEST/X"},
+		{"go https://example.test/a.https://u:hunter3pw@b.example.test/", "go https://example.test/a.https://u:hunter3pw@b.example.test/"},
+		{"https://example.test/x#frag=SECRET10 and https://u:hunter4pw@c.example.test", "https://example.test/x?[…] and https://[…]@c.example.test"},
+		{"http://example.test/a?b=1http://u:hunter5pw@d.example.test/?c=SECRET11", "http://example.test/a?[…]"},
+		{"Your login link: https://example.test/magic/AbCdEfGhIjKlMnOpQrStUv", "Your login link: https://example.test/magic/[token]"},
+		{"Plain https://example.test/blog/how-to-garden-in-winter stays", "Plain https://example.test/blog/how-to-garden-in-winter stays"},
+	}
+	word := regexp.MustCompile(`[A-Za-z0-9]+`)
+	for _, r := range recorded {
+		got := redact(r.in)
+		for _, w := range word.FindAllString(r.in, -1) {
+			if !strings.Contains(r.main, w) && strings.Contains(got, w) {
+				t.Errorf("%q: main hid %q, now %q", r.in, w, got)
+			}
+		}
 	}
 }

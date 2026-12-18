@@ -468,8 +468,10 @@ and drafts keep the original. Redaction is best effort:
 - A link loses its query and fragment, written `?[…]`, and any user name and password, written
   `[…]@`. A link ends only at white space, `<` or `>`, so a bracket, parenthesis or quote,
   single or double, anywhere in it, before the `?` or after, cannot leave part of its query
-  behind. Punctuation after a link, and a closing bracket, parenthesis or quote the link does
-  not open, stay in the text. A path segment of 20 or more characters that mixes letters with at least 3 digits,
+  behind. Each `http://` or `https://` in that run starts a link of its own, so links joined
+  by a bracket or comma (`[a](https://…)`, `a,https://…`) each lose their own user name and
+  query; one inside an earlier link's query goes with that query. Punctuation after a link,
+  and a closing bracket, parenthesis or quote the link does not open, stay in the text. A path segment of 20 or more characters that mixes letters with at least 3 digits,
   or that has no `-`, `_`, `.` or `~` and whose letters are each at least a quarter upper and
   a quarter lower case, becomes `[token]`; a run-together title of short words can match. Unsubscribe reads headers, not body links, so it is unaffected.
 

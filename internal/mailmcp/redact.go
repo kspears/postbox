@@ -16,7 +16,7 @@ func redact(s string) string {
 	if s == "" {
 		return s
 	}
-	s = reURL.ReplaceAllStringFunc(s, redactURL)
+	s = reURL.ReplaceAllStringFunc(s, redactLinks)
 	s, dates := setDatesAside(s)
 	s = reSSN.ReplaceAllString(s, "[ssn]")
 	s = reDigits.ReplaceAllStringFunc(s, redactNumber)
@@ -91,6 +91,8 @@ var (
 	// reURL finds a link: it runs to white space, "<" or ">", so a bracket or quote inside it
 	// cannot leave part of its query behind. redactURL gives back what closes around it.
 	reURL = regexp.MustCompile(`(?i)\bhttps?://[^\s<>]+`)
+	// reScheme finds where a link starts within what reURL found.
+	reScheme = regexp.MustCompile(`(?i)https?://`)
 	reSSN = regexp.MustCompile(`\b\d{3}-\d{2}-\d{4}\b`)
 	// reDate finds a date with a four-digit year, written year first (2026-12-11) or day or month
 	// first (11-12-2026), and the time after it, if any (07:15, 7:15:37.123).
@@ -211,27 +213,39 @@ func luhn(digits string) bool {
 	return sum%10 == 0
 }
 
+// redactLinks redacts what reURL found, which may hold links one after another with nothing
+// between to end the first ("[a](https://…)", "a,https://…"): each scheme starts a link of its
+// own, redacted alone, so a later one's user name or query is never taken for the path of
+// the one before. A link inside an earlier one's query is part of that query, dropped with it
+// but for what closes around it.
+func redactLinks(s string) string {
+	starts := reScheme.FindAllStringIndex(s, -1)
+	if len(starts) <= 1 {
+		return redactURL(s)
+	}
+	var b strings.Builder
+	query := false
+	for i, at := range starts {
+		end := len(s)
+		if i+1 < len(starts) {
+			end = starts[i+1][0]
+		}
+		link, trail := splitTrail(s[at[0]:end])
+		if query {
+			b.WriteString(trail)
+			continue
+		}
+		query = strings.ContainsAny(link, "?#")
+		b.WriteString(redactURL(link) + trail)
+	}
+	return b.String()
+}
+
 // redactURL drops a link's query and fragment, where sign-in, reset and tracking tokens live,
 // and masks path segments that look like tokens. The scheme, host and the rest of the path stay,
 // so the link still says where it goes.
 func redactURL(u string) string {
-	// Trailing punctuation belongs to the sentence, not the link, and so does a closing
-	// bracket or quote the link does not open.
-	var count [256]int
-	for i := range len(u) {
-		count[u[i]]++
-	}
-	end := len(u)
-	for ; end > 0; end-- {
-		c := u[end-1]
-		unopened := c == ')' && count['('] < count[')'] || c == ']' && count['['] < count[']'] ||
-			(c == '\'' || c == '"') && count[c]%2 == 1
-		if !unopened && !strings.ContainsRune(".,;:!?", rune(c)) {
-			break
-		}
-		count[c]--
-	}
-	u, trail := u[:end], u[end:]
+	u, trail := splitTrail(u)
 	cut := false
 	if i := strings.IndexAny(u, "?#"); i >= 0 {
 		u, cut = u[:i], true
@@ -255,6 +269,26 @@ func redactURL(u string) string {
 		out += "?[…]"
 	}
 	return out + trail
+}
+
+// splitTrail splits off the end of u that belongs to the sentence, not the link: trailing
+// punctuation, and a closing bracket or quote the link does not open.
+func splitTrail(u string) (link, trail string) {
+	var count [256]int
+	for i := range len(u) {
+		count[u[i]]++
+	}
+	end := len(u)
+	for ; end > 0; end-- {
+		c := u[end-1]
+		unopened := c == ')' && count['('] < count[')'] || c == ']' && count['['] < count[']'] ||
+			(c == '\'' || c == '"') && count[c]%2 == 1
+		if !unopened && !strings.ContainsRune(".,;:!?", rune(c)) {
+			break
+		}
+		count[c]--
+	}
+	return u[:end], u[end:]
 }
 
 // looksLikeToken reports whether a path segment is long and either mixes letters with digits or,
