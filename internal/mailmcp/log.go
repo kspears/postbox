@@ -114,6 +114,7 @@ func entryOut(e entry) entry {
 	e.Subject = subjectOut(e.Subject)
 	e.Sender = clip(e.Sender, maxName+maxEmail+3)
 	e.Reason = clip(e.Reason, maxLogReason)
+	e.MessageID = clip(e.MessageID, maxMessageID)
 	return e
 }
 

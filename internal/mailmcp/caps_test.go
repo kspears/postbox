@@ -122,11 +122,13 @@ func TestDraftEntryCaps(t *testing.T) {
 		t.Errorf("a log line is %d bytes", len(line))
 	}
 
-	old := entry{Subject: m.Subject, Sender: m.To[0].Email, Reason: "to " + strings.Repeat("x", 100_000)}
+	old := entry{Subject: m.Subject, Sender: m.To[0].Email, Reason: "to " + strings.Repeat("x", 100_000),
+		MessageID: strings.Repeat("i", 100_000) + "@example.test"}
 	got := entryOut(old)
 	if !strings.HasSuffix(got.Reason, cutMark) || utf8.RuneCountInString(got.Reason) > maxLogReason+3 ||
-		!strings.HasSuffix(got.Subject, cutMark) || !strings.HasSuffix(got.Sender, cutMark) {
-		t.Errorf("activity: reason %d, subject %d, sender %d", len(got.Reason), len(got.Subject), len(got.Sender))
+		!strings.HasSuffix(got.Subject, cutMark) || !strings.HasSuffix(got.Sender, cutMark) ||
+		!strings.HasSuffix(got.MessageID, cutMark) || utf8.RuneCountInString(got.MessageID) > maxMessageID+3 {
+		t.Errorf("activity: reason %d, subject %d, sender %d, message id %d", len(got.Reason), len(got.Subject), len(got.Sender), len(got.MessageID))
 	}
 	if short := entryOut(entry{Reason: msgServerAbsent}); short.Reason != msgServerAbsent {
 		t.Errorf("a short reason changed: %q", short.Reason)
