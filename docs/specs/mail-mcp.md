@@ -231,8 +231,10 @@ All new:
 - `POST /mcp/<mailbox address>` speaks MCP over Streamable HTTP, stateless: no session, no
   server-initiated stream. Other methods on that path answer 405. A request body is at most
   512 KiB, which holds the largest call `save_draft` can make even with every character
-  written as a JSON escape, and the request line and headers together at most 16 KiB. A larger
-  body is HTTP 413, larger headers HTTP 431.
+  written as a JSON escape, and the request line and headers together at most 16 KiB on a
+  connection's first request; a later request on a kept-alive connection may pass that by up
+  to 4 KiB, which Go's HTTP server counts toward the request before. A larger body is HTTP
+  413, larger headers HTTP 431.
 - A request carries one JSON-RPC message. A body that is not one JSON object, a batch
   (`[...]`) above all, is HTTP 400 with the body "Send one JSON-RPC message per request:
   batches are not accepted." The SDK would otherwise run a batch's calls at once whenever the
