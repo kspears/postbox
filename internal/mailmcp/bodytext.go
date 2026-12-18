@@ -2,6 +2,7 @@ package mailmcp
 
 import (
 	"context"
+	"slices"
 	"strings"
 
 	nethtml "golang.org/x/net/html"
@@ -80,48 +81,47 @@ func bodyText(source string, html bool) (text string, cut bool) {
 }
 
 // unhideAttribute rewrites every element with the hidden attribute to carry display:none in its
-// style instead.
+// style instead. It goes over the tags once and builds no tree, since it runs on mail before
+// compose's work budget (see compose.VisibleText); every other byte stays as it was.
 func unhideAttribute(doc string) string {
-	root, err := nethtml.Parse(strings.NewReader(doc))
-	if err != nil {
-		return doc
-	}
+	var b strings.Builder
 	found := false
-	var walk func(*nethtml.Node)
-	walk = func(n *nethtml.Node) {
-		if n.Type == nethtml.ElementNode {
-			for i, a := range n.Attr {
-				if strings.EqualFold(a.Key, "hidden") {
-					n.Attr = append(n.Attr[:i], n.Attr[i+1:]...)
-					setStyle(n)
-					found = true
-					break
-				}
+	z := nethtml.NewTokenizer(strings.NewReader(doc))
+	for {
+		tt := z.Next()
+		if tt == nethtml.ErrorToken {
+			break
+		}
+		raw := string(z.Raw()) // before Token, which lowers the tag name in place
+		if tt == nethtml.StartTagToken || tt == nethtml.SelfClosingTagToken {
+			if t := z.Token(); unhide(&t) {
+				found = true
+				raw = t.String()
 			}
 		}
-		for c := n.FirstChild; c != nil; c = c.NextSibling {
-			walk(c)
-		}
+		b.WriteString(raw)
 	}
-	walk(root)
 	if !found {
-		return doc
-	}
-	var b strings.Builder
-	if err := nethtml.Render(&b, root); err != nil {
 		return doc
 	}
 	return b.String()
 }
 
-func setStyle(n *nethtml.Node) {
-	for i, a := range n.Attr {
-		if strings.EqualFold(a.Key, "style") {
-			n.Attr[i].Val = "display:none;" + a.Val
-			return
+// unhide moves t's hidden attribute, if it has one, into its style as display:none.
+func unhide(t *nethtml.Token) bool {
+	i := slices.IndexFunc(t.Attr, func(a nethtml.Attribute) bool { return a.Key == "hidden" })
+	if i < 0 {
+		return false
+	}
+	t.Attr = append(t.Attr[:i:i], t.Attr[i+1:]...)
+	for i, a := range t.Attr {
+		if a.Key == "style" {
+			t.Attr[i].Val = "display:none;" + a.Val
+			return true
 		}
 	}
-	n.Attr = append(n.Attr, nethtml.Attribute{Key: "style", Val: "display:none"})
+	t.Attr = append(t.Attr, nethtml.Attribute{Key: "style", Val: "display:none"})
+	return true
 }
 
 // cut returns text from character offset on, at most limit characters, and whether more

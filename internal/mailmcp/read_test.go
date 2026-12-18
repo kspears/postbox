@@ -1,6 +1,8 @@
 package mailmcp
 
 import (
+	"fmt"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -28,6 +30,35 @@ func TestBodyTextDropsHiddenText(t *testing.T) {
 		if strings.Contains(got, s) {
 			t.Errorf("%q left in %q", s, got)
 		}
+	}
+}
+
+// The hidden attribute becomes display:none in one pass over the tags, building no tree, so it
+// costs the same whatever the document's shape; the rest of the document is left as it was.
+func TestUnhideAttribute(t *testing.T) {
+	for in, want := range map[string]string{
+		`<p hidden>a</p>`:                       `<p style="display:none">a</p>`,
+		`<P HIDDEN style="color:red">b</P>`:     `<p style="display:none;color:red">b</P>`,
+		`<style>a>b{}</style><div hidden="">c`:  `<style>a>b{}</style><div style="display:none">c`,
+		`<p class=hidden>not hidden &amp; kept`: `<p class=hidden>not hidden &amp; kept`,
+	} {
+		if got := unhideAttribute(in); got != want {
+			t.Errorf("unhideAttribute(%q)\n got  %q\n want %q", in, got, want)
+		}
+	}
+	var b strings.Builder
+	b.WriteString("<p hidden>")
+	for i := range 400 {
+		fmt.Fprintf(&b, "<font color=%d>", i)
+	}
+	b.WriteString(strings.Repeat("</p><p>x", 20_000))
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	unhideAttribute(b.String())
+	runtime.ReadMemStats(&after)
+	if mem := after.TotalAlloc - before.TotalAlloc; mem > 50<<20 {
+		t.Errorf("allocated %d MB for %d KB", mem>>20, b.Len()>>10)
 	}
 }
 
