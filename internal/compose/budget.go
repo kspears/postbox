@@ -82,6 +82,14 @@ type tally struct {
 	work               int
 }
 
+// weight is how many of c open formatting elements with key the parser's list can hold.
+func weight(key string, c int) int {
+	if key == "a" {
+		return min(c, 1)
+	}
+	return min(c, 3)
+}
+
 func (t tally) over() bool {
 	return t.elements > maxElements || t.attrs > maxAttributes || t.style > maxStyleBytes ||
 		t.copies > maxCopies || t.work > maxListWork
@@ -116,12 +124,6 @@ func budget(doc string) (out string, cut bool, t tally) {
 		count                = map[string]int{}
 		stacks               = map[string][]open{}
 	)
-	weight := func(key string, c int) int {
-		if key == "a" {
-			return min(c, 1)
-		}
-		return min(c, 3)
-	}
 	adoption := func(tag string) {
 		if s := stacks[tag]; len(s) > 0 && block > s[0].block {
 			t.copies += 32
@@ -151,8 +153,12 @@ func budget(doc string) (out string, cut bool, t tally) {
 		case nethtml.StartTagToken, nethtml.SelfClosingTagToken:
 			name, more := z.TagName()
 			tag := string(name)
+			// The Noah's Ark key, the name and attributes; every a shares one.
+			keyed := formatting[tag] && tag != "a"
 			var key strings.Builder
-			key.WriteString(tag)
+			if keyed {
+				key.WriteString(tag)
+			}
 			k := 0
 			for more {
 				var akey, val []byte
@@ -161,36 +167,39 @@ func budget(doc string) (out string, cut bool, t tally) {
 				if string(akey) == "style" {
 					t.style += len(val)
 				}
-				key.WriteByte(0)
-				key.Write(akey)
-				key.WriteByte(0)
-				key.Write(val)
+				if keyed {
+					key.WriteByte(0)
+					key.Write(akey)
+					key.WriteByte(0)
+					key.Write(val)
+				}
 			}
 			t.elements++
 			t.attrs += k
 			t.work += active
+			q := quiet[tag]
 			// A tag that is not quiet may take elements off the stack and copy them back itself
 			// (button, a, nobr).
-			if (dirty || !quiet[tag]) && !structural[tag] {
+			if (dirty || !q) && !structural[tag] {
 				t.copies += active
 			}
-			dirty = !quiet[tag]
+			dirty = !q
 			if tag == "a" || tag == "nobr" {
 				adoption(tag)
 			}
 			if fences[tag] {
 				fence++
 			}
-			if !quiet[tag] {
+			if !q {
 				block++
 			}
 			inStyle = inStyle || tag == "style"
 			if formatting[tag] {
 				t.formatting++
 				t.work += active * (k + 1) // the Noah's Ark comparison
-				kk := key.String()
-				if tag == "a" {
-					kk = "a"
+				kk := tag
+				if keyed {
+					kk = key.String()
 				}
 				stacks[tag] = append(stacks[tag], open{kk, fence, block})
 				active += weight(kk, count[kk]+1) - weight(kk, count[kk])

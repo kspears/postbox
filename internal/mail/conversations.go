@@ -207,7 +207,7 @@ func (c *Conn) summarise(threads [][]imap.UID) ([]Conversation, error) {
 
 	// Each batch is reduced to the conversation before the next is read: the participants,
 	// found in linear time, the first message's subject, and the latest message's structure.
-	latest := make([]*imapclient.FetchMessageBuffer, len(convs))
+	var withText []*imapclient.FetchMessageBuffer
 	seen := make([]map[string]bool, len(convs))
 	err = c.headlines(order, stamps, false, func(h headline) {
 		i := owner[h.uid]
@@ -236,19 +236,13 @@ func (c *Conn) summarise(threads [][]imap.UID) ([]Conversation, error) {
 			conv.Subject = h.subject
 		}
 		if h.uid == conv.UIDs[len(conv.UIDs)-1] {
-			latest[i] = &imapclient.FetchMessageBuffer{UID: h.uid, BodyStructure: h.structure}
+			withText = append(withText, &imapclient.FetchMessageBuffer{UID: h.uid, BodyStructure: h.structure})
 		}
 	})
 	if err != nil {
 		return nil, err
 	}
 
-	var withText []*imapclient.FetchMessageBuffer
-	for _, l := range latest {
-		if l != nil {
-			withText = append(withText, l)
-		}
-	}
 	snippets, err := c.snippets(withText)
 	if err != nil {
 		return nil, err

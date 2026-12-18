@@ -176,14 +176,8 @@ func (c *Conn) headlineBatch(uids []imap.UID, stamps map[imap.UID]stamp, recipie
 			return nil, err
 		}
 		for _, b := range bufs {
-			h := headline{uid: b.UID, structure: b.BodyStructure}
-			h.subject, h.messageID, h.date = shortHeadline(b.FindBodySection(sShort))
-			h.from, h.fromCut = addressField(b.FindBodySection(sFrom), "From")
-			if recipients {
-				h.to, h.toCut = addressField(b.FindBodySection(sTo), "To")
-				h.cc, h.ccCut = addressField(b.FindBodySection(sCc), "Cc")
-			}
-			out[b.UID] = h
+			out[b.UID] = readHeadline(b.UID, b.BodyStructure, recipients,
+				b.FindBodySection(sShort), b.FindBodySection(sFrom), b.FindBodySection(sTo), b.FindBodySection(sCc))
 		}
 	}
 	if len(long) > 0 {
@@ -194,17 +188,23 @@ func (c *Conn) headlineBatch(uids []imap.UID, stamps map[imap.UID]stamp, recipie
 		}
 		for _, b := range bufs {
 			raw := b.FindBodySection(start)
-			h := headline{uid: b.UID, structure: b.BodyStructure}
-			h.subject, h.messageID, h.date = shortHeadline(raw)
-			h.from, h.fromCut = addressField(raw, "From")
-			if recipients {
-				h.to, h.toCut = addressField(raw, "To")
-				h.cc, h.ccCut = addressField(raw, "Cc")
-			}
-			out[b.UID] = h
+			out[b.UID] = readHeadline(b.UID, b.BodyStructure, recipients, raw, raw, raw, raw)
 		}
 	}
 	return out, nil
+}
+
+// readHeadline reads a headline from raw header fields: the subject, Message-ID and date from
+// short, and each address list from its own. To and Cc are read only for recipients.
+func readHeadline(uid imap.UID, structure imap.BodyStructure, recipients bool, short, from, to, cc []byte) headline {
+	h := headline{uid: uid, structure: structure}
+	h.subject, h.messageID, h.date = shortHeadline(short)
+	h.from, h.fromCut = addressField(from, "From")
+	if recipients {
+		h.to, h.toCut = addressField(to, "To")
+		h.cc, h.ccCut = addressField(cc, "Cc")
+	}
+	return h
 }
 
 // field is one header field, unfolded as the mail server does for ENVELOPE: line breaks
@@ -281,7 +281,8 @@ func shortHeadline(raw []byte) (subject, messageID string, date time.Time) {
 			d = f.value
 		}
 	}
-	if cut != nil && strings.EqualFold(cut.name, "Subject") {
+	subjCut := cut != nil && strings.EqualFold(cut.name, "Subject")
+	if subjCut {
 		v := cut.value
 		if i := strings.LastIndexByte(v, ' '); i >= 0 {
 			v = v[:i]
@@ -289,7 +290,7 @@ func shortHeadline(raw []byte) (subject, messageID string, date time.Time) {
 		subj = strings.TrimSpace(v)
 	}
 	subject = strings.TrimSpace(decodeWords(subj))
-	if cut != nil && strings.EqualFold(cut.name, "Subject") {
+	if subjCut {
 		subject += CutMark
 	}
 	if id != "" {
@@ -343,18 +344,14 @@ func parseAddresses(v string) []imap.Address {
 	}
 	out := make([]imap.Address, 0, len(list))
 	for _, a := range list {
-		box, host, _ := cutLast(a.Address, "@")
+		box, host := a.Address, ""
+		if i := strings.LastIndexByte(box, '@'); i >= 0 {
+			box, host = box[:i], box[i+1:]
+		}
 		// The server gives the domain in lower case, and the mailbox as written.
 		out = append(out, imap.Address{Name: a.Name, Mailbox: box, Host: strings.ToLower(host)})
 	}
 	return out
-}
-
-func cutLast(s, sep string) (before, after string, found bool) {
-	if i := strings.LastIndex(s, sep); i >= 0 {
-		return s[:i], s[i+len(sep):], true
-	}
-	return s, "", false
 }
 
 // splitList splits an address list at the commas outside quotes, comments and angle brackets.
