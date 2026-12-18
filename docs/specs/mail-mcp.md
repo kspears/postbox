@@ -229,7 +229,8 @@ All new:
 - `POST /mcp/<mailbox address>` speaks MCP over Streamable HTTP, stateless: no session, no
   server-initiated stream. Other methods on that path answer 405. A request body is at most
   512 KiB, which holds the largest call `save_draft` can make even with every character
-  written as a JSON escape, and request headers at most 16 KiB. A larger body is HTTP 413.
+  written as a JSON escape, and the request line and headers together at most 16 KiB. A larger
+  body is HTTP 413, larger headers HTTP 431.
 - A request carries one JSON-RPC message. A body that is not one JSON object, a batch
   (`[...]`) above all, is HTTP 400 with the body "Send one JSON-RPC message per request:
   batches are not accepted." The SDK would otherwise run a batch's calls at once whenever the
@@ -390,7 +391,7 @@ and `body`.
   where it passes it; its text ends in "[The rest of this message is too complex to read
   here.]" and it is marked `body_cut`. A newsletter of the largest size read here, written
   with every element styled and old templates' open fonts, uses under half of each budget.
-- A body the HTML parser refuses, nested over 512 elements deep, has that line alone. A body
+- A body the HTML parser refuses, nested over 512 elements deep, is that line alone. A body
   whose transfer encoding (base64 or quoted-printable) breaks part-way is read up to the fault
   and ends in "[The rest of this message could not be decoded.]". Both are marked `body_cut`;
   when several apply, the line names the one that cuts the text first. Webmail shows such
@@ -426,10 +427,10 @@ and drafts keep the original. Redaction is best effort:
   counts as a date. A number of 8 digits or fewer beside a date is therefore shown, as it
   would be anywhere else away from a code word.
 - A link loses its query and fragment, written `?[…]`, and any user name and password, written
-  `[…]@`. A link ends only at white space, `<`, `>` or `"`, so a bracket, parenthesis or
-  quote anywhere in it, before the `?` or after, cannot leave part of its query behind.
-  Punctuation after a link, and a closing bracket, parenthesis or quote the link does not
-  open, stay in the text. A path segment of 20 or more characters that mixes letters with at least 3 digits,
+  `[…]@`. A link ends only at white space, `<` or `>`, so a bracket, parenthesis or quote,
+  single or double, anywhere in it, before the `?` or after, cannot leave part of its query
+  behind. Punctuation after a link, and a closing bracket, parenthesis or quote the link does
+  not open, stay in the text. A path segment of 20 or more characters that mixes letters with at least 3 digits,
   or that has no `-`, `_`, `.` or `~` and whose letters are each at least a quarter upper and
   a quarter lower case, becomes `[token]`; a run-together title of short words can match. Unsubscribe reads headers, not body links, so it is unaffected.
 
@@ -781,7 +782,8 @@ Untrusted mail:
   could not do that because of an internal error. Check activity before trying a change
   again." and the server goes on serving every mailbox. Its locks are released, the mail
   server connection it was using is closed rather than reused, and the process log line holds
-  no mail content.
+  no mail content but what a Go runtime error's own text may carry: a length or an index,
+  which mail can decide.
 - The server cannot stop a Claude session's other tools from passing on what it read. The
   README says to give an unattended task the mail connectors only.
 

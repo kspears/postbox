@@ -48,7 +48,11 @@ func TestRedact(t *testing.T) {
 		{"Account 5544-2012-01-15-9876", "Account [number ••9876]"},
 		{"Ref 12-11-10-2026-4455", "Ref [number ••4455]"},
 		{"Odd \uE000 2026-12-11 07 text", "Odd \uE000 [number ••1107] text"},
-		// A query ends at white space, <, > or a double quote, whatever comes before.
+		// A query ends at white space, < or >, whatever comes before; a quote, single or double,
+		// is part of it unless it closes around the link.
+		{`Go https://h.example/in?t=SE"CRETxyz now`, "Go https://h.example/in?[…] now"},
+		{`Go "https://h.example/in?t=S3CRETxyz" now`, `Go "https://h.example/in?[…]" now`},
+		{`Go https://x.example/a"1?token=S3CRETxyz now`, `Go https://x.example/a"1?[…] now`},
 		{"Reset https://h.example/reset?user[email]=a&user[token]=S3CRETxyz now", "Reset https://h.example/reset?[…] now"},
 		{"Go https://h.example/in?next=(home)&token=S3CRETxyz now", "Go https://h.example/in?[…] now"},
 		{"Go https://h.example/in#t='S3CRETxyz' now", "Go https://h.example/in?[…] now"},

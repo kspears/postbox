@@ -88,10 +88,9 @@ func putDatesBack(s string, dates []string) string {
 }
 
 var (
-	// reURL finds a link: it runs to white space, "<", ">" or a double quote, so a bracket or
-	// quote inside it cannot leave part of its query behind. redactURL gives back what closes
-	// around it.
-	reURL = regexp.MustCompile(`(?i)\bhttps?://[^\s<>"]+`)
+	// reURL finds a link: it runs to white space, "<" or ">", so a bracket or quote inside it
+	// cannot leave part of its query behind. redactURL gives back what closes around it.
+	reURL = regexp.MustCompile(`(?i)\bhttps?://[^\s<>]+`)
 	reSSN = regexp.MustCompile(`\b\d{3}-\d{2}-\d{4}\b`)
 	// reDate finds a date with a four-digit year, written year first (2026-12-11) or day or month
 	// first (11-12-2026), and the time after it, if any (07:15, 7:15:37.123).
@@ -226,7 +225,7 @@ func redactURL(u string) string {
 	for ; end > 0; end-- {
 		c := u[end-1]
 		unopened := c == ')' && count['('] < count[')'] || c == ']' && count['['] < count[']'] ||
-			c == '\'' && count['\'']%2 == 1
+			(c == '\'' || c == '"') && count[c]%2 == 1
 		if !unopened && !strings.ContainsRune(".,;:!?", rune(c)) {
 			break
 		}
