@@ -260,9 +260,7 @@ func (c *Conn) summarise(threads [][]imap.UID) ([]Conversation, error) {
 	}
 	for i := range convs {
 		convs[i].Snippet = snippets[convs[i].UIDs[len(convs[i].UIDs)-1]]
-		if more[i] {
-			convs[i].Participants = append(convs[i].Participants, Person{Name: CutMark})
-		}
+		convs[i].Participants = cutList(convs[i].Participants, more[i])
 	}
 	return convs, nil
 }

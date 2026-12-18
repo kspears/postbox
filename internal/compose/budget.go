@@ -254,8 +254,8 @@ func settle(root *nethtml.Node, nonce string, n int) []*nethtml.Node {
 		}
 		for c := x.FirstChild; c != nil; {
 			next := c.NextSibling
-			if j := -1; c.Type == nethtml.CommentNode {
-				if j = index(c.Data); j >= 0 {
+			if c.Type == nethtml.CommentNode {
+				if j := index(c.Data); j >= 0 {
 					found[j] = x
 					x.RemoveChild(c)
 					// Text the mark split is one text again.

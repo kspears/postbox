@@ -170,7 +170,6 @@ func watchHeap(limit uint64) {
 
 // slots holds the conversions running: at most maxConversions, one per mailbox.
 type slots struct {
-	once      sync.Once
 	all       chan struct{}
 	mu        sync.Mutex
 	mailboxes map[string]*mailboxSlot
@@ -184,10 +183,10 @@ type mailboxSlot struct {
 
 // acquire waits for a slot for mailbox, as long as ctx allows, and returns its release.
 func (s *slots) acquire(ctx context.Context, mailbox string) (func(), error) {
-	s.once.Do(func() { s.all = make(chan struct{}, maxConversions) })
 	s.mu.Lock()
 	if s.mailboxes == nil {
 		s.mailboxes = map[string]*mailboxSlot{}
+		s.all = make(chan struct{}, maxConversions)
 	}
 	m := s.mailboxes[mailbox]
 	if m == nil {
