@@ -137,7 +137,9 @@ func (c *Conn) Dated(folder string, uids []imap.UID) (map[imap.UID]time.Time, er
 }
 
 // Headers returns the named header fields of each of uids in folder, in the order the message
-// gives them, without marking anything read. A UID that is gone is left out.
+// gives them, without marking anything read. A UID that is gone is left out, and so is one whose
+// header is longer than maxFilteredHeader (see headlines). The fields are read up to
+// maxEnvelopeBytes, and a field that limit cut is left out.
 func (c *Conn) Headers(folder string, uids []imap.UID, names ...string) (map[imap.UID]textproto.MIMEHeader, error) {
 	out := map[imap.UID]textproto.MIMEHeader{}
 	if len(uids) == 0 {
@@ -146,13 +148,26 @@ func (c *Conn) Headers(folder string, uids []imap.UID, names ...string) (map[ima
 	if _, err := c.Client.Select(folder, nil).Wait(); err != nil {
 		return nil, err
 	}
-	section := &imap.FetchItemBodySection{Specifier: imap.PartSpecifierHeader, HeaderFields: names, Peek: true}
-	msgs, err := c.Client.Fetch(imap.UIDSetNum(uids...), &imap.FetchOptions{UID: true, BodySection: []*imap.FetchItemBodySection{section}}).Collect()
+	stamps, err := c.stamps(uids)
+	if err != nil {
+		return nil, err
+	}
+	var safe []imap.UID
+	for uid, s := range stamps {
+		if s.header <= maxFilteredHeader {
+			safe = append(safe, uid)
+		}
+	}
+	if len(safe) == 0 {
+		return out, nil
+	}
+	section := headerPart(0, maxEnvelopeBytes, names...)
+	msgs, err := c.Client.Fetch(imap.UIDSetNum(safe...), &imap.FetchOptions{UID: true, BodySection: []*imap.FetchItemBodySection{section}}).Collect()
 	if err != nil {
 		return nil, err
 	}
 	for _, m := range msgs {
-		h, err := textproto.NewReader(bufio.NewReader(bytes.NewReader(m.FindBodySection(section)))).ReadMIMEHeader()
+		h, err := textproto.NewReader(bufio.NewReader(bytes.NewReader(wholeFields(m.FindBodySection(section))))).ReadMIMEHeader()
 		if err != nil && len(h) == 0 {
 			continue
 		}

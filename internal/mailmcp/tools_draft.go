@@ -143,6 +143,9 @@ func (h *Handler) replyDraft(ctx context.Context, s *session, ref replyRef, all 
 		src, err = c.BodySource(ref.Folder, ref.UID, maxSourceBytes, replyHeaders...)
 		return err
 	})
+	if err == nil && src.HeaderCut {
+		return nil, false, userError(fmt.Sprintf("Message %d in %s has a header too long to reply to.", ref.UID, ref.Folder))
+	}
 	if errors.Is(err, pbmail.ErrNotFound) || err == nil && src.Header == nil {
 		return nil, false, userError(fmt.Sprintf("No message %d in %s.", ref.UID, ref.Folder))
 	}

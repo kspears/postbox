@@ -159,8 +159,11 @@ func (m Message) MessageID() string { return m.messageID }
 type Source struct {
 	// Header holds the header fields asked for, as the message has them.
 	Header []byte
-	Text   string // decoded to UTF-8
-	HTML   bool
+	// HeaderCut reports that the header, or the fields asked for, are too long to read whole
+	// (see headlines), so Header is nil.
+	HeaderCut bool
+	Text      string // decoded to UTF-8
+	HTML      bool
 	// Truncated reports that the part is longer than the limit asked for, so Text is its start.
 	Truncated bool
 	// Damaged reports that the part's transfer encoding is malformed, so Text is what came
@@ -172,24 +175,37 @@ type Source struct {
 // without the rest of the message: attachments are never read. It reads at most limit bytes of
 // the part, and keeps at most limit bytes of its decoded text, cut on a character boundary. It
 // never marks the message read, and reports ErrNotFound when the message is gone; a message
-// with no body part has empty text.
+// with no body part has empty text. The fields are read only from a header no longer than
+// maxFilteredHeader, and returned only when they are whole within maxEnvelopeBytes; otherwise
+// HeaderCut is set (see headlines).
 func (c *Conn) BodySource(folder string, uid imap.UID, limit int, header ...string) (Source, error) {
 	l, err := c.bodyLayout(folder, uid)
 	if err != nil {
 		return Source{}, err
 	}
+	var src Source
 	var sections []*imap.FetchItemBodySection
 	var head, body *imap.FetchItemBodySection
 	if len(header) > 0 {
-		head = &imap.FetchItemBodySection{Specifier: imap.PartSpecifierHeader, HeaderFields: header, Peek: true}
-		sections = append(sections, head)
+		stamps, err := c.stamps([]imap.UID{uid})
+		if err != nil {
+			return Source{}, err
+		}
+		s, ok := stamps[uid]
+		if !ok {
+			return Source{}, ErrNotFound
+		}
+		if src.HeaderCut = s.header > maxFilteredHeader; !src.HeaderCut {
+			head = headerPart(0, maxEnvelopeBytes, header...)
+			sections = append(sections, head)
+		}
 	}
 	if l.bodyPart != nil {
 		body = section(l.body, int64(limit)+1) // one byte more shows whether there is more
 		sections = append(sections, body)
 	}
 	if len(sections) == 0 {
-		return Source{}, nil
+		return src, nil
 	}
 	bufs, err := c.Fetch(imap.UIDSetNum(uid), &imap.FetchOptions{UID: true, BodySection: sections}).Collect()
 	if err != nil {
@@ -198,9 +214,11 @@ func (c *Conn) BodySource(folder string, uid imap.UID, limit int, header ...stri
 	if len(bufs) == 0 {
 		return Source{}, ErrNotFound
 	}
-	var src Source
 	if head != nil {
 		src.Header = bufs[0].FindBodySection(head)
+		if len(src.Header) >= maxEnvelopeBytes {
+			src.Header, src.HeaderCut = nil, true
+		}
 	}
 	if body == nil {
 		return src, nil

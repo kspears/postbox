@@ -194,37 +194,52 @@ func (c *Conn) Conversation(folder string, id imap.UID, sent string) ([]Message,
 	return msgs, nil
 }
 
-// messages fetches the headers and structure of uids in the open folder.
+// messages fetches the headers and structure of uids in the open folder, in batches (see
+// headlines), in the order of their UIDs.
 func (c *Conn) messages(folder string, uids []imap.UID) ([]Message, error) {
-	bufs, err := c.Fetch(imap.UIDSetNum(uids...), &imap.FetchOptions{
-		UID: true, Flags: true, Envelope: true, InternalDate: true,
-		BodyStructure: &imap.FetchItemBodyStructure{Extended: true},
-	}).Collect()
+	stamps, err := c.stamps(uids)
 	if err != nil {
 		return nil, err
 	}
-	msgs := make([]Message, 0, len(bufs))
-	for _, b := range bufs {
-		l := plan(b.BodyStructure)
+	order := make([]imap.UID, 0, len(stamps))
+	for uid := range stamps {
+		order = append(order, uid)
+	}
+	slices.Sort(order)
+	msgs := make([]Message, 0, len(order))
+	err = c.headlines(order, stamps, true, func(h headline) {
+		s := stamps[h.uid]
+		l := plan(h.structure)
 		m := Message{
-			Folder: folder, UID: b.UID, Date: b.InternalDate,
-			Unread:      !slices.Contains(b.Flags, imap.FlagSeen),
-			Flagged:     slices.Contains(b.Flags, imap.FlagFlagged),
+			Folder: folder, UID: h.uid, Date: s.arrived,
+			Unread:      !slices.Contains(s.flags, imap.FlagSeen),
+			Flagged:     slices.Contains(s.flags, imap.FlagFlagged),
 			HasBody:     l.bodyPart != nil,
 			Attachments: l.attachments,
-			Flags:       b.Flags,
-			From:        []Person{}, To: []Person{}, Cc: []Person{},
+			Flags:       s.flags,
+			From:        cutList(people(h.from), h.fromCut),
+			To:          cutList(people(h.to), h.toCut),
+			Cc:          cutList(people(h.cc), h.ccCut),
+			Subject:     h.subject,
+			messageID:   h.messageID,
 		}
-		if e := b.Envelope; e != nil {
-			m.From, m.To, m.Cc = people(e.From), people(e.To), people(e.Cc)
-			m.Subject, m.messageID = e.Subject, e.MessageID
-			if !e.Date.IsZero() {
-				m.Date = e.Date
-			}
+		if !h.date.IsZero() {
+			m.Date = h.date
 		}
 		msgs = append(msgs, m)
+	})
+	if err != nil {
+		return nil, err
 	}
 	return msgs, nil
+}
+
+// cutList ends a list that a limit cut short in a person named CutMark.
+func cutList(ps []Person, cut bool) []Person {
+	if cut {
+		return append(ps, Person{Name: CutMark})
+	}
+	return ps
 }
 
 func people(addrs []imap.Address) []Person {

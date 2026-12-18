@@ -15,6 +15,7 @@ import (
 	"github.com/emersion/go-imap/v2"
 
 	"github.com/kspears/postbox/internal/clock"
+	"github.com/kspears/postbox/internal/compose"
 	pbmail "github.com/kspears/postbox/internal/mail"
 	"github.com/kspears/postbox/internal/mail/mailtest"
 )
@@ -44,9 +45,11 @@ func scriptedHandler(t *testing.T, html, messageID string) *Handler {
 				`ENVELOPE ("Wed, 16 Dec 2026 10:00:00 +0000" "Long news" (("Alice" NIL "alice" "example.test")) NIL NIL ` +
 				`(("Bob" NIL "bob" "example.test")) NIL NIL NIL "<` + messageID + `>") BODYSTRUCTURE ` + structure + ")\r\n" +
 				tag + " OK done\r\n", false
+		case strings.Contains(line, "BODY.PEEK[HEADER]<"): // the header is short
+			return `* 1 FETCH (UID 7 FLAGS (\Seen) INTERNALDATE "16-Dec-2026 10:00:00 +0000")` + "\r\n" + tag + " OK done\r\n", false
 		case strings.Contains(line, "HEADER.FIELDS"):
 			fields := line[strings.Index(line, "HEADER.FIELDS") : strings.Index(line, ")]")+1]
-			return "* 1 FETCH (UID 7 BODY[" + fields + "] {2}\r\n\r\n)\r\n" + tag + " OK done\r\n", false
+			return "* 1 FETCH (UID 7 BODY[" + fields + "]<0> {2}\r\n\r\n)\r\n" + tag + " OK done\r\n", false
 		case strings.Contains(line, "BODYSTRUCTURE"):
 			return "* 1 FETCH (UID 7 BODYSTRUCTURE " + structure + ")\r\n" + tag + " OK done\r\n", false
 		case partial.MatchString(line):
@@ -176,5 +179,43 @@ func TestUnreadBodiesAreMarked(t *testing.T) {
 	}
 	if got := bodyEnd(pbmail.Source{}, false); got != "" {
 		t.Errorf("whole: %q", got)
+	}
+}
+
+// A reply to a message whose header is too long to read whole is refused, rather than built from
+// part of the header.
+func TestReplyLongHeader(t *testing.T) {
+	probe := regexp.MustCompile(`BODY\.PEEK\[HEADER\]<(\d+)\.1>`)
+	addr := mailtest.Listen(t, "* OK ready\r\n", func(tag, verb, line string) (string, bool) {
+		switch {
+		case verb == "LOGOUT":
+			return "* BYE\r\n" + tag + " OK\r\n", true
+		case verb == "SELECT":
+			return "* 1 EXISTS\r\n* OK [UIDVALIDITY 1] ok\r\n" + tag + " OK [READ-WRITE] done\r\n", false
+		case verb != "UID":
+			return tag + " OK\r\n", false
+		case strings.Contains(line, "HEADER.FIELDS"):
+			t.Errorf("asked for header fields: %s", line)
+		case probe.MatchString(line):
+			var b strings.Builder
+			b.WriteString(`* 1 FETCH (UID 7 FLAGS () INTERNALDATE "16-Dec-2026 10:00:00 +0000"`)
+			for _, m := range probe.FindAllStringSubmatch(line, -1) {
+				fmt.Fprintf(&b, " BODY[HEADER]<%s> {1}\r\nx", m[1])
+			}
+			return b.String() + ")\r\n" + tag + " OK done\r\n", false
+		case strings.Contains(line, "BODYSTRUCTURE"):
+			return `* 1 FETCH (UID 7 BODYSTRUCTURE ("text" "plain" ("charset" "utf-8") NIL NIL "7bit" 2 1 NIL NIL NIL NIL))` + "\r\n" + tag + " OK done\r\n", false
+		case strings.Contains(line, "BODY.PEEK[TEXT]"):
+			return "* 1 FETCH (UID 7 BODY[TEXT]<0> {2}\r\nHi)\r\n" + tag + " OK done\r\n", false
+		}
+		return tag + " OK\r\n", false
+	})
+	clk := &clock.Clock{}
+	server := &pbmail.Server{IMAPAddr: addr, TLS: &tls.Config{InsecureSkipVerify: true}}
+	h := NewHandler(t.Context(), Config{Folder: DefaultFolder}, pbmail.NewPairPool(t.Context(), server, clk.Now, "postbox-mcp"), clk)
+	s := &session{mailbox: "a@example.test", password: goodPW}
+	_, _, err := h.replyDraft(t.Context(), s, replyRef{Folder: "INBOX", UID: 7}, true, compose.Person{Email: "a@example.test"})
+	if _, ok := err.(userError); !ok || !strings.Contains(err.Error(), "too long") {
+		t.Errorf("got %v", err)
 	}
 }

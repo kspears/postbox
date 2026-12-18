@@ -246,6 +246,14 @@ one as its start, marked `body_cut`, and a reply to it quotes that start. The sa
 body too complex to convert within the server's work budget, nested over 512 elements deep, or
 with a broken transfer encoding.
 
+Postbox and the server read the sender, recipients and subject a list or conversation shows
+from the mail server's ENVELOPE when a message's header is at most 32 KiB, so ordinary mail
+looks as it always has. A longer header is read from those fields, each cut at 32 KiB, or, past
+1 MiB, from the header's first 32 KiB only; a cut list ends in a person named `[…]` and a cut
+subject in `[…]`. Read that way, a broken or grouped `From` (an entry with no domain, a source
+route, a group's name) shows only the addresses that parse, where dovecot would have made up
+the missing parts. The server refuses to reply to a message whose header is that long.
+
 ## Development
 
 Needs Go, Node, pnpm, [just](https://just.systems) and Docker.

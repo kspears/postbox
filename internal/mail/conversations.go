@@ -164,84 +164,97 @@ func flatten(data []imapclient.ThreadData) [][]imap.UID {
 	return threads
 }
 
-// summarise fetches what the list shows for each thread, in one round trip plus one for the
-// snippets.
+// summarise fetches what the list shows for each thread: the flags and arrival of every
+// message in one round trip, their headers and structure in batches (see headlines), and the
+// snippets in one more.
 func (c *Conn) summarise(threads [][]imap.UID) ([]Conversation, error) {
-	var set imap.UIDSet
+	var all []imap.UID
 	for _, t := range threads {
-		set.AddNum(t...)
+		all = append(all, t...)
 	}
-	msgs, err := c.Fetch(set, &imap.FetchOptions{
-		UID: true, Flags: true, Envelope: true, InternalDate: true,
-		BodyStructure: &imap.FetchItemBodyStructure{Extended: true},
-	}).Collect()
+	stamps, err := c.stamps(all)
 	if err != nil {
 		return nil, err
 	}
-	byUID := make(map[imap.UID]*imapclient.FetchMessageBuffer, len(msgs))
-	for _, m := range msgs {
-		byUID[m.UID] = m
-	}
 
 	convs := make([]Conversation, 0, len(threads))
-	latest := make([]*imapclient.FetchMessageBuffer, 0, len(threads))
+	var order []imap.UID // every message, a conversation's oldest first
+	owner := map[imap.UID]int{}
 	for _, t := range threads {
-		var found []*imapclient.FetchMessageBuffer
-		for _, uid := range t {
-			if m := byUID[uid]; m != nil {
-				found = append(found, m)
-			}
-		}
+		found := slices.DeleteFunc(slices.Clone(t), func(uid imap.UID) bool {
+			_, ok := stamps[uid]
+			return !ok // expunged since the thread was computed
+		})
 		if len(found) == 0 {
-			continue // expunged since the thread was computed
+			continue
 		}
 		// Oldest first by arrival, then UID.
-		slices.SortFunc(found, func(a, b *imapclient.FetchMessageBuffer) int {
-			if c := a.InternalDate.Compare(b.InternalDate); c != 0 {
-				return c
-			}
-			return cmp.Compare(a.UID, b.UID)
+		slices.SortFunc(found, func(a, b imap.UID) int {
+			return cmp.Or(stamps[a].arrived.Compare(stamps[b].arrived), cmp.Compare(a, b))
 		})
-		conv := Conversation{ID: slices.Min(t), Count: len(found), Participants: []Person{}, Flags: map[imap.UID][]imap.Flag{}}
-		for _, m := range found {
-			conv.UIDs = append(conv.UIDs, m.UID)
-			conv.Flags[m.UID] = m.Flags
-			if m.Envelope != nil && m.Envelope.MessageID != "" {
-				conv.MessageIDs = append(conv.MessageIDs, m.Envelope.MessageID)
-			}
-			if !slices.Contains(m.Flags, imap.FlagSeen) {
-				conv.Unread = true
-			}
-			if slices.Contains(m.Flags, imap.FlagFlagged) {
-				conv.Flagged = true
-			}
-			if hasAttachment(m.BodyStructure) {
-				conv.Attachments = true
-			}
-			if m.Envelope != nil {
-				for _, a := range m.Envelope.From {
-					p := Person{Name: a.Name, Email: strings.ToLower(a.Addr())}
-					if !slices.ContainsFunc(conv.Participants, func(q Person) bool { return q.Email == p.Email }) {
-						conv.Participants = append(conv.Participants, p)
-					}
-				}
-			}
+		conv := Conversation{ID: slices.Min(t), UIDs: found, Count: len(found), Participants: []Person{}, Flags: map[imap.UID][]imap.Flag{}}
+		for _, uid := range found {
+			owner[uid] = len(convs)
+			flags := stamps[uid].flags
+			conv.Flags[uid] = flags
+			conv.Unread = conv.Unread || !slices.Contains(flags, imap.FlagSeen)
+			conv.Flagged = conv.Flagged || slices.Contains(flags, imap.FlagFlagged)
 		}
-		first, last := found[0], found[len(found)-1]
-		if first.Envelope != nil {
-			conv.Subject = first.Envelope.Subject
-		}
-		conv.Date = last.InternalDate
+		conv.Date = stamps[found[len(found)-1]].arrived
 		convs = append(convs, conv)
-		latest = append(latest, last)
+		order = append(order, found...)
 	}
 
-	snippets, err := c.snippets(latest)
+	// Each batch is reduced to the conversation before the next is read: the participants,
+	// found in linear time, the first message's subject, and the latest message's structure.
+	latest := make([]*imapclient.FetchMessageBuffer, len(convs))
+	seen := make([]map[string]bool, len(convs))
+	err = c.headlines(order, stamps, false, func(h headline) {
+		i := owner[h.uid]
+		conv := &convs[i]
+		if seen[i] == nil {
+			seen[i] = map[string]bool{}
+		}
+		if h.messageID != "" {
+			conv.MessageIDs = append(conv.MessageIDs, h.messageID)
+		}
+		if hasAttachment(h.structure) {
+			conv.Attachments = true
+		}
+		for _, a := range h.from {
+			p := Person{Name: a.Name, Email: strings.ToLower(a.Addr())}
+			if !seen[i][p.Email] {
+				seen[i][p.Email] = true
+				conv.Participants = append(conv.Participants, p)
+			}
+		}
+		if h.fromCut && !seen[i][CutMark] {
+			seen[i][CutMark] = true
+			conv.Participants = append(conv.Participants, Person{Name: CutMark})
+		}
+		if h.uid == conv.UIDs[0] {
+			conv.Subject = h.subject
+		}
+		if h.uid == conv.UIDs[len(conv.UIDs)-1] {
+			latest[i] = &imapclient.FetchMessageBuffer{UID: h.uid, BodyStructure: h.structure}
+		}
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	var withText []*imapclient.FetchMessageBuffer
+	for _, l := range latest {
+		if l != nil {
+			withText = append(withText, l)
+		}
+	}
+	snippets, err := c.snippets(withText)
 	if err != nil {
 		return nil, err
 	}
 	for i := range convs {
-		convs[i].Snippet = snippets[latest[i].UID]
+		convs[i].Snippet = snippets[convs[i].UIDs[len(convs[i].UIDs)-1]]
 	}
 	return convs, nil
 }

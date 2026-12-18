@@ -312,6 +312,28 @@ every recipient. Nothing matches on a cut value:
 `restore` finds a message by folder and uid, and a reply's `In-Reply-To` and `References` come
 from the original's own headers.
 
+Before those cuts, Postbox's `mail` package, which webmail shares, limits what it reads of a
+header. It takes the subject, Message-ID, date, `From`, `To` and `Cc` a list or conversation
+shows from the mail server's ENVELOPE only when the message's whole header is at most 32 KiB,
+so ordinary mail shows exactly what it always has. A header up to 1 MiB is read as those
+fields, one section for the short ones and one per list, each cut by the server at 32 KiB; a
+longer one as its first 32 KiB, so fields after that are not shown. A cut list keeps its whole
+addresses and ends in a person with no address named `[…]`; a cut subject keeps its whole
+words and ends in `[…]`; a cut Message-ID or date is left out. The fields are decoded as
+ENVELOPE is (a repeated subject, Message-ID or date counts its last copy, repeated lists join,
+folding and tabs become spaces) and show what ENVELOPE shows, except a broken or grouped
+`From`: dovecot makes up `MISSING_MAILBOX` and `MISSING_DOMAIN` parts and keeps group markers,
+and the fields show only the addresses that parse. The reasons: ENVELOPE costs up to some 270
+bytes of memory per byte of the fields it is made from, and dovecot 2.4.5's imap process aborts
+when the fields it picks out of a header for ENVELOPE or `HEADER.FIELDS` pass about 10 MB, so
+one received message could make its folder unlistable. Messages are read in batches of at most
+128 KiB of header and 32 messages, each reduced to what the list or conversation keeps before
+the next, and the participants are gathered in linear time. The unsubscribe headers are read
+the same way, up to 32 KiB with a field the cut leaves part of dropped, never from a header
+over 1 MiB (so such a message offers no unsubscribe). A reply refuses an original whose header
+passes 1 MiB or whose reply fields pass 32 KiB: "Message <uid> in <folder> has a header too
+long to reply to."
+
 A message in `read_conversation`: `folder`, `uid`, `from`, `to`, `cc`, `date`, `subject`,
 `unread`, `flagged`, `kept`, `can_unsubscribe`, `attachments` (each `name`, `type`, `size`)
 and `body`.
@@ -979,7 +1001,7 @@ Live, by hand, after the deploy:
 | Packaging | Second program in the Postbox image | One release, one pin | agent default |
 | MCP library | The official Go SDK | Maintained with the protocol | agent default |
 | Cleanup cadence | Twice a day, in the example prompt | Kevin's "once or twice a day" | user |
-| Resource limits | 512 KiB of a body read, two conversions at once, 4 requests in progress per mailbox, a 512 KiB request body, caps on every free-text argument and on sender-written header values | One message or one app password cannot exhaust the container (0.5 CPU, 256 MiB) every mailbox shares; each cap sits well above legitimate use | agent default, 2026-12-16 |
+| Resource limits | 512 KiB of a body read, two conversions at once, 4 requests in progress per mailbox, a 512 KiB request body, caps on every free-text argument and on sender-written header values, ENVELOPE only for headers up to 32 KiB and header fields read in batches | One message or one app password cannot exhaust the container (0.5 CPU, 256 MiB) every mailbox shares; each cap sits well above legitimate use | agent default, 2026-12-16 |
 
 ## Open questions
 
@@ -1008,7 +1030,7 @@ Live, by hand, after the deploy:
 |---|---|
 | `cmd/postbox-mcp/` | New. |
 | `internal/mcp/` (name is the implementer's) | New: tools, sign-in and throttle, configuration, the log, the summary, unsubscribe. |
-| `internal/mail/` | Extended: read and set keywords and report them in listings; fetch the unsubscribe, signature and authentication headers; report whether a folder accepts `\Deleted` and keywords; report where a moved message went; a pool keyed by address and password; a login that sends its own program name and a made-up address per mailbox in place of the caller's; `replied`; paging that survives moves; a body source read up to a limit, with the header fields a reply needs and without attachments, reporting a broken transfer encoding. Postbox's behaviour is unchanged. |
+| `internal/mail/` | Extended: read and set keywords and report them in listings; fetch the unsubscribe, signature and authentication headers; report whether a folder accepts `\Deleted` and keywords; report where a moved message went; a pool keyed by address and password; a login that sends its own program name and a made-up address per mailbox in place of the caller's; `replied`; paging that survives moves; a body source read up to a limit, with the header fields a reply needs and without attachments, reporting a broken transfer encoding; header fields for the list and conversations read in batches, from ENVELOPE only for headers up to 32 KiB. Postbox's behaviour is unchanged for headers up to 32 KiB. |
 | `internal/compose/` | Used as is (`Parse`, `Respond`, `Build`, `HTMLToText`), with hidden-text removal added where it is needed, `ParseHeader` for a reply read without its body, and HTML to text made linear for webmail too: numbered lists, quotes written at most 10 deep, and link text. A work budget on turning HTML into text, which webmail's quotes get too: a quote of a body past it ends in a line saying so. |
 | `internal/auth/`, `internal/store/`, `internal/config/`, `internal/api/` | Left alone. |
 | `Dockerfile` | Builds and ships the second program. |

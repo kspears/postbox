@@ -21,7 +21,7 @@ func sourceServer(t *testing.T, html string) (*Pool, func() []string) {
 	var mu sync.Mutex
 	var fetches []string
 	partial := regexp.MustCompile(`BODY\.PEEK\[1\]<0\.(\d+)>`)
-	fields := regexp.MustCompile(`BODY\.PEEK\[HEADER\.FIELDS \(([^)]*)\)\]`)
+	fields := regexp.MustCompile(`BODY\.PEEK\[HEADER\.FIELDS \(([^)]*)\)\](<0\.\d+>)?`)
 	const header = "From: Alice <alice@example.test>\r\nSubject: Lunch\r\nMessage-ID: <orig@example.test>\r\n\r\n"
 	addr := mailtest.Listen(t, "* OK ready\r\n", func(tag, verb, line string) (string, bool) {
 		switch {
@@ -40,7 +40,11 @@ func sourceServer(t *testing.T, html string) (*Pool, func() []string) {
 			var b strings.Builder
 			b.WriteString("* 1 FETCH (UID 7")
 			if m := fields.FindStringSubmatch(line); m != nil {
-				fmt.Fprintf(&b, " BODY[HEADER.FIELDS (%s)] {%d}\r\n%s", m[1], len(header), header)
+				origin := ""
+				if m[2] != "" {
+					origin = "<0>"
+				}
+				fmt.Fprintf(&b, " BODY[HEADER.FIELDS (%s)]%s {%d}\r\n%s", m[1], origin, len(header), header)
 			}
 			if m := partial.FindStringSubmatch(line); m != nil {
 				var n int

@@ -119,7 +119,7 @@ const (
 	maxMessageID     = 250
 	maxPeople        = 20
 	maxAttachments   = 50
-	cutMark          = "[…]"
+	cutMark          = pbmail.CutMark
 )
 
 // clip cuts v to at most limit characters, on a character boundary, ending it in cutMark when

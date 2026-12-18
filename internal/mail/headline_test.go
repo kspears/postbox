@@ -1,0 +1,516 @@
+package mail
+
+import (
+	"context"
+	"fmt"
+	"net/textproto"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/emersion/go-imap/v2"
+
+	"github.com/kspears/postbox/internal/clock"
+	"github.com/kspears/postbox/internal/mail/mailtest"
+)
+
+// fakeMsg is one message of headerServer: its envelope fields as the message has them, and the
+// ENVELOPE the server gives for them.
+type fakeMsg struct {
+	header   string
+	envelope string
+}
+
+// person is a test address as an ENVELOPE address and as a header address.
+type person struct{ name, box string }
+
+func (p person) env() string    { return fmt.Sprintf(`(%q NIL %q "example.test")`, p.name, p.box) }
+func (p person) header() string { return fmt.Sprintf("%s <%s@example.test>", p.name, p.box) }
+
+func envList(ps []person) string {
+	if len(ps) == 0 {
+		return "NIL"
+	}
+	var b strings.Builder
+	b.WriteString("(")
+	for _, p := range ps {
+		b.WriteString(p.env())
+	}
+	return b.String() + ")"
+}
+
+func headerList(ps []person) string {
+	parts := make([]string, len(ps))
+	for i, p := range ps {
+		parts[i] = p.header()
+	}
+	return strings.Join(parts, ", ")
+}
+
+// plainMsg is a message whose fields fit in ENVELOPE.
+func plainMsg(subject, id string, from, to []person) fakeMsg {
+	h := "From: " + headerList(from) + "\r\nSubject: " + subject + "\r\nMessage-ID: <" + id + ">\r\n"
+	if len(to) > 0 {
+		h += "To: " + headerList(to) + "\r\n"
+	}
+	return fakeMsg{
+		header: h,
+		envelope: fmt.Sprintf(`("Wed, 16 Dec 2026 10:00:00 +0000" %q %s %s %s %s NIL NIL NIL "<%s>")`,
+			subject, envList(from), envList(from), envList(from), envList(to), id),
+	}
+}
+
+func persons(prefix string, n int) []person {
+	ps := make([]person, n)
+	for i := range ps {
+		ps[i] = person{fmt.Sprintf("%s %d", prefix, i), fmt.Sprintf("%s.%d", strings.ToLower(prefix), i)}
+	}
+	return ps
+}
+
+var (
+	reSection = regexp.MustCompile(`BODY\.PEEK\[([^\]]*)\](?:<(\d+)\.(\d+)>)?`)
+	reFields  = regexp.MustCompile(`HEADER\.FIELDS \(([^)]*)\)`)
+	reField   = regexp.MustCompile(`(?m)^[^ \t\r\n][^\r\n]*\r\n(?:[ \t][^\r\n]*\r\n)*`)
+)
+
+// headerServer serves msgs in INBOX and records each UID FETCH, with the UIDs it asked for.
+type headerServer struct {
+	pool *Pool
+	mu   sync.Mutex
+	log  []fetchLog
+}
+
+type fetchLog struct {
+	items string
+	uids  []imap.UID
+}
+
+func newHeaderServer(t *testing.T, msgs map[imap.UID]fakeMsg) *headerServer {
+	t.Helper()
+	s := &headerServer{}
+	addr := mailtest.Listen(t, "* OK ready\r\n", func(tag, verb, line string) (string, bool) {
+		switch {
+		case verb == "LOGOUT":
+			return "* BYE\r\n" + tag + " OK\r\n", true
+		case verb == "SELECT":
+			return fmt.Sprintf("* %d EXISTS\r\n* OK [UIDVALIDITY 1] ok\r\n", len(msgs)) + tag + " OK [READ-WRITE] done\r\n", false
+		case verb == "UID" && strings.Contains(line, " FETCH "):
+			return s.fetch(line, msgs) + tag + " OK done\r\n", false
+		}
+		return tag + " OK\r\n", false
+	})
+	clk := &clock.Clock{}
+	s.pool = NewPool(t.Context(), testServer(addr), clk.Now)
+	return s
+}
+
+func parseUIDs(set string) []imap.UID {
+	var out []imap.UID
+	for _, r := range strings.Split(set, ",") {
+		lo, hi, ok := strings.Cut(r, ":")
+		a, _ := strconv.Atoi(lo)
+		b := a
+		if ok {
+			b, _ = strconv.Atoi(hi)
+		}
+		for u := min(a, b); u <= max(a, b); u++ {
+			out = append(out, imap.UID(u))
+		}
+	}
+	return out
+}
+
+// pick returns the fields of header named in names, in the order the header has them.
+func pick(header string, names []string) string {
+	var b strings.Builder
+	for _, f := range reField.FindAllString(header, -1) {
+		name, _, _ := strings.Cut(f, ":")
+		if slices.ContainsFunc(names, func(n string) bool { return strings.EqualFold(n, name) }) {
+			b.WriteString(f)
+		}
+	}
+	return b.String() + "\r\n"
+}
+
+func (s *headerServer) fetch(line string, msgs map[imap.UID]fakeMsg) string {
+	words := strings.SplitN(line, " ", 5)
+	uids, items := parseUIDs(words[3]), words[4]
+	s.mu.Lock()
+	s.log = append(s.log, fetchLog{items, uids})
+	s.mu.Unlock()
+	var b strings.Builder
+	for i, uid := range uids {
+		m, ok := msgs[uid]
+		if !ok {
+			continue
+		}
+		fmt.Fprintf(&b, "* %d FETCH (UID %d", i+1, uid)
+		if strings.Contains(items, "FLAGS") {
+			b.WriteString(` FLAGS (\Seen)`)
+		}
+		if strings.Contains(items, "INTERNALDATE") {
+			fmt.Fprintf(&b, ` INTERNALDATE "16-Dec-2026 10:%02d:00 +0000"`, uid%60)
+		}
+		if strings.Contains(items, "ENVELOPE") {
+			b.WriteString(" ENVELOPE " + m.envelope)
+		}
+		if strings.Contains(items, "BODYSTRUCTURE") {
+			b.WriteString(` BODYSTRUCTURE ("text" "plain" ("charset" "utf-8") NIL NIL "7bit" 2 1 NIL NIL NIL NIL)`)
+		}
+		for _, sec := range reSection.FindAllStringSubmatch(items, -1) {
+			data := "Hi"
+			if f := reFields.FindStringSubmatch(sec[1]); f != nil {
+				data = pick(m.header, strings.Fields(strings.ReplaceAll(f[1], `"`, "")))
+			} else if sec[1] == "HEADER" {
+				data = m.header + "\r\n"
+			}
+			origin := ""
+			if sec[2] != "" {
+				off, _ := strconv.Atoi(sec[2])
+				n, _ := strconv.Atoi(sec[3])
+				data = data[min(off, len(data)):min(off+n, len(data))]
+				origin = "<" + sec[2] + ">"
+			}
+			fmt.Fprintf(&b, " BODY[%s]%s {%d}\r\n%s", sec[1], origin, len(data), data)
+		}
+		b.WriteString(")\r\n")
+	}
+	return b.String()
+}
+
+// asked returns the UIDs each FETCH whose items contain item asked for, and the largest
+// number in one FETCH.
+func (s *headerServer) asked(item string) (uids map[imap.UID]bool, largest int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	uids = map[imap.UID]bool{}
+	for _, l := range s.log {
+		if strings.Contains(l.items, item) {
+			for _, u := range l.uids {
+				uids[u] = true
+			}
+			largest = max(largest, len(l.uids))
+		}
+	}
+	return uids, largest
+}
+
+func (s *headerServer) summarise(t *testing.T, threads [][]imap.UID) []Conversation {
+	t.Helper()
+	var convs []Conversation
+	err := s.pool.Do(context.Background(), acct("pw"), func(c *Conn) (err error) {
+		if _, err := c.Client.Select("INBOX", nil).Wait(); err != nil {
+			return err
+		}
+		convs, err = c.summarise(threads)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return convs
+}
+
+// hostileMsg has From and To lists of size bytes each, far past what ENVELOPE may read.
+func hostileMsg(size int) fakeMsg {
+	from := persons("Sender", size/30)
+	to := persons("Rcpt", size/30)
+	return fakeMsg{
+		header: "From: " + headerList(from) + "\r\nTo: " + headerList(to) + "\r\nCc: " + headerList(to) +
+			"\r\nSubject: Hostile\r\nMessage-ID: <hostile@example.test>\r\n",
+		envelope: `(NIL "never asked for" NIL NIL NIL NIL NIL NIL NIL NIL)`,
+	}
+}
+
+// Messages with enormous header fields cannot stop a folder listing. One whose header is under
+// maxFilteredHeader is read from its fields, each cut at maxEnvelopeBytes by the server; a
+// longer one, whose fields could make the server abort, from its first maxEnvelopeBytes. The
+// other conversations are untouched.
+func TestListHostileHeader(t *testing.T) {
+	alice, bob := []person{{"Alice", "alice"}}, []person{{"Bob", "bob"}}
+	msgs := map[imap.UID]fakeMsg{
+		1: plainMsg("Lunch", "1@example.test", alice, bob),
+		2: plainMsg("Re: Lunch", "2@example.test", bob, alice),
+		3: hostileMsg(200 << 10),
+		4: plainMsg("Notes", "4@example.test", alice, nil),
+		5: hostileMsg(2 << 20),
+	}
+	s := newHeaderServer(t, msgs)
+	convs := s.summarise(t, [][]imap.UID{{4}, {3}, {5}, {1, 2}})
+	if asked, _ := s.asked("ENVELOPE"); asked[3] || asked[5] {
+		t.Errorf("asked for ENVELOPE of %v", asked)
+	}
+	if asked, _ := s.asked("HEADER.FIELDS"); asked[5] {
+		t.Error("asked for the fields of a header over maxFilteredHeader")
+	}
+	if len(convs) != 4 {
+		t.Fatalf("%d conversations, want 4", len(convs))
+	}
+	want := []struct {
+		subject string
+		people  []Person
+		ids     []string
+	}{
+		{"Notes", []Person{{"Alice", "alice@example.test"}}, []string{"4@example.test"}},
+		{"Hostile", nil, []string{"hostile@example.test"}},
+		{"", nil, nil}, // the subject and Message-ID come after the cut
+		{"Lunch", []Person{{"Alice", "alice@example.test"}, {"Bob", "bob@example.test"}}, []string{"1@example.test", "2@example.test"}},
+	}
+	for i, w := range want {
+		c := convs[i]
+		if c.Subject != w.subject || !slices.Equal(c.MessageIDs, w.ids) || w.people != nil && !slices.Equal(c.Participants, w.people) {
+			t.Errorf("conversation %d: %q %v %v, want %q %v %v", i, c.Subject, c.MessageIDs, c.Participants, w.subject, w.ids, w.people)
+		}
+	}
+	for _, i := range []int{1, 2} {
+		ps := convs[i].Participants
+		if n := len(ps); n < 100 || n > maxEnvelopeBytes/20 || ps[0] != (Person{"Sender 0", "sender.0@example.test"}) || ps[n-1] != (Person{Name: CutMark}) {
+			t.Errorf("conversation %d participants: %d, ends %v", i, n, ps[max(n-2, 0):])
+		}
+	}
+}
+
+// A conversation view cuts To and Cc as the list cuts From, and keeps the rest of the message.
+func TestMessagesHostileHeader(t *testing.T) {
+	h := hostileMsg(200 << 10)
+	h.header = strings.Replace(h.header, h.header[:strings.Index(h.header, "\r\nTo:")], "From: Mallory <mallory@example.test>", 1)
+	s := newHeaderServer(t, map[imap.UID]fakeMsg{3: h, 4: plainMsg("Notes", "4@example.test", []person{{"Alice", "alice"}}, []person{{"Bob", "bob"}})})
+	var msgs []Message
+	err := s.pool.Do(context.Background(), acct("pw"), func(c *Conn) (err error) {
+		msgs, err = c.Messages("INBOX", []imap.UID{3, 4})
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if asked, _ := s.asked("ENVELOPE"); asked[3] || !asked[4] {
+		t.Errorf("ENVELOPE asked for %v, want 4 alone", asked)
+	}
+	if len(msgs) != 2 {
+		t.Fatalf("%d messages, want 2", len(msgs))
+	}
+	m := msgs[0]
+	if m.Subject != "Hostile" || m.MessageID() != "hostile@example.test" || !slices.Equal(m.From, []Person{{"Mallory", "mallory@example.test"}}) {
+		t.Errorf("hostile message: %q %q %v", m.Subject, m.MessageID(), m.From)
+	}
+	for name, list := range map[string][]Person{"to": m.To, "cc": m.Cc} {
+		if n := len(list); n < 100 || n > maxEnvelopeBytes/20 || list[0] != (Person{"Rcpt 0", "rcpt.0@example.test"}) || list[n-1] != (Person{Name: CutMark}) {
+			t.Errorf("%s: %d, ends %v", name, n, list[max(n-2, 0):])
+		}
+	}
+	if o := msgs[1]; o.Subject != "Notes" || !slices.Equal(o.To, []Person{{"Bob", "bob@example.test"}}) || len(o.Cc) != 0 {
+		t.Errorf("other message: %+v", o)
+	}
+}
+
+// ENVELOPE is read in batches, so a long conversation does not hold every message's at once.
+func TestHeadlineBatches(t *testing.T) {
+	msgs := map[imap.UID]fakeMsg{}
+	var thread []imap.UID
+	for u := imap.UID(1); u <= 100; u++ {
+		msgs[u] = plainMsg("Hi", fmt.Sprintf("%d@example.test", u), []person{{"Alice", "alice"}}, nil)
+		thread = append(thread, u)
+	}
+	// Twenty more whose headers are between 8 and 16 KB long: 180 KB together.
+	for u := imap.UID(101); u <= 120; u++ {
+		msgs[u] = plainMsg("Big", fmt.Sprintf("%d@example.test", u), persons("Sender", 300), nil)
+		thread = append(thread, u)
+	}
+	s := newHeaderServer(t, msgs)
+	convs := s.summarise(t, [][]imap.UID{thread})
+	if len(convs) != 1 || convs[0].Count != 120 || len(convs[0].Participants) != 301 {
+		t.Fatalf("got %d conversations, %+v", len(convs), convs)
+	}
+	asked, largest := s.asked("ENVELOPE")
+	if len(asked) != 120 || largest > maxBatch {
+		t.Errorf("ENVELOPE for %d messages, at most %d at once; want 120, at most %d", len(asked), largest, maxBatch)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, l := range s.log {
+		size := 0
+		for _, u := range l.uids {
+			size += len(msgs[u].header)
+		}
+		if strings.Contains(l.items, "ENVELOPE") && size > envelopeBudget {
+			t.Errorf("one FETCH asked for the ENVELOPE of %d bytes of header", size)
+		}
+	}
+}
+
+// The participants list takes time in proportion to the senders, not their square.
+func TestParticipantsLinear(t *testing.T) {
+	run := func(n int) time.Duration {
+		msgs := map[imap.UID]fakeMsg{}
+		var thread []imap.UID
+		for u := 1; u <= n; u++ {
+			msgs[imap.UID(u)] = plainMsg("Hi", fmt.Sprintf("%d@example.test", u), persons(fmt.Sprintf("S%d", u), 200), nil)
+			thread = append(thread, imap.UID(u))
+		}
+		s := newHeaderServer(t, msgs)
+		best := time.Hour
+		for range 3 {
+			start := time.Now()
+			convs := s.summarise(t, [][]imap.UID{thread})
+			best = min(best, time.Since(start))
+			if got := len(convs[0].Participants); got != 200*n {
+				t.Fatalf("%d participants, want %d", got, 200*n)
+			}
+		}
+		return best
+	}
+	small, large := run(40), run(160)
+	// Four times the senders: about four times the time when linear, sixteen when quadratic.
+	if large > 8*small {
+		t.Errorf("40 messages took %v, 160 took %v", small, large)
+	}
+}
+
+// envelopeFixtures are header fields and the ENVELOPE dovecot 2.4.5 gave for them, as the IMAP
+// library decodes it: subject, Message-ID, date (RFC 3339, "" for none) and From.
+var envelopeFixtures = []struct {
+	raw, subject, id, date string
+	from                   []imap.Address
+}{
+	{"From: Alice <alice@example.org>\r\nSubject: Plain\r\nMessage-ID: <a1@example.org>\r\n\r\n", "Plain", "a1@example.org", "", []imap.Address{{Name: "Alice", Mailbox: "alice", Host: "example.org"}}},
+	{"From: =?UTF-8?B?w4lsb2RpZQ==?= <e@example.org>\r\nSubject: =?ISO-8859-1?Q?Caf=E9?= time\r\nMessage-ID: <a2@example.org>\r\n\r\n", "Café time", "a2@example.org", "", []imap.Address{{Name: "Élodie", Mailbox: "e", Host: "example.org"}}},
+	{"From: =?ISO-2022-JP?B?GyRCJUYlOSVIGyhC?= <jp@example.org>\r\nSubject: =?windows-1252?Q?=93quoted=94?=\r\nMessage-ID: <a3@example.org>\r\n\r\n", "“quoted”", "a3@example.org", "", []imap.Address{{Name: "テスト", Mailbox: "jp", Host: "example.org"}}},
+	{"From: =?KOI8-R?B?8NLJ18XU?= <ru@example.org>\r\nSubject: =?GB2312?B?xOO6ww==?= and =?utf-8?q?mixed?=\r\nMessage-ID: <a4@example.org>\r\n\r\n", "你好 and mixed", "a4@example.org", "", []imap.Address{{Name: "Привет", Mailbox: "ru", Host: "example.org"}}},
+	{"From: Folded\r\n Name <fold@example.org>\r\nSubject: A folded\r\n\tsubject line\r\nMessage-ID:\r\n <a5@example.org>\r\n\r\n", "A folded subject line", "a5@example.org", "", []imap.Address{{Name: "Folded Name", Mailbox: "fold", Host: "example.org"}}},
+	{"Subject: No sender\r\n\r\n", "No sender", "", "", []imap.Address(nil)},
+	{"From: First <first@example.org>\r\nFrom: Second <second@example.org>\r\nSubject: One\r\nSubject: Two\r\nMessage-ID: <d1@example.org>\r\nMessage-ID: <d2@example.org>\r\n\r\n", "Two", "d2@example.org", "", []imap.Address{{Name: "First", Mailbox: "first", Host: "example.org"}, {Name: "Second", Mailbox: "second", Host: "example.org"}}},
+	{"From: Group: one@example.org, Two <two@example.org>;, solo@example.org\r\nSubject: group\r\n\r\n", "group", "", "", []imap.Address{{Name: "", Mailbox: "Group", Host: ""}, {Name: "", Mailbox: "one", Host: "example.org"}, {Name: "Two", Mailbox: "two", Host: "example.org"}, {Name: "", Mailbox: "", Host: ""}, {Name: "", Mailbox: "solo", Host: "example.org"}}},
+	{"From: undisclosed-recipients:;\r\nSubject: empty group\r\n\r\n", "empty group", "", "", []imap.Address{{Name: "", Mailbox: "undisclosed-recipients", Host: ""}, {Name: "", Mailbox: "", Host: ""}}},
+	{"From: \"Last, First\" <lf@example.org>, Other <OTHER@Example.ORG>\r\nSubject: quoted comma\r\n\r\n", "quoted comma", "", "", []imap.Address{{Name: "Last, First", Mailbox: "lf", Host: "example.org"}, {Name: "Other", Mailbox: "OTHER", Host: "example.org"}}},
+	{"From: bare@example.org (Comment Name)\r\nSubject: comment\r\n\r\n", "comment", "", "", []imap.Address{{Name: "Comment Name", Mailbox: "bare", Host: "example.org"}}},
+	{"From: not an address\r\nSubject: broken from\r\nMessage-ID: not-bracketed@example.org\r\n\r\n", "broken from", "", "", []imap.Address{{Name: "not an address", Mailbox: "MISSING_MAILBOX", Host: "MISSING_DOMAIN"}}},
+	{"From: <@route.example:routed@example.org>\r\nSubject: route\r\n\r\n", "route", "", "", []imap.Address{{Name: "", Mailbox: "routed", Host: "example.org"}}},
+	{"From: Name <noat>\r\nSubject: no at\r\n\r\n", "no at", "", "", []imap.Address{{Name: "Name", Mailbox: "noat", Host: "MISSING_DOMAIN"}}},
+	{"From: =?UTF-8?B?invalid***?= <bad@example.org>\r\nSubject: =?UNKNOWN-CS?Q?x?=\r\n\r\n", "=?UNKNOWN-CS?Q?x?=", "", "", []imap.Address{{Name: "=?UTF-8?B?invalid***?=", Mailbox: "bad", Host: "example.org"}}},
+	{"From: Ünicode Raw <raw@example.org>\r\nSubject: Raw ünïcode\r\n\r\n", "Raw ünïcode", "", "", []imap.Address{{Name: "Ünicode Raw", Mailbox: "raw", Host: "example.org"}}},
+	{"From: =?UTF-8?Q?a?= =?UTF-8?Q?b?= <adj@example.org>\r\nSubject: =?UTF-8?Q?a?=   =?UTF-8?Q?b?=\r\n\r\n", "ab", "", "", []imap.Address{{Name: "ab", Mailbox: "adj", Host: "example.org"}}},
+	{"From: a@example.org,, ,b@example.org\r\nSubject:\r\n\r\n", "", "", "", []imap.Address{{Name: "", Mailbox: "a", Host: "example.org"}, {Name: "", Mailbox: "MISSING_MAILBOX", Host: "MISSING_DOMAIN"}, {Name: "", Mailbox: "MISSING_MAILBOX", Host: "MISSING_DOMAIN"}, {Name: "", Mailbox: "b", Host: "example.org"}}},
+	{"From: \"quoted \\\"inner\\\"\" <q@example.org>\r\nSubject: tab\there\r\n\r\n", "tab here", "", "", []imap.Address{{Name: "quoted \"inner\"", Mailbox: "q", Host: "example.org"}}},
+	{"Date: Mon, 2 Nov 2026 10:00:00 +0000\r\nFrom: d@example.org\r\nSubject: dated\r\n\r\n", "dated", "", "2026-11-02T10:00:00Z", []imap.Address{{Name: "", Mailbox: "d", Host: "example.org"}}},
+	{"Date: 2 Nov 26 10:00 EST\r\nFrom: d@example.org\r\nSubject: odd date\r\n\r\n", "odd date", "", "2026-11-02T10:00:00Z", []imap.Address{{Name: "", Mailbox: "d", Host: "example.org"}}},
+	{"Date: garbage\r\nFrom: d@example.org\r\nSubject: bad date\r\n\r\n", "bad date", "", "", []imap.Address{{Name: "", Mailbox: "d", Host: "example.org"}}},
+	{"From: x@example.org\r\nMessage-ID: <a6@example.org> trailing\r\nSubject: id trailing\r\n\r\n", "id trailing", "a6@example.org", "", []imap.Address{{Name: "", Mailbox: "x", Host: "example.org"}}},
+	{"From: x@example.org\r\nMessage-ID: <a7@[127.0.0.1]>\r\n\r\n", "", "a7@[127.0.0.1]", "", []imap.Address{{Name: "", Mailbox: "x", Host: "example.org"}}},
+	{"From: Very Long name name name name name name name name name name name name name name name name name name name name name name name name name name name name name name name name name name name name name name name name <long@example.org>\r\nSubject: word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word \r\n\r\n", "word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word", "", "", []imap.Address{{Name: "Very Long name name name name name name name name name name name name name name name name name name name name name name name name name name name name name name name name name name name name name name name name", Mailbox: "long", Host: "example.org"}}},
+}
+
+// A message too long for ENVELOPE is read from its fields with the same decoding, so it shows
+// what ENVELOPE would have, except where the server's lenient reading of a broken or grouped
+// address list cannot be matched: those cases are listed, with what is shown instead.
+func TestFallbackParity(t *testing.T) {
+	differs := map[int][]imap.Address{
+		7:  {{Mailbox: "one", Host: "example.org"}, {Name: "Two", Mailbox: "two", Host: "example.org"}, {Mailbox: "solo", Host: "example.org"}}, // no group markers
+		8:  nil,                                                                                                                                 // an empty group: no markers
+		11: nil,                                                                                                                                 // no address: dovecot makes one of MISSING_MAILBOX@MISSING_DOMAIN
+		12: nil,                                                                                                                                 // a source route
+		13: nil,                                                                                                                                 // no domain: dovecot gives MISSING_DOMAIN
+		17: {{Mailbox: "a", Host: "example.org"}, {Mailbox: "b", Host: "example.org"}},                                                          // empty entries: dovecot makes MISSING_MAILBOX@MISSING_DOMAIN
+	}
+	for i, f := range envelopeFixtures {
+		subject, id, date := shortHeadline([]byte(pick(f.raw, shortFields)))
+		from, cut := addressField([]byte(pick(f.raw, fromField)), "From")
+		want, ok := differs[i]
+		if !ok {
+			want = f.from
+		}
+		got := ""
+		if !date.IsZero() {
+			got = date.Format(time.RFC3339)
+		}
+		if subject != f.subject || id != f.id || got != f.date || cut || !slices.Equal(from, want) {
+			t.Errorf("%d %q:\n got %q %q %q %#v %v\nwant %q %q %q %#v", i, f.raw, subject, id, got, from, cut, f.subject, f.id, f.date, want)
+		}
+	}
+}
+
+// A field the server cut keeps what came whole before the cut: a subject its whole words, a list
+// its whole addresses, each marked as cut; a cut Message-ID is left out.
+func TestFallbackCut(t *testing.T) {
+	cut := func(s string) []byte { return []byte(s[:maxEnvelopeBytes]) }
+	subject, id, _ := shortHeadline(cut("Message-ID: <a@example.test>\r\nSubject: " + strings.Repeat("=?UTF-8?Q?caf=C3=A9?= ", 5000)))
+	if id != "a@example.test" || !strings.HasSuffix(subject, "café"+CutMark) || strings.Contains(subject, "=?") {
+		t.Errorf("cut subject: %q…%q, id %q", subject[:20], subject[len(subject)-20:], id)
+	}
+	if _, id, _ := shortHeadline(cut("Subject: Hi\r\nMessage-ID: <" + strings.Repeat("a", maxEnvelopeBytes) + ">")); id != "" {
+		t.Errorf("cut Message-ID: %.20q", id)
+	}
+	var list strings.Builder
+	for i := 0; list.Len() < 2*maxEnvelopeBytes; i++ {
+		fmt.Fprintf(&list, `"Last, First %d" <lf%d@example.org>, `, i, i)
+	}
+	from, wasCut := addressField(cut("From: "+list.String()), "From")
+	if !wasCut || len(from) < 500 {
+		t.Fatalf("cut list: %d addresses, cut %v", len(from), wasCut)
+	}
+	for i, a := range from {
+		if a.Name != fmt.Sprintf("Last, First %d", i) || a.Addr() != fmt.Sprintf("lf%d@example.org", i) {
+			t.Fatalf("address %d: %+v", i, a)
+		}
+	}
+}
+
+// Headers never asks the server to pick fields out of a header over maxFilteredHeader, and keeps
+// only the fields the cut at maxEnvelopeBytes left whole.
+func TestHeadersLongHeader(t *testing.T) {
+	unsub := "List-Unsubscribe: <https://example.test/u>\r\n"
+	dkim := strings.Repeat("DKIM-Signature: v=1; "+strings.Repeat("b", 500)+"\r\n", 100)
+	s := newHeaderServer(t, map[imap.UID]fakeMsg{
+		1: {header: "From: a@example.test\r\n" + unsub},
+		2: {header: hostileMsg(2<<20).header + unsub},
+		3: {header: "From: a@example.test\r\n" + unsub + dkim},
+	})
+	var got map[imap.UID]textproto.MIMEHeader
+	err := s.pool.Do(context.Background(), acct("pw"), func(c *Conn) (err error) {
+		got, err = c.Headers("INBOX", []imap.UID{1, 2, 3}, "List-Unsubscribe", "DKIM-Signature")
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if asked, _ := s.asked("HEADER.FIELDS"); asked[2] {
+		t.Error("asked for the fields of a header over maxFilteredHeader")
+	}
+	if _, ok := got[2]; ok || got[1].Get("List-Unsubscribe") != "<https://example.test/u>" {
+		t.Errorf("got %v", got)
+	}
+	h := got[3]
+	if n := len(h.Values("Dkim-Signature")); h.Get("List-Unsubscribe") == "" || n == 0 || n >= 100 || len(h.Values("Dkim-Signature")[n-1]) != len("v=1; ")+500 {
+		t.Errorf("long fields: unsubscribe %q, %d signatures", h.Get("List-Unsubscribe"), n)
+	}
+}
+
+// BodySource reports a header too long to read whole instead of returning part of it.
+func TestBodySourceLongHeader(t *testing.T) {
+	dkim := strings.Repeat("Received: from x; "+strings.Repeat("b", 500)+"\r\n", 100)
+	s := newHeaderServer(t, map[imap.UID]fakeMsg{
+		1: {header: hostileMsg(2 << 20).header},
+		2: {header: hostileMsg(200 << 10).header},
+		3: {header: dkim + "From: a@example.test\r\nSubject: Hi\r\n"},
+	})
+	for uid, cut := range map[imap.UID]bool{1: true, 2: true, 3: false} {
+		var src Source
+		err := s.pool.Do(context.Background(), acct("pw"), func(c *Conn) (err error) {
+			src, err = c.BodySource("INBOX", uid, 1000, "From", "To", "Subject")
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if src.HeaderCut != cut || cut && src.Header != nil || !cut && !strings.Contains(string(src.Header), "Subject: Hi") || src.Text != "Hi" {
+			t.Errorf("message %d: cut %v, header %.40q, text %q", uid, src.HeaderCut, src.Header, src.Text)
+		}
+	}
+	if asked, _ := s.asked("HEADER.FIELDS"); asked[1] {
+		t.Error("asked for the fields of a header over maxFilteredHeader")
+	}
+}
