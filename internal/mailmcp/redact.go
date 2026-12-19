@@ -20,7 +20,7 @@ func redact(s string) string {
 	s = reURL.ReplaceAllStringFunc(s, redactURL)
 	s, dates := setDatesAside(s)
 	s = reSSN.ReplaceAllString(s, "[ssn]")
-	s = reDigits.ReplaceAllStringFunc(s, redactNumber)
+	s = redactNumbers(s)
 	s = redactCodes(s)
 	return putDatesBack(s, dates)
 }
@@ -168,8 +168,30 @@ func isYear(v string) bool {
 	return len(v) == 4 && (strings.HasPrefix(v, "19") || strings.HasPrefix(v, "20"))
 }
 
+// redactNumbers masks each long number reDigits finds, except the digits after a decimal
+// point ("0.123456789 SOL"), which are a fraction, not an account.
+func redactNumbers(s string) string {
+	var b strings.Builder
+	last := 0
+	for _, m := range reDigits.FindAllStringIndex(s, -1) {
+		if m[0] >= 2 && s[m[0]-1] == '.' && isDigit(s[m[0]-2]) {
+			continue
+		}
+		b.WriteString(s[last:m[0]])
+		b.WriteString(redactNumber(s[m[0]:m[1]]))
+		last = m[1]
+	}
+	if last == 0 {
+		return s
+	}
+	b.WriteString(s[last:])
+	return b.String()
+}
+
 // redactNumber masks a long number: a card number when it passes the Luhn check, otherwise any
-// number of 9 digits or more, keeping the last 4 so a person can still tell accounts apart.
+// number of 9 digits or more, keeping the last 4 so a person can still tell accounts apart. A
+// phone number or ZIP+4 code that a space sets apart from more digits ("Call 555-123-4567 24
+// hours") is a number of its own: it stays, and the digits beside it are judged alone.
 func redactNumber(v string) string {
 	digits := strings.Map(func(r rune) rune {
 		if unicode.IsDigit(r) {
@@ -177,17 +199,24 @@ func redactNumber(v string) string {
 		}
 		return -1
 	}, v)
-	if reNotSecretAll.MatchString(v) {
+	if len(digits) < 9 || reNotSecretAll.MatchString(v) {
 		return v
 	}
 	last4 := digits[len(digits)-4:]
-	if len(digits) >= 13 && len(digits) <= 19 && luhn(digits) {
+	if len(digits) <= 19 && len(digits) >= 13 && luhn(digits) {
 		return "[card ••" + last4 + "]"
 	}
-	if len(digits) >= 9 {
-		return "[number ••" + last4 + "]"
+	for i := range len(v) {
+		if v[i] != ' ' {
+			continue
+		}
+		if before, after := v[:i], v[i+1:]; reNotSecretAll.MatchString(before) {
+			return before + " " + redactNumber(after)
+		} else if reNotSecretAll.MatchString(after) {
+			return redactNumber(before) + " " + after
+		}
 	}
-	return v
+	return "[number ••" + last4 + "]"
 }
 
 func luhn(digits string) bool {

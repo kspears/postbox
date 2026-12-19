@@ -47,6 +47,15 @@ func TestRedact(t *testing.T) {
 		{"Account 5544-2012-01-15-9876", "Account [number ••9876]"},
 		{"Ref 12-11-10-2026-4455", "Ref [number ••4455]"},
 		{"Odd \uE000 2026-12-11 07 text", "Odd \uE000 [number ••1107] text"},
+		{"Call 555-123-4567 24 hours a day", "Call 555-123-4567 24 hours a day"},
+		{"Call (800) 555-1234 7 days a week", "Call (800) 555-1234 7 days a week"},
+		{"Suite 12 Springfield 62704-1234", "Suite 12 Springfield 62704-1234"},
+		{"Springfield 62704-1234 555-123-4567", "Springfield 62704-1234 555-123-4567"},
+		{"Call 555-123-4567 000123456789", "Call 555-123-4567 [number ••6789]"},
+		{"Card 555 123 4567 123 457", "Card [card ••3457]"},
+		{"Account 555-123-4567-8901", "Account [number ••8901]"},
+		{"You unstaked 0.123451206 SOL", "You unstaked 0.123451206 SOL"},
+		{"Balance 1.0 then 000123456789", "Balance 1.0 then [number ••6789]"},
 	}
 	for _, c := range cases {
 		if got := redact(c.in); got != c.want {
