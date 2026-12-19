@@ -2,6 +2,7 @@ package mailmcp
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -184,6 +185,12 @@ const codeWindow = 40
 // so one pass over all three decides every number: the work grows with the text's length.
 func redactCodes(s string, r numberRules) string {
 	words := reCodeWord.FindAllStringIndex(s, -1)
+	if r.wholeWords {
+		// The word of a [code] mark an earlier step wrote names no code.
+		words = slices.DeleteFunc(words, func(w []int) bool {
+			return w[0] > 0 && s[w[0]-1] == '[' && w[1] < len(s) && s[w[1]] == ']'
+		})
+	}
 	if len(words) == 0 {
 		return s
 	}

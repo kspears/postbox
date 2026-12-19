@@ -94,6 +94,9 @@ func TestRedact(t *testing.T) {
 		{"https://a.test/AbCd\u00a0EfGhIjKlMnOpQrStUv", "https://a.test/[token]"},
 		{"Card 4111\u00a01111\u00a01111\u00a01111", "Card [card ••1111]"},
 		{"Code\u3000482\u3000913", "Code\u3000[code]"},
+		// A [code] mark the first step wrote names no code for the second.
+		{"Your code 4829-1300 is here; for anything else call 555\u00a0123", "Your code [code]-[code] is here; for anything else call 555\u00a0123"},
+		{"555-123-4567one-time4829-1300•", "555-123-4567one-time4829-1300•"},
 	}
 	for _, c := range cases {
 		if got := redact(c.in); got != c.want {
