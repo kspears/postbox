@@ -251,6 +251,12 @@ func TestBodyTextHeadLeftOpen(t *testing.T) {
 		// A browser reads everything after a self-closed title as the title's text, since a title
 		// has no end tag here: nothing is left to show.
 		`<head><title/></head><body>Hi</body>`: "",
+		// The sanitiser counts a self-closed raw-text tag as no element but its end tag as one,
+		// and shows the raw text after <script/> as text; read as a plain start tag, it is what
+		// a browser reads.
+		`<head><title/>T</title>Body1<noscript>ns</noscript>Body2`: "Body1Body2",
+		`<body><script/>var x=1</script>Hi`:                        "Hi",
+		`<body><style/>p{}</style>Hi`:                              "Hi",
 		// A template is not raw text: a self-closed one is an empty element.
 		`<head><template/><body>Hi</body>`: "Hi",
 	} {

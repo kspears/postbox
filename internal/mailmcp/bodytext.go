@@ -57,7 +57,7 @@ func bodyText(source string, html bool) (text string, cut bool) {
 	if !html {
 		return strings.TrimSpace(source), false
 	}
-	if lower := strings.ToLower(source); strings.Contains(lower, "hidden") || strings.Contains(lower, "<head") {
+	if lower := strings.ToLower(source); strings.Contains(lower, "hidden") || strings.Contains(lower, "<head") || strings.Contains(lower, "/>") {
 		source = prepareHTML(source)
 	}
 	res := render.HTML(source, render.Options{})
@@ -74,10 +74,12 @@ var inHead = map[string]bool{
 // not end it, and a template's tags are its own.
 var headText = map[string]bool{"noframes": true, "noscript": true, "script": true, "style": true, "template": true, "title": true}
 
-// rawText are the elements of headText after whose start tag the tokenizer reads raw text up to
-// the end tag, even when the start tag is written self-closed (<script/>), as x/net/html's
-// tokenizer does.
-var rawText = map[string]bool{"noframes": true, "noscript": true, "script": true, "style": true, "title": true}
+// rawText are the elements after whose start tag x/net/html's tokenizer, as a browser, reads raw
+// text up to the end tag, even when the start tag is written self-closed (<script/>).
+var rawText = map[string]bool{
+	"iframe": true, "noembed": true, "noframes": true, "noscript": true, "plaintext": true, "script": true,
+	"style": true, "textarea": true, "title": true, "xmp": true,
+}
 
 // prepareHTML readies a body for the sanitiser, which drops the attribute hidden and drops the
 // content of a head up to its end tag. Every element with the hidden attribute carries
@@ -85,7 +87,8 @@ var rawText = map[string]bool{"noframes": true, "noscript": true, "script": true
 // the HTML parsing rules close it: at a body tag, at a start tag that cannot be in a head, at
 // text outside its title, style, script and the like, or at an end tag of body, html or br; a
 // later head tag is dropped, as a browser ignores it. Otherwise the body would vanish with the
-// head. It goes over the tags once and builds no tree, since it runs on mail before compose's
+// head. A self-closed raw-text tag (<script/>) is written as a start tag, as the tokenizer reads
+// it. It goes over the tags once and builds no tree, since it runs on mail before compose's
 // work budget (see compose.VisibleText); every other byte stays as it was.
 func prepareHTML(doc string) string {
 	var b strings.Builder
@@ -106,6 +109,12 @@ func prepareHTML(doc string) string {
 		case start:
 			t = z.Token()
 			name = t.Data
+			if tt == nethtml.SelfClosingTagToken && rawText[name] {
+				// The sanitiser would count it as no element, then its end tag as one, and show
+				// a script's or style's raw text.
+				t.Type, tt = nethtml.StartTagToken, nethtml.StartTagToken
+				raw, changed = t.String(), true
+			}
 		case tt == nethtml.EndTagToken:
 			n, _ := z.TagName()
 			name = string(n)
@@ -132,7 +141,7 @@ func prepareHTML(doc string) string {
 		case start:
 			if !inHead[name] {
 				closeHead = true
-			} else if headText[name] && (tt == nethtml.StartTagToken || rawText[name]) {
+			} else if headText[name] && tt == nethtml.StartTagToken {
 				inside = name
 			}
 		case tt == nethtml.EndTagToken:

@@ -398,11 +398,13 @@ and `body`.
   ends before the text: main's sanitiser dropped everything up to `</head>` or the end, so it
   read nothing for a `div`, `span`, `p` or text after the title, a link then text, `</br>`, a
   script or `noscript` then the body, or a second head, where a browser, and now this server,
-  shows the text (fixtures 30 to 32 of `testdata/hostile`). Raw text after a self-closed
-  `<script/>`, `<style/>`, `<noscript/>`, `<noframes/>` or `<title/>` is read up to its end tag,
-  as the tokenizer and a browser read it (fixtures 33 and 34), so the head stays open through it;
-  after a self-closed `<title/>` a browser reads the rest of the document as the title, and the
-  server shows nothing. The same conversion makes
+  shows the text (fixtures 30 to 32 of `testdata/hostile`). A self-closed raw-text tag
+  (`<script/>`, `<style/>`, `<title/>`, `<noscript/>` and the rest of the tokenizer's list) is
+  read as a start tag, as the tokenizer and a browser read it, in the head and in the body: the
+  raw text after it, to its end tag, is never shown (main showed `var x=1` from
+  `<script/>var x=1</script>`, and lost the text after a later end tag of the same kind), and a
+  head stays open through it (fixtures 33 and 34). After a self-closed `<title/>` with no end tag
+  a browser reads the rest of the document as the title, and the server shows nothing. The same conversion makes
   `save_draft`'s quote. `snippet` is
   Postbox's own. Remote content is never fetched.
 - A conversation of more than 100 messages in its folder is read as the folder's newest 100
