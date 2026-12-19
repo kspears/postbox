@@ -336,6 +336,15 @@ func TestListHostileHeader(t *testing.T) {
 	if asked, _ := s.asked("ENVELOPE"); asked[3] || asked[5] {
 		t.Errorf("asked for ENVELOPE of %v", asked)
 	}
+	// The Message-ID and In-Reply-To are asked of a short header alone: dovecot aborts when
+	// the fields it picks out of a header pass about 10 MB.
+	s.mu.Lock()
+	for _, l := range s.log {
+		if strings.Contains(l.items, idProbeItem) && (slices.Contains(l.uids, 3) || slices.Contains(l.uids, 5)) {
+			t.Errorf("asked for the Message-ID and In-Reply-To of a long header: %v", l.uids)
+		}
+	}
+	s.mu.Unlock()
 	if asked, _ := s.asked("HEADER.FIELDS"); asked[5] {
 		t.Error("asked for the fields of a header over maxFilteredHeader")
 	}

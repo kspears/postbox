@@ -385,8 +385,10 @@ conversations whose messages each carry a 30 KiB comment in the `Message-ID` lis
 20 s on origin/main and before this check, against about 0.2 s now; with 100 such messages on
 a page, the list failed at its 30 s limit on every build. (The
 change that made the server's own reading of a Message-ID linear described that cost as new;
-origin/main had it too.) Whether the two fields pass 1 KiB is asked with the flags, arrival
-and size, and dovecot answers it from its cache: about 0.003 ms a message, where a question
+origin/main had it too.) Whether the two fields pass 1 KiB is asked, after the flags, arrival
+and size, of a message whose header is at most 32 KiB alone (a longer one is never read as
+ENVELOPE, and dovecot aborts when the fields it picks out of a header pass about 10 MB), and
+dovecot answers it from its cache: about 0.003 ms a message, where a question
 that opens the message costs 1.6 to 1.9 ms. A message over it is read as header fields, below;
 just under it, the library takes at most about 0.2 ms a message. A normal page of 50
 conversations lists in about 0.2 s, as before. The envelope of an attached message, inside the

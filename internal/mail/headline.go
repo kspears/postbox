@@ -150,31 +150,30 @@ func headerPart(offset, size int64, names ...string) *imap.FetchItemBodySection 
 const stampChunk = 1000
 
 // stamps fetches the flags, arrival and size of uids in the open folder, and with probe the
-// header's length and whether the Message-ID and In-Reply-To pass maxIDFields too, stampChunk
-// at a time, keeping only the stamps. A UID that is gone is left
-// out. The server answers the flags, arrival and size from its index, but reads the message to
-// find its header's length, at about 2 ms each, so only a message larger than maxEnvelopeBytes
-// is probed: a smaller one's header is no longer than the message, which places it at the first
-// of headerSteps at least as long, an upper bound that is exact up to 4 KiB.
+// header's length and, for a header of at most maxEnvelopeBytes, whether its Message-ID and
+// In-Reply-To pass maxIDFields, stampChunk at a time, keeping only the stamps. A UID that is
+// gone is left out. The server answers the flags, arrival and size from its index, but reads
+// the message to find its header's length, at about 2 ms each, so only a message larger than
+// maxEnvelopeBytes is probed: a smaller one's header is no longer than the message, which
+// places it at the first of headerSteps at least as long, an upper bound that is exact up to
+// 4 KiB. The two fields are asked of a short header alone, since dovecot aborts when the
+// fields it picks out of a header pass about 10 MB; it answers from its cache.
 func (c *Conn) stamps(uids []imap.UID, probe bool) (map[imap.UID]stamp, error) {
 	out := make(map[imap.UID]stamp, len(uids))
-	var large []imap.UID
-	ids := headerPart(maxIDFields, 1, idFields...)
-	opts := &imap.FetchOptions{UID: true, Flags: true, InternalDate: true, RFC822Size: true}
-	if probe {
-		opts.BodySection = []*imap.FetchItemBodySection{ids}
-	}
+	var large, short []imap.UID
 	for chunk := range slices.Chunk(slices.Compact(slices.Sorted(slices.Values(uids))), stampChunk) {
-		bufs, err := c.Fetch(imap.UIDSetNum(chunk...), opts).Collect()
+		bufs, err := c.Fetch(imap.UIDSetNum(chunk...), &imap.FetchOptions{
+			UID: true, Flags: true, InternalDate: true, RFC822Size: true,
+		}).Collect()
 		if err != nil {
 			return nil, err
 		}
 		for _, b := range bufs {
 			s := stamp{flags: b.Flags, arrived: b.InternalDate, header: maxFilteredHeader + 1, size: b.RFC822Size}
 			if probe {
-				s.longIDs = len(b.FindBodySection(ids)) > 0
 				if i := slices.IndexFunc(headerSteps, func(n int64) bool { return s.size <= n }); i >= 0 && s.size <= maxEnvelopeBytes {
 					s.header = headerSteps[i]
+					short = append(short, b.UID)
 				} else {
 					large = append(large, b.UID)
 				}
@@ -203,6 +202,22 @@ func (c *Conn) stamps(uids []imap.UID, probe bool) (map[imap.UID]stamp, error) {
 				}
 			}
 			out[b.UID] = s
+			if s.header <= maxEnvelopeBytes {
+				short = append(short, b.UID)
+			}
+		}
+	}
+	ids := headerPart(maxIDFields, 1, idFields...)
+	for chunk := range slices.Chunk(slices.Sorted(slices.Values(short)), stampChunk) {
+		bufs, err := c.Fetch(imap.UIDSetNum(chunk...), &imap.FetchOptions{UID: true, BodySection: []*imap.FetchItemBodySection{ids}}).Collect()
+		if err != nil {
+			return nil, err
+		}
+		for _, b := range bufs {
+			if s, ok := out[b.UID]; ok {
+				s.longIDs = len(b.FindBodySection(ids)) > 0
+				out[b.UID] = s
+			}
 		}
 	}
 	return out, nil
