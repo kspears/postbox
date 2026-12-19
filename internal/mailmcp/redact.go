@@ -168,13 +168,14 @@ func isYear(v string) bool {
 	return len(v) == 4 && (strings.HasPrefix(v, "19") || strings.HasPrefix(v, "20"))
 }
 
-// redactNumbers masks each long number reDigits finds, except the digits after a decimal
-// point ("0.123456789 SOL"), which are a fraction, not an account.
+// redactNumbers masks each long number reDigits finds, except the digits after the decimal
+// point of a number standing on its own ("0.123456789 SOL"), which are a fraction, not an
+// account. Inside a path or an identifier ("signup/1718880.123456789") they are still masked.
 func redactNumbers(s string) string {
 	var b strings.Builder
 	last := 0
 	for _, m := range reDigits.FindAllStringIndex(s, -1) {
-		if m[0] >= 2 && s[m[0]-1] == '.' && isDigit(s[m[0]-2]) {
+		if fraction(s[:m[0]]) {
 			continue
 		}
 		b.WriteString(s[last:m[0]])
@@ -186,6 +187,17 @@ func redactNumbers(s string) string {
 	}
 	b.WriteString(s[last:])
 	return b.String()
+}
+
+// fraction reports whether before ends in a whole number and a decimal point, the number
+// starting the text or set off by a space, a bracket or a currency sign.
+func fraction(before string) bool {
+	whole := strings.TrimRight(strings.TrimSuffix(before, "."), "0123456789")
+	if len(whole) == len(before) || len(whole) >= len(before)-1 {
+		return false // no point, or no digit before it
+	}
+	r, _ := utf8.DecodeLastRuneInString(whole)
+	return whole == "" || unicode.IsSpace(r) || strings.ContainsRune("($€£¥~≈+-", r)
 }
 
 // redactNumber masks a long number: a card number when it passes the Luhn check, otherwise any
