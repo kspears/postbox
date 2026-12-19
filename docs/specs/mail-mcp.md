@@ -394,9 +394,15 @@ and `body`.
   `noscript`, `script`, `style`, `template` and `title`), at text outside those, or at an end
   tag of `body`, `html` or `br`; a later `head` tag is ignored, as a browser ignores it.
   Otherwise the sanitiser, which drops a head's content up to its end tag, would drop the body
-  with it. This differs from main for `<head><title>T</title><p>Hello</p>` and a head of `meta`
-  and `style` left open before `<body>`, where main read no text and a browser, and now this
-  server, shows "Hello" (fixtures 30 to 32 of `testdata/hostile`). The same conversion makes
+  with it. This differs from main where a head left open, or holding a tag a head cannot hold,
+  ends before the text: main's sanitiser dropped everything up to `</head>` or the end, so it
+  read nothing for a `div`, `span`, `p` or text after the title, a link then text, `</br>`, a
+  script or `noscript` then the body, or a second head, where a browser, and now this server,
+  shows the text (fixtures 30 to 32 of `testdata/hostile`). Raw text after a self-closed
+  `<script/>`, `<style/>`, `<noscript/>`, `<noframes/>` or `<title/>` is read up to its end tag,
+  as the tokenizer and a browser read it (fixtures 33 and 34), so the head stays open through it;
+  after a self-closed `<title/>` a browser reads the rest of the document as the title, and the
+  server shows nothing. The same conversion makes
   `save_draft`'s quote. `snippet` is
   Postbox's own. Remote content is never fetched.
 - A conversation of more than 100 messages in its folder is read as the folder's newest 100
@@ -616,7 +622,11 @@ Text keeps its own space characters. The rules:
   separator is not masked; digits glued to letters (`ID123456789`, `otp482913`) are not; a link
   glued straight after a letter, digit or `_` (`Reset_https://…?token=…`,
   `2026-12-11https://…`) is not treated as a link; nor are codes written digit by digit, digit
-  groups separated by a tab or a zero-width space, or full-width digits.
+  groups separated by a tab or a zero-width space, or full-width digits. Step 2 also leaves
+  digits glued to a letter of any script, so a number written with Unicode spaces beside
+  non-ASCII letters (a card number written between kana with U+3000 between its groups, as in
+  カード4111　1111　1111　1111です) is masked only where step 1's rules, with their ASCII spaces,
+  find it: there, not at all.
 
 `offset` counts characters of the redacted text, so reading on lines up with what was read.
 
@@ -1231,10 +1241,11 @@ Live, by hand, after the deploy:
    that a task can run with the two mail connectors and no web access.
 4. **Known limit: slow structures in a conversation list.** Accepted for now by Kevin on
    2026-12-18. Listing a page of conversations that each end in a message with an attached
-   message carrying about 100 KB of bare-comma headers takes 18.8 s for one
-   `list_conversations` call alone at the production half processor, 9.3 s of it processor
-   time (about 30 s when four run at once), because the mail server returns about 13 MB of
-   structure for each such message. Memory stays bounded and other mailboxes keep answering, more slowly (at worst 3.4 s
+   message carrying about 100 KB of bare-comma headers takes 10.7 to 13.2 s for one
+   `list_conversations` call alone at the production half processor, 5.3 to 6.5 s of it
+   processor time; four at once finished at 25.5 to 51.6 s (measured on 2026-12-19 with 50 such
+   conversations, the machine's load average about 3 to 4), because the mail server returns
+   about 13 MB of structure for each such message. Memory stays bounded and other mailboxes keep answering, more slowly (at worst 3.4 s
    in a mix of two hostile mailboxes and ordinary ones), while the hostile mailboxes'
    simultaneous calls time out, both of them in that mix. A time limit on reading structures is a
    follow-up.
