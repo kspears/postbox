@@ -175,23 +175,15 @@ func redactNumbers(s string) string {
 	var b strings.Builder
 	last := 0
 	for _, m := range reDigits.FindAllStringIndex(s, -1) {
-		v, kept := s[m[0]:m[1]], ""
-		if fraction(s[:m[0]]) {
-			// Only the fraction's own digits stay, unless they are a card number: groups after
-			// them ("$1.00 4111 1111 ...") are judged as a number of their own.
-			i := strings.IndexAny(v, " -")
-			if i < 0 {
-				i = len(v)
-			}
-			if !card(v[:i]) {
-				if i == len(v) {
-					continue
-				}
-				kept, v = v[:i+1], v[i+1:]
-			}
+		v := s[m[0]:m[1]]
+		// Only an unbroken run of digits that ends the number is a fraction; a run with more
+		// groups after it ("$1.00 4111 1111 1111 1111", "0.1234567890.5678") is masked whole,
+		// as is a card number.
+		if fraction(s[:m[0]]) && !joinedNumber(s[m[1]:]) && !strings.ContainsAny(v, " -") && !card(v) {
+			continue
 		}
 		b.WriteString(s[last:m[0]])
-		b.WriteString(kept + redactNumber(v))
+		b.WriteString(redactNumber(v))
 		last = m[1]
 	}
 	if last == 0 {
@@ -217,13 +209,24 @@ func fraction(before string) bool {
 	}
 	whole = strings.TrimRight(whole, "+-~≈")
 	r, _ := utf8.DecodeLastRuneInString(whole)
-	return whole == "" || unicode.IsSpace(r) || strings.ContainsRune("($€£¥", r)
+	if unicode.IsSpace(r) {
+		// "10 2.123456789" may be one number written in groups.
+		prev := whole[:len(whole)-utf8.RuneLen(r)]
+		return prev == "" || !isDigit(prev[len(prev)-1])
+	}
+	return whole == "" || strings.ContainsRune("($€£¥", r)
+}
+
+// joinedNumber reports whether s starts with a space, a dot or a dash and then a digit: more
+// of the same number.
+func joinedNumber(s string) bool {
+	return len(s) >= 2 && strings.ContainsRune(" .-", rune(s[0])) && isDigit(s[1])
 }
 
 // redactNumber masks a long number: a card number when it passes the Luhn check, otherwise any
 // number of 9 digits or more, keeping the last 4 so a person can still tell accounts apart. A
-// punctuated phone number or ZIP+4 code that a space sets apart from a short number ("Call
-// 555-123-4567 24 hours") or from another such code stays.
+// dashed phone number or ZIP+4 code that a space sets apart from a number of at most 3 digits
+// ("Call 555-123-4567 24 hours") stays.
 func redactNumber(v string) string {
 	digits := strings.Map(func(r rune) rune {
 		if unicode.IsDigit(r) {
@@ -242,19 +245,18 @@ func redactNumber(v string) string {
 		if v[i] != ' ' {
 			continue
 		}
-		before, after := v[:i], v[i+1:]
-		if punctuated(before) && (short(after) || punctuated(after)) ||
-			punctuated(after) && short(before) {
-			return before + " " + after
+		if before, after := v[:i], v[i+1:]; dashed(before) && short(after) || short(before) && dashed(after) {
+			return v
 		}
 	}
 	return "[number ••" + last4 + "]"
 }
 
-// punctuated reports a phone number or ZIP+4 code written with a dash, a dot or brackets.
-// Groups split only by spaces ("123 456 7890 1234") could as well be an account number.
-func punctuated(v string) bool {
-	return strings.ContainsAny(v, "-.()") && reNotSecretAll.MatchString(v)
+// dashed reports a phone number or ZIP+4 code written with dashes alone ("555-123-4567",
+// "62704-1234"). Groups split by spaces ("123 456 7890 1234", "923 015 907-9634") could as well
+// be an account number.
+func dashed(v string) bool {
+	return !strings.Contains(v, " ") && strings.Contains(v, "-") && reNotSecretAll.MatchString(v)
 }
 
 // short reports a number of at most 3 digits, such as the "24" of "24 hours".
