@@ -3,13 +3,14 @@ package mail
 import (
 	"cmp"
 	"iter"
-	"regexp"
+	"net/textproto"
 	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	"github.com/emersion/go-imap/v2"
+	gomail "github.com/emersion/go-message/mail"
 )
 
 // Cursor places a conversation in a folder's newest-first order: the arrival time and UID of
@@ -96,9 +97,6 @@ func (c *Conn) ConversationsBefore(folder string, before *Cursor) (convs []Conve
 	return convs, next, err
 }
 
-// reMessageID finds a Message-ID in angle brackets, giving it without them.
-var reMessageID = regexp.MustCompile(`<([^<>\s]+)>`)
-
 // maxMessageIDLen is the longest Message-ID, without its angle brackets, that the searches for
 // replies name: the most that fits RFC 5322's line of 998 characters as "Message-ID: <id>". A
 // Message-ID cannot be folded, so a longer one is not a real one and nothing answers it.
@@ -134,45 +132,71 @@ func idBatches(ids []string) iter.Seq[[]string] {
 }
 
 // AnsweredIn returns which of ids (Message-IDs without angle brackets) a message in the folder
-// sent answers, by its In-Reply-To. Searches carry the ids in batches (see idBatches); an id
-// too long to be real is answered by none. A missing sent folder answers none.
+// sent answers, by its In-Reply-To (see answering). A missing sent folder answers none.
 func (c *Conn) AnsweredIn(sent string, ids []string) (map[string]bool, error) {
 	out := map[string]bool{}
 	if sent == "" || len(ids) == 0 {
 		return out, nil
 	}
+	found, err := c.answering(sent, ids, "In-Reply-To")
+	if err != nil {
+		return nil, err
+	}
+	for _, named := range found {
+		for _, id := range named {
+			out[id] = true
+		}
+	}
+	return out, nil
+}
+
+// answering returns the messages of the folder sent, opened read-only, whose fields (In-Reply-To,
+// References) name one of ids exactly, with the ids each names. The mail server's search only
+// gives candidates: with full-text search it matches any message sharing a word of an id, so
+// "<com@[com]>" finds every message naming a ".com" id. So each hit's fields are read through
+// the bounded header path (see fields) and parsed as a mail parser reads a msg-id list, which
+// leaves out an id in a comment or after a phrase. Searches carry the ids in batches (see
+// idBatches); an id too long to be real is answered by none. A missing folder answers none.
+func (c *Conn) answering(sent string, ids []string, fields ...string) (map[imap.UID][]string, error) {
 	if _, err := c.Client.Select(sent, &imap.SelectOptions{ReadOnly: true}).Wait(); err != nil {
 		if isClientNo(err) {
-			return out, nil
+			return nil, nil
 		}
 		return nil, err
 	}
-	want := map[string]bool{}
+	want := map[string]string{}
 	for _, id := range ids {
-		want[id] = true
+		want[id] = id
 	}
 	var hits []imap.UID
 	for batch := range idBatches(ids) {
-		found, err := c.UIDSearch(anyHeader([]string{"In-Reply-To"}, batch), nil).Wait()
+		found, err := c.UIDSearch(anyHeader(fields, batch), nil).Wait()
 		if err != nil {
 			return nil, err
 		}
 		hits = append(hits, found.AllUIDs()...)
 	}
+	out := map[imap.UID][]string{}
 	if len(hits) == 0 {
 		return out, nil
 	}
-	// Only In-Reply-To is read, by the bounded path unsubscribe uses, not the whole ENVELOPE.
-	headers, err := c.Headers(sent, hits, "In-Reply-To")
-	if err != nil {
-		return nil, err
-	}
-	for _, h := range headers {
-		for _, m := range reMessageID.FindAllStringSubmatch(h.Get("In-Reply-To"), -1) {
-			if want[m[1]] {
-				out[m[1]] = true
+	err := c.fields(hits, fields, func(uid imap.UID, h textproto.MIMEHeader) {
+		for _, f := range fields {
+			for _, v := range h.Values(f) {
+				// The list up to a malformed id is kept, as go-imap reads ENVELOPE's In-Reply-To.
+				var parsed gomail.Header
+				parsed.Set(f, v)
+				named, _ := parsed.MsgIDList(f)
+				for _, id := range named {
+					if w, ok := want[id]; ok && !slices.Contains(out[uid], w) {
+						out[uid] = append(out[uid], w)
+					}
+				}
 			}
 		}
+	})
+	if err != nil {
+		return nil, err
 	}
 	return out, nil
 }

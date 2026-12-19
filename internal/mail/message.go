@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"mime/quotedprintable"
 	"slices"
 	"strings"
@@ -315,10 +316,10 @@ func anyHeader(fields, values []string) *imap.SearchCriteria {
 	return criteria
 }
 
-// repliesIn finds, in the Sent folder, messages that answer any message of the conversation.
-// With most above 0, for a limited read, it searches for replies to every message given and
-// reads only the most put in Sent last, by UID. With most 0, as webmail reads, it searches for
-// replies to the newest twenty.
+// repliesIn finds, in the Sent folder, messages whose In-Reply-To or References name a message
+// of the conversation exactly (see answering). With most above 0, for a limited read, it looks
+// for replies to every message given and reads only the most of them put in Sent last, by UID.
+// With most 0, as webmail reads, it looks for replies to the newest twenty.
 func (c *Conn) repliesIn(sent string, msgs []Message, most int) ([]Message, error) {
 	var ids []string
 	for _, m := range msgs {
@@ -335,25 +336,11 @@ func (c *Conn) repliesIn(sent string, msgs []Message, most int) ([]Message, erro
 		ids = ids[len(ids)-20:]
 	}
 
-	if _, err := c.Client.Select(sent, nil).Wait(); err != nil {
-		if isClientNo(err) {
-			return nil, nil // no Sent folder yet
-		}
+	found, err := c.answering(sent, ids, "In-Reply-To", "References")
+	if err != nil || len(found) == 0 {
 		return nil, err
 	}
-	var uids []imap.UID
-	for batch := range idBatches(ids) {
-		found, err := c.UIDSearch(anyHeader([]string{"In-Reply-To", "References"}, batch), nil).Wait()
-		if err != nil {
-			return nil, err
-		}
-		uids = append(uids, found.AllUIDs()...)
-	}
-	slices.Sort(uids)
-	uids = slices.Compact(uids)
-	if len(uids) == 0 {
-		return nil, nil
-	}
+	uids := slices.Sorted(maps.Keys(found))
 	if most > 0 && len(uids) > most {
 		uids = uids[len(uids)-most:]
 	}

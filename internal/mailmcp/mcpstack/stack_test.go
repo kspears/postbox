@@ -556,3 +556,62 @@ func TestLongMessageIDs(t *testing.T) {
 		t.Errorf("read_conversation: %+v", out.Messages)
 	}
 }
+
+// appendSent puts raw messages in the owner's Sent folder.
+func appendSent(t *testing.T, pool *pbmail.Pool, acct pbmail.Account, raws ...string) {
+	t.Helper()
+	err := pool.Do(t.Context(), acct, func(c *pbmail.Conn) error {
+		for _, raw := range raws {
+			cmd := c.Client.Append("Sent", int64(len(raw)), nil)
+			if _, err := cmd.Write([]byte(raw)); err != nil {
+				return err
+			}
+			if err := cmd.Close(); err != nil {
+				return err
+			}
+			if _, err := cmd.Wait(); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// With full-text search, dovecot finds every Sent message whose In-Reply-To or References
+// shares a word with the Message-ID searched for. A stranger's message with the Message-ID
+// <com@[com]> matches the owner's replies to anything at a .com address; none of them is shown
+// with it, and its conversation is not marked replied.
+func TestStrangerMessageIDWords(t *testing.T) {
+	pool, acct := owner(t, "mcpread@example.test")
+	cs := connect(t, "mcpread@example.test", env(t, "MCP_READ_PW"), "198.51.100.14")
+	fill(t, pool, acct, "Stranger", []string{"From: Mallory <mallory@example.org>\r\nSubject: Hello\r\nMessage-ID: <com@[com]>\r\n"})
+	var replies []string
+	for i, to := range []string{"shop", "bank", "doctor"} {
+		replies = append(replies, fmt.Sprintf("From: Owner <mcpread@example.test>\r\nSubject: Re: private %d\r\n"+
+			"Message-ID: <private%d@mail.example.com>\r\nIn-Reply-To: <x%d@%s.example.com>\r\n"+
+			"References: <x%d@%s.example.com>\r\n\r\nPrivate reply.\r\n", i, i, i, to, i, to))
+	}
+	appendSent(t, pool, acct, replies...)
+	var list struct {
+		Conversations []struct {
+			conv
+			Replied bool `json:"replied"`
+		} `json:"conversations"`
+	}
+	call(t, cs, "list_conversations", map[string]any{"folder": "Stranger"}, &list)
+	if len(list.Conversations) != 1 || list.Conversations[0].Replied {
+		t.Fatalf("list_conversations: %+v", list.Conversations)
+	}
+	var out struct {
+		Messages []struct {
+			Folder string `json:"folder"`
+		} `json:"messages"`
+	}
+	call(t, cs, "read_conversation", map[string]any{"folder": "Stranger", "id": list.Conversations[0].ID}, &out)
+	if len(out.Messages) != 1 {
+		t.Errorf("read_conversation shows %d messages, want the stranger's alone: %+v", len(out.Messages), out.Messages)
+	}
+}

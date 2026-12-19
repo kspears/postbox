@@ -89,7 +89,8 @@ type headerServer struct {
 	pool     *Pool
 	mu       sync.Mutex
 	log      []fetchLog
-	searches []int // the length of each UID SEARCH line
+	searches []int    // the length of each UID SEARCH line
+	opened   []string // each SELECT or EXAMINE and the folder it names
 }
 
 // maxCommandLine is dovecot's limit on a command line (imap_max_line_length, 64 KiB).
@@ -129,6 +130,7 @@ func newMailServer(t *testing.T, inbox, sent map[imap.UID]fakeMsg) *headerServer
 			}
 			s.mu.Lock()
 			selected = msgs
+			s.opened = append(s.opened, verb+" "+strings.Trim(strings.SplitN(line, " ", 3)[2], `"`))
 			s.mu.Unlock()
 			return fmt.Sprintf("* %d EXISTS\r\n* OK [UIDVALIDITY 1] ok\r\n", len(msgs)) + tag + " OK [READ-WRITE] done\r\n", false
 		case verb == "UID" && strings.Contains(line, " SEARCH "):
@@ -164,19 +166,26 @@ func newMailServer(t *testing.T, inbox, sent map[imap.UID]fakeMsg) *headerServer
 	return s
 }
 
-// search answers a search of In-Reply-To and References for quoted Message-IDs: the UIDs of
-// msgs whose fields hold any of them, each led by a space.
+// search answers a search of In-Reply-To and References for quoted Message-IDs as dovecot's
+// full-text search (flatcurve, substring matching, the address tokenizer) does: the id is split
+// into words, and a message matches when its fields hold any word of any id. So it finds every
+// true answer and many messages that answer something else. The UIDs come each led by a space.
 func search(line string, msgs map[imap.UID]fakeMsg) string {
-	ids := regexp.MustCompile(`"(<[^"]*>)"`).FindAllStringSubmatch(line, -1)
+	var words []string
+	for _, id := range regexp.MustCompile(`"(<[^"]*>)"`).FindAllStringSubmatch(line, -1) {
+		words = append(words, reSearchWord.FindAllString(id[1], -1)...)
+	}
 	var out strings.Builder
 	for u, m := range msgs {
-		fields := pick(m.header, []string{"In-Reply-To", "References"})
-		if slices.ContainsFunc(ids, func(id []string) bool { return strings.Contains(fields, id[1]) }) {
+		fields := strings.ToLower(pick(m.header, []string{"In-Reply-To", "References"}))
+		if slices.ContainsFunc(words, func(w string) bool { return strings.Contains(fields, strings.ToLower(w)) }) {
 			fmt.Fprintf(&out, " %d", u)
 		}
 	}
 	return out.String()
 }
+
+var reSearchWord = regexp.MustCompile(`[\p{L}\p{N}]+`)
 
 func parseUIDs(set string) []imap.UID {
 	var out []imap.UID

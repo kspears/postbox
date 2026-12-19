@@ -149,23 +149,62 @@ func (c *Conn) Headers(folder string, uids []imap.UID, names ...string) (map[ima
 	if _, err := c.Client.Select(folder, nil).Wait(); err != nil {
 		return nil, err
 	}
-	stamps, err := c.stamps(uids)
+	err := c.fields(uids, names, func(uid imap.UID, h textproto.MIMEHeader) { out[uid] = h })
 	if err != nil {
 		return nil, err
 	}
-	var safe []imap.UID
-	for uid, s := range stamps {
-		if s.header <= maxFilteredHeader {
-			safe = append(safe, uid)
+	return out, nil
+}
+
+// fields reads the named header fields of uids in the open folder as Headers describes, and
+// calls each for every message that gives them. The messages are read in batches of at most
+// maxBatch messages and envelopeBudget bytes of fields, each a message's header length up to
+// maxEnvelopeBytes, under that much of headerReading's weight, so thousands of messages never
+// have their fields held at once.
+func (c *Conn) fields(uids []imap.UID, names []string, each func(imap.UID, textproto.MIMEHeader)) error {
+	uids = slices.Compact(slices.Sorted(slices.Values(uids)))
+	// The lengths are asked for a thousand at a time, so no command names more UIDs than fit
+	// the server's line.
+	for chunk := range slices.Chunk(uids, 1000) {
+		stamps, err := c.stamps(chunk)
+		if err != nil {
+			return err
+		}
+		var safe []imap.UID
+		for _, uid := range chunk {
+			if s, ok := stamps[uid]; ok && s.header <= maxFilteredHeader {
+				safe = append(safe, uid)
+			}
+		}
+		cost := func(uid imap.UID) int64 { return min(stamps[uid].header, maxEnvelopeBytes) }
+		var batch []imap.UID
+		var weight int64
+		for i, uid := range safe {
+			batch = append(batch, uid)
+			weight += cost(uid)
+			if i+1 < len(safe) && len(batch) < maxBatch && weight+cost(safe[i+1]) <= envelopeBudget {
+				continue
+			}
+			if err := c.fieldBatch(batch, weight, names, each); err != nil {
+				return err
+			}
+			batch, weight = batch[:0], 0
 		}
 	}
-	if len(safe) == 0 {
-		return out, nil
-	}
-	section := headerPart(0, maxEnvelopeBytes, names...)
-	msgs, err := c.Client.Fetch(imap.UIDSetNum(safe...), &imap.FetchOptions{UID: true, BodySection: []*imap.FetchItemBodySection{section}}).Collect()
+	return nil
+}
+
+// fieldBatch reads the named fields of one batch, weight bytes of header reading, for fields.
+func (c *Conn) fieldBatch(batch []imap.UID, weight int64, names []string, each func(imap.UID, textproto.MIMEHeader)) error {
+	release, err := c.weigh(weight)
 	if err != nil {
-		return nil, err
+		return err
+	}
+	defer release()
+	section := headerPart(0, maxEnvelopeBytes, names...)
+	msgs, err := c.Client.Fetch(imap.UIDSetNum(batch...), &imap.FetchOptions{UID: true, BodySection: []*imap.FetchItemBodySection{section}}).Collect()
+	if err != nil {
+		return err
 	}
 	for _, m := range msgs {
 		raw := m.FindBodySection(section)
@@ -178,7 +217,7 @@ func (c *Conn) Headers(folder string, uids []imap.UID, names ...string) (map[ima
 		if err != nil {
 			continue
 		}
-		out[m.UID] = h
+		each(m.UID, h)
 	}
-	return out, nil
+	return nil
 }

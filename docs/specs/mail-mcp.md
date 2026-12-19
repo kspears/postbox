@@ -309,7 +309,9 @@ one of the server's own messages, `server_message` (`summary`).
 - `replied` is true when any message of the conversation carries `\Answered`, or the
   conversation has a message in the Sent folder. Sent is used because the server does not know
   the owner's aliases. A Sent message the search finds is read for its `In-Reply-To` field
-  alone, as unsubscribe headers are read (up to 32 KiB, never from a header over 1 MiB).
+  alone, as unsubscribe headers are read (up to 32 KiB, never from a header over 1 MiB), and
+  counts only when that field names one of the conversation's Message-IDs exactly (see the
+  reply searches under `read_conversation`).
 - `kept_uids` are the messages `move` will refuse (see "Kept messages").
 
 Header values a sender writes are cut in every result and log entry, on a character boundary,
@@ -397,9 +399,21 @@ and `body`.
   every one of the 100 kept (a reply only to an older message is not found), five searches of
   20 Message-IDs for 100 ordinary ones, and come in addition to them, so a sender's dates cannot
   push them out: at most 100 replies, those with the highest uids in Sent (the last put there),
-  picked from the search's result before any is read. Other replies beyond those are left out
+  picked from the replies the search finds and the check below confirms, before any is read. Other replies beyond those are left out
   and not counted. Webmail, which reads a whole conversation, searches for replies to its
   newest 20 messages, as before. A message's `Date` orders the result but decides nothing that is kept.
+- A message the search for the owner's replies finds is only a candidate. With the full-text
+  search production runs (flatcurve, substring matching, the address tokenizer), dovecot splits
+  the Message-ID into words and matches any Sent message whose `In-Reply-To` or `References`
+  holds one: a stranger's message with the Message-ID `<com@[com]>` matched every reply the owner
+  sent to a `.com` address. So, before any Sent message is read, each hit's `In-Reply-To` and
+  `References` are read through the bounded header path unsubscribe uses (up to 32 KiB, never
+  from a header over 1 MiB; at most 32 messages and 128 KiB a fetch, so thousands of hits are
+  never held at once), parsed as a mail parser reads a list of Message-IDs (an id in a comment
+  or after a phrase is not one), and the message is kept only when one of them names a
+  Message-ID of the conversation exactly. The most-replies cut applies to the messages kept.
+  The cost is one bounded header read per hit. Webmail's conversation and `replied` get the same
+  check.
 - The searches for the owner's replies, here and for `replied` in `list_conversations`, leave
   out a Message-ID longer than 984 characters, the most that fits RFC 5322's 998-character
   line as `Message-ID: <…>` (a Message-ID cannot be folded, so a longer one is not a real one,
@@ -1118,7 +1132,8 @@ Live, by hand, after the deploy:
 | Conversion in a child process | Each body is turned into text by the server's binary started in an internal mode, killed after 10 s or when a read-only tool's request ends, its memory held under 64 MiB, its answer read up to 8 MiB, at most two at once and one per mailbox | Three audits in a row found a new way for one email to make conversion take seconds or gigabytes; a child bounds the cases nobody has found yet, at the cost of a process start per body: under 10 ms per body (7.4 to 8.6 ms) measured in a container at production limits (0.5 CPU, 256 MiB), so plain-text bodies go through it too. Two children at their limit and the server reading headers at its own fit 256 MiB; heavy bodies, headers and attached messages read at once in two mailboxes peaked at 149 MiB | agent default, 2026-12-18 |
 | A read's conversion time | `read_conversation` spends at most 20 s in conversion helpers, each given the smaller of 10 s and what is left; the body a helper was stopped in by the total and those after it come back `body_omitted`, as past the 16,000 characters | A sender can thread a hundred messages that each convert slowly to nothing, which the character total never stops, so one call could hold a conversion slot and the container's processor for minutes; 20 s is twice the helper's own limit and far above an ordinary conversation's total. Lowering the helpers' priority (nice 19) was measured and did not shorten the server's own work while two helpers ran, so it is not done | agent default, 2026-12-18 |
 | Messages per conversation read | The newest 100, with `messages_omitted` for the older ones, which are read by `uid` | A sender can thread thousands of messages together: under production limits 5,000 made a 1.84 MB result that took 9.5 s before the cap, and make a 54 KB result in 1.4 s with it. The older ones are left out before they are read, so the cap bounds the work as well as the result | Kevin, 2026-12-18 (owner's decision: "Newest 100") |
-| Replies per conversation read | The owner's replies in Sent to any of the 100 kept, searched for all 100, come in addition to them, at most the 100 with the highest uids in Sent, picked from the search before any is read; others are not counted | A sender's dates cannot push the owner's replies out, `messages_omitted` counts only messages a `uid` reaches, and as many replies as kept messages lets each have one | agent default |
+| Replies per conversation read | The owner's replies in Sent to any of the 100 kept, searched for all 100, come in addition to them, at most the 100 with the highest uids in Sent, picked from the confirmed hits before any is read; others are not counted | A sender's dates cannot push the owner's replies out, `messages_omitted` counts only messages a `uid` reaches, and as many replies as kept messages lets each have one | agent default |
+| Reply search hits | Kept only when their `In-Reply-To` or `References`, read by the bounded header path and parsed as a msg-id list, name a Message-ID of the conversation exactly; the most-replies cut comes after | dovecot's full-text search matches any message sharing a word of the id, so a stranger's `<com@[com]>` showed the owner's unrelated replies; also on main | agent default |
 | Message-IDs in reply searches | Longer than 984 characters left out; at most 20 and 12 KiB a search | 984 is the most RFC 5322's line holds as `Message-ID: <…>`; three ids of 24,000 characters passed dovecot's 64 KiB command line, which failed the folder's list and the conversation | agent default |
 | Resource limits | 512 KiB of a body read, two conversions at once, 4 requests in progress per mailbox, a 512 KiB request body, caps on every free-text argument and on sender-written header values, ENVELOPE only for headers up to 32 KiB, header fields and structures read in batches weighed by header and message size, at most 384 KiB of them at once across the process, and at most 20 people of a list kept | One message or one app password cannot exhaust the container (0.5 CPU, 256 MiB) every mailbox shares; each cap sits well above legitimate use | agent default, 2026-12-16 |
 
@@ -1163,7 +1178,7 @@ Live, by hand, after the deploy:
 |---|---|
 | `cmd/postbox-mcp/` | New. |
 | `internal/mcp/` (name is the implementer's) | New: tools, sign-in and throttle, configuration, the log, the summary, unsubscribe. |
-| `internal/mail/` | Extended: read and set keywords and report them in listings; fetch the unsubscribe, signature and authentication headers; report whether a folder accepts `\Deleted` and keywords; report where a moved message went; a pool keyed by address and password; a login that sends its own program name and a made-up address per mailbox in place of the caller's; `replied`; paging that survives moves; a body source read up to a limit, with the header fields a reply needs and without attachments, reporting a broken transfer encoding; header fields for the list and conversations read in batches, from ENVELOPE only for headers up to 32 KiB; a conversation read limited to its newest messages; reply searches that leave out Message-IDs too long to be real and name fewer at a time; replied found from In-Reply-To read by the bounded header path. Postbox's behaviour is unchanged for headers up to 32 KiB, except that its list names a conversation by a message still there after one is expunged during the listing, and its reply search skips Message-IDs over 984 characters. |
+| `internal/mail/` | Extended: read and set keywords and report them in listings; fetch the unsubscribe, signature and authentication headers; report whether a folder accepts `\Deleted` and keywords; report where a moved message went; a pool keyed by address and password; a login that sends its own program name and a made-up address per mailbox in place of the caller's; `replied`; paging that survives moves; a body source read up to a limit, with the header fields a reply needs and without attachments, reporting a broken transfer encoding; header fields for the list and conversations read in batches, from ENVELOPE only for headers up to 32 KiB; a conversation read limited to its newest messages; reply searches that leave out Message-IDs too long to be real and name fewer at a time, and keep a hit only when its In-Reply-To or References, read by the bounded header path, names one exactly; replied found the same way from In-Reply-To. Postbox's behaviour is unchanged for headers up to 32 KiB, except that its list names a conversation by a message still there after one is expunged during the listing, and its reply search skips Message-IDs over 984 characters and shows only Sent messages that name one of the conversation's exactly. |
 | `internal/compose/` | Used as is (`Parse`, `Respond`, `Build`, `HTMLToText`), with hidden-text removal added where it is needed, `ParseHeader` for a reply read without its body, and HTML to text made linear for webmail too: numbered lists, quotes written at most 10 deep, and link text. A work budget on turning HTML into text, which webmail's quotes get too: a quote of a body past it ends in a line saying so. |
 | `internal/api/` | The conversation view asks `mail` for every message of a conversation (a limit of 0), as before; nothing else. |
 | `internal/auth/`, `internal/store/`, `internal/config/` | Left alone. |

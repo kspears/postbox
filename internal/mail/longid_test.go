@@ -3,6 +3,7 @@ package mail
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -169,5 +170,152 @@ func TestAnsweredInReadsInReplyTo(t *testing.T) {
 	}
 	if read, _ := s.asked("ENVELOPE"); len(read) > 0 {
 		t.Errorf("read the ENVELOPE of %v", read)
+	}
+}
+
+// headerMsg is a message with Message-ID id whose header carries extra, as the fields that name
+// what it answers, written as a sender may write them.
+func headerMsg(id, extra string) fakeMsg {
+	m := replyMsg(id, "", testDate)
+	m.header += extra
+	return m
+}
+
+// The mail server's search for replies finds every Sent message that shares a word with a
+// Message-ID of the conversation (see search). Only those whose In-Reply-To or References name
+// one exactly are replies: a stranger's message whose Message-ID is all common words shows none
+// of the owner's replies, and a real thread keeps its real reply however many others match.
+func TestRepliesVerified(t *testing.T) {
+	sent := map[imap.UID]fakeMsg{
+		1: replyMsg("a@mail.example.com", "x1@shop.example.com", testDate),
+		2: replyMsg("b@mail.example.com", "x2@bank.example.com", testDate),
+		3: replyMsg("c@mail.example.com", "x3@doctor.example.com", testDate),
+	}
+	stranger := map[imap.UID]fakeMsg{1: replyMsg("com@[com]", "", testDate)}
+	for _, limit := range []int{100, 0} {
+		s := newMailServer(t, stranger, sent)
+		var got []Message
+		var answered map[string]bool
+		err := s.pool.Do(context.Background(), acct("pw"), func(c *Conn) (err error) {
+			if got, _, err = c.Conversation("INBOX", 1, "Sent", limit); err != nil {
+				return err
+			}
+			answered, err = c.AnsweredIn("Sent", []string{"com@[com]"})
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != 1 || answered["com@[com]"] {
+			t.Errorf("limit %d: the stranger's conversation reads %d messages, answered %v", limit, len(got), answered)
+		}
+		if len(s.searches) == 0 {
+			t.Errorf("limit %d: no search was made", limit)
+		}
+	}
+
+	// A real thread, joined by the stranger's message, with the owner's real reply first in Sent
+	// and 150 others after it that share its words.
+	thread := map[imap.UID]fakeMsg{
+		1: replyMsg("root@example.com", "", testDate),
+		2: headerMsg("com@[com]", "References: <root@example.com>\r\n"),
+	}
+	many := map[imap.UID]fakeMsg{1: replyMsg("mine@example.com", "root@example.com", testDate)}
+	for u := 2; u <= 151; u++ {
+		many[imap.UID(u)] = replyMsg(fmt.Sprintf("other%d@example.com", u), fmt.Sprintf("x%d@example.com", u), testDate)
+	}
+	for _, limit := range []int{100, 0} {
+		s := newMailServer(t, thread, many)
+		var got []Message
+		err := s.pool.Do(context.Background(), acct("pw"), func(c *Conn) (err error) {
+			got, _, err = c.Conversation("INBOX", 1, "Sent", limit)
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var replies []string
+		for _, m := range got {
+			if m.Folder == "Sent" {
+				replies = append(replies, m.messageID)
+			}
+		}
+		if !slices.Equal(replies, []string{"mine@example.com"}) {
+			t.Errorf("limit %d: replies %d, want only the real one: %.3v", limit, len(replies), replies)
+		}
+		read, _ := s.asked("BODYSTRUCTURE")
+		for u := range read {
+			if u > 2 { // Sent's 2 and up are the others; INBOX has 1 and 2
+				t.Errorf("limit %d: read the structure of %d, which answers something else", limit, u)
+				break
+			}
+		}
+	}
+}
+
+// What a message answers is read from In-Reply-To and References as a mail parser reads them:
+// an id in a comment or after a phrase is not one it names.
+func TestRepliesParsed(t *testing.T) {
+	inbox := map[imap.UID]fakeMsg{1: replyMsg("a@example.test", "", testDate)}
+	sent := map[imap.UID]fakeMsg{
+		1: headerMsg("r1@example.test", "In-Reply-To: <a@example.test> (related <b@example.test>)\r\n"),
+		2: headerMsg("r2@example.test", "In-Reply-To: Your message of Monday <c@example.test>\r\n"),
+		3: headerMsg("r3@example.test", "In-Reply-To:\r\n <d@example.test>\r\n <e@example.test>\r\n"),
+	}
+	s := newMailServer(t, inbox, sent)
+	var answered map[string]bool
+	err := s.pool.Do(context.Background(), acct("pw"), func(c *Conn) (err error) {
+		answered, err = c.AnsweredIn("Sent", []string{"a@example.test", "b@example.test", "c@example.test", "d@example.test", "e@example.test"})
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]bool{"a@example.test": true, "d@example.test": true, "e@example.test": true}
+	if !maps.Equal(answered, want) {
+		t.Errorf("answered %v, want %v", answered, want)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if slices.Contains(s.opened, "SELECT Sent") {
+		t.Errorf("Sent was opened read-write: %v", s.opened)
+	}
+}
+
+// Thousands of false hits are read a batch at a time, never all their fields at once.
+func TestRepliesManyHits(t *testing.T) {
+	for _, tt := range []struct{ n, size int }{{5000, 0}, {64, 30 << 10}} {
+		inbox := map[imap.UID]fakeMsg{1: replyMsg("com@[com]", "", testDate)}
+		sent := map[imap.UID]fakeMsg{}
+		for u := 1; u <= tt.n; u++ {
+			sent[imap.UID(u)] = headerMsg(fmt.Sprintf("r%d@example.com", u),
+				fmt.Sprintf("In-Reply-To: <x%d@example.com>\r\nReferences: <%s@example.com>\r\n", u, strings.Repeat("y", tt.size)))
+		}
+		s := newMailServer(t, inbox, sent)
+		var got []Message
+		err := s.pool.Do(context.Background(), acct("pw"), func(c *Conn) (err error) {
+			got, _, err = c.Conversation("INBOX", 1, "Sent", 100)
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != 1 {
+			t.Errorf("%d hits of %d bytes: %d messages read, want the stranger's alone", tt.n, tt.size, len(got))
+		}
+		s.mu.Lock()
+		for _, l := range s.log {
+			if len(l.uids) > 1000 {
+				t.Errorf("%d hits of %d bytes: one FETCH names %d messages", tt.n, tt.size, len(l.uids))
+				break
+			}
+		}
+		for _, l := range s.log {
+			if strings.Contains(l.items, "In-Reply-To") && (len(l.uids) > maxBatch || int64(len(l.uids))*min(int64(tt.size)+200, maxEnvelopeBytes) > 2*envelopeBudget) {
+				t.Errorf("%d hits of %d bytes: one read of the fields of %d messages", tt.n, tt.size, len(l.uids))
+				break
+			}
+		}
+		s.mu.Unlock()
 	}
 }
