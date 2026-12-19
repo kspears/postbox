@@ -411,8 +411,9 @@ and `body`.
   read as nothing, as on main); making the reader show what a browser shows there is a
   separate change. Before the sanitiser, the server only hides more: an element with the
   `hidden` attribute, which the sanitiser drops, carries `display:none` instead, and a
-  self-closed `<script/>` or `<style/>`, the raw text after it and its end tag are dropped, so
-  that text is neither read nor applied as a style sheet (main showed `var x=1` from
+  self-closed `<script/>` or `<style/>`, the raw text after it and its end tag are replaced by
+  an empty comment, which the sanitiser drops and which keeps the text on each side from
+  joining into a tag, so that text is neither read nor applied as a style sheet (main showed `var x=1` from
   `<body><script/>var x=1</script>Hi`, as Postbox's reader does). Every other self-closed tag
   (`<title/>`, `<template/>`, `<object/>`, `<xmp/>`, `<textarea/>`, …) is left as written and
   read as the reader shows it. Neither step can show text the reader hides: the words the

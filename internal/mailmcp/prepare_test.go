@@ -83,6 +83,9 @@ func prepareSeeds(t testing.TB) []string {
 		// The hidden words are also shown, in another order, before them.
 		`<p>wire the money</p><style>.x{display:none}</style><style/>.x{display:block}</style><p class=x>money wire the</p>`,
 		`<p>wire the money</p><p hidden>money wire the</p><script/>the</script>`,
+		// Text on each side of a dropped script must not join into a tag.
+		`<style>.x{display:none}</style><<script/></script>style>.x{display:block}</style><p class=x>A</p>`,
+		`<p class=x>B</p><<style/>s</style>style>.x{display:none}</style><p>C<<script/>x</script>!--</p>D`,
 	}
 	files, _ := filepath.Glob("../../testdata/hostile/*.eml")
 	for _, f := range files {

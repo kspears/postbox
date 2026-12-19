@@ -69,10 +69,11 @@ func bodyText(source string, html bool) (text string, cut bool) {
 // Postbox's own rendering of the body shows. It does two things, each of which only hides:
 // every element with the hidden attribute, which the sanitiser drops, carries display:none in
 // its style instead, so its text stays hidden; and a self-closed script or style, the raw text
-// the tokenizer reads after it and its end tag are dropped, so that text is neither shown nor
-// applied as a sheet. Every other self-closed tag is left as written. It goes over the tags once
-// and builds no tree, since it runs on mail before compose's work budget (see
-// compose.VisibleText); every other byte stays as it was.
+// the tokenizer reads after it and its end tag are replaced with an empty comment, so that text
+// is neither shown nor applied as a sheet, and the rest is tokenized as before. Every other
+// self-closed tag is left as written. It goes over the tags once and builds no tree, since it
+// runs on mail before compose's work budget (see compose.VisibleText); every other byte stays
+// as it was.
 func prepareHTML(doc string) string {
 	var b strings.Builder
 	changed := false
@@ -101,7 +102,10 @@ func prepareHTML(doc string) string {
 		if tt == nethtml.StartTagToken || tt == nethtml.SelfClosingTagToken {
 			t := z.Token()
 			if tt == nethtml.SelfClosingTagToken && (t.Data == "script" || t.Data == "style") {
+				// An empty comment, which the sanitiser drops, stands in for what is dropped, so
+				// the text on each side cannot join into a tag ("<" and "style>").
 				dropping, changed = t.Data, true
+				b.WriteString("<!---->")
 				continue
 			}
 			if unhide(&t) {
