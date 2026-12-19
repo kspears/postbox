@@ -349,7 +349,9 @@ func (p *pruner) prune(n *nethtml.Node, hidden, zero bool) {
 			}
 		case nethtml.ElementNode, nethtml.DocumentNode:
 			st := p.style(c)
-			if st[display].hides || st[opacity].hides {
+			// rp is hidden by a browser's own style sheet. Of the other elements that sheet
+			// hides, dialog and datalist are not let through the sanitiser.
+			if st[display].hides || st[opacity].hides || c.Type == nethtml.ElementNode && c.Data == "rp" {
 				n.RemoveChild(c)
 				break
 			}

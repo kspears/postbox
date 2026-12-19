@@ -61,6 +61,9 @@ func TestVisibleTextHides(t *testing.T) {
 		{`<p class="r">x</p>`, `.r{display:none}@media (min-width:99999px){.r{display:block}}`},
 		{`<div style="opacity:5%"><p style="opacity:1">x</p></div>`, ""},
 		{`<p class="a">x</p>`, `.a{opacity:.05}`},
+		// A browser's own style sheet hides rp; the sanitiser lets it through.
+		{`<p>Hello<ruby><rp>x</rp></ruby></p>`, ""},
+		{`<rp>x</rp>`, ""},
 	} {
 		if got, _ := VisibleText(c.html, c.css); strings.Contains(got, "x") {
 			t.Errorf("%s with %q: kept %q", c.html, c.css, got)
