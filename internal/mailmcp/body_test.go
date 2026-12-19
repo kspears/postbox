@@ -271,3 +271,21 @@ func TestBodyTextHeadLeftOpen(t *testing.T) {
 		}
 	}
 }
+
+// The hidden attribute becomes display:none only on a tag the sanitiser keeps as written
+// without it. Postbox's sanitiser drops an <a> left with no attribute, so a hidden one is left
+// as written and its text reads as the reader shows it; with display:none added it would be
+// kept, and an <a> inside an <a> would close the outer, hidden one (main read "SECRETZ").
+func TestHiddenOnlyOnKeptTags(t *testing.T) {
+	for doc, want := range map[string]string{
+		`<a style="display:none" href="https://x.example/">A<a hidden>B</a>SECRET</a>Z`: "Z",
+		`<a style="display:none" href="https://x.example/">A<a hidden>B SECRET`:         "",
+		`<p>Hi</p><a hidden href=y>link</a>`:                                            "Hi\nlink",
+		`<p>Hi</p><a hidden href="https://x.example/">link</a>`:                         "Hi",
+		`<p hidden>a</p><p>b</p>`:                                                       "b",
+	} {
+		if got, _ := bodyText(doc, true); got != want {
+			t.Errorf("%s: %q, want %q (the reader shows %q)", doc, got, want, renderedText(doc))
+		}
+	}
+}

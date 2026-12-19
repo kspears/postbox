@@ -5,6 +5,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/emersion/go-imap/v2"
 )
@@ -106,6 +107,23 @@ func TestKept(t *testing.T) {
 	for _, tt := range tests {
 		if got := isKept(tt.folder, tt.flags); got != tt.want {
 			t.Errorf("%s %v: %v", tt.folder, tt.flags, got)
+		}
+	}
+}
+
+// Whether the sanitiser keeps a hidden tag is asked once per distinct tag as written, so a body
+// of 512 KiB of distinct hidden tags costs about a tenth of a second, and identical ones cost
+// one question.
+func TestHiddenTagQuestionsCost(t *testing.T) {
+	for _, shape := range []string{`<p hidden class=c%d>`, `<a hidden title=%d>`, `<a hidden title=x>%d`} {
+		var b strings.Builder
+		for i := 0; b.Len() < 512<<10; i++ {
+			fmt.Fprintf(&b, shape, i)
+		}
+		start := time.Now()
+		prepareHTML(b.String())
+		if took := time.Since(start); took > slow*time.Second {
+			t.Errorf("%s: %v", shape, took)
 		}
 	}
 }
