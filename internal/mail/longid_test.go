@@ -3,6 +3,7 @@ package mail
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -118,6 +119,30 @@ func TestConversationNewestReplies(t *testing.T) {
 				t.Errorf("%s: read the structure of reply %d, which was left out", tt.name, u)
 				break
 			}
+		}
+	}
+}
+
+// With a limit, the owner's replies are searched for every kept message, not only the newest
+// twenty: twenty newer messages do not hide a reply to an older one.
+func TestConversationRepliesToEveryKept(t *testing.T) {
+	for _, tt := range []struct{ n, parent int }{{21, 1}, {100, 1}, {150, 51}} {
+		inbox := map[imap.UID]fakeMsg{}
+		for u := 1; u <= tt.n; u++ {
+			inbox[imap.UID(u)] = replyMsg(fmt.Sprintf("%d@example.test", u), "", testDate)
+		}
+		sent := map[imap.UID]fakeMsg{1: replyMsg("mine@example.test", fmt.Sprintf("%d@example.test", tt.parent), testDate)}
+		s := newMailServer(t, inbox, sent)
+		var got []Message
+		err := s.pool.Do(context.Background(), acct("pw"), func(c *Conn) (err error) {
+			got, _, err = c.Conversation("INBOX", 1, "Sent", 100)
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.ContainsFunc(got, func(m Message) bool { return m.messageID == "mine@example.test" }) {
+			t.Errorf("%d messages: the reply to message %d is missing", tt.n, tt.parent)
 		}
 	}
 }

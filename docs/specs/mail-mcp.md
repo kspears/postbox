@@ -392,11 +392,13 @@ and `body`.
   by arrival: one fetch reads the arrival time of every message of the thread, and only the
   100 kept have their headers, structure and bodies read. `messages_omitted` counts the
   folder's messages left out, each of which is among the conversation's `uids` in
-  `list_conversations` and can be read by `uid`. The owner's replies in Sent are found for the
-  100 kept (a reply only to an older message is not found) and come in addition to them, so a
-  sender's dates cannot push them out: at most the newest 100 replies by arrival, picked from
-  the search's result before any is read. Older replies beyond those are left out and not
-  counted. A message's `Date` orders the result but decides nothing that is kept.
+  `list_conversations` and can be read by `uid`. The owner's replies in Sent are searched for
+  every one of the 100 kept (a reply only to an older message is not found), five searches of
+  20 Message-IDs for 100 ordinary ones, and come in addition to them, so a sender's dates cannot
+  push them out: at most 100 replies, those with the highest uids in Sent (the last put there),
+  picked from the search's result before any is read. Other replies beyond those are left out
+  and not counted. Webmail, which reads a whole conversation, searches for replies to its
+  newest 20 messages, as before. A message's `Date` orders the result but decides nothing that is kept.
 - The searches for the owner's replies, here and for `replied` in `list_conversations`, leave
   out a Message-ID longer than 984 characters, the most that fits RFC 5322's 998-character
   line as `Message-ID: <…>` (a Message-ID cannot be folded, so a longer one is not a real one,
@@ -1115,7 +1117,7 @@ Live, by hand, after the deploy:
 | Conversion in a child process | Each body is turned into text by the server's binary started in an internal mode, killed after 10 s or when a read-only tool's request ends, its memory held under 64 MiB, its answer read up to 8 MiB, at most two at once and one per mailbox | Three audits in a row found a new way for one email to make conversion take seconds or gigabytes; a child bounds the cases nobody has found yet, at the cost of a process start per body: under 10 ms per body (7.4 to 8.6 ms) measured in a container at production limits (0.5 CPU, 256 MiB), so plain-text bodies go through it too. Two children at their limit and the server reading headers at its own fit 256 MiB; heavy bodies, headers and attached messages read at once in two mailboxes peaked at 149 MiB | agent default, 2026-12-18 |
 | A read's conversion time | `read_conversation` spends at most 20 s in conversion helpers, each given the smaller of 10 s and what is left; the body a helper was stopped in by the total and those after it come back `body_omitted`, as past the 16,000 characters | A sender can thread a hundred messages that each convert slowly to nothing, which the character total never stops, so one call could hold a conversion slot and the container's processor for minutes; 20 s is twice the helper's own limit and far above an ordinary conversation's total. Lowering the helpers' priority (nice 19) was measured and did not shorten the server's own work while two helpers ran, so it is not done | agent default, 2026-12-18 |
 | Messages per conversation read | The newest 100, with `messages_omitted` for the older ones, which are read by `uid` | A sender can thread thousands of messages together: 5,000 made a 1.5 MB result that took 17 s. The older ones are left out before they are read, so the cap bounds the work as well as the result | Kevin, 2026-12-18 (owner's decision: "Newest 100") |
-| Replies per conversation read | The owner's replies in Sent to the 100 kept come in addition to them, the newest 100 by arrival, picked from the search before any is read; older ones are not counted | A sender's dates cannot push the owner's replies out, `messages_omitted` counts only messages a `uid` reaches, and as many replies as kept messages lets each have one | agent default |
+| Replies per conversation read | The owner's replies in Sent to any of the 100 kept, searched for all 100, come in addition to them, at most the 100 with the highest uids in Sent, picked from the search before any is read; others are not counted | A sender's dates cannot push the owner's replies out, `messages_omitted` counts only messages a `uid` reaches, and as many replies as kept messages lets each have one | agent default |
 | Message-IDs in reply searches | Longer than 984 characters left out; at most 20 and 12 KiB a search | 984 is the most RFC 5322's line holds as `Message-ID: <…>`; three ids of 24,000 characters passed dovecot's 64 KiB command line, which failed the folder's list and the conversation | agent default |
 | Resource limits | 512 KiB of a body read, two conversions at once, 4 requests in progress per mailbox, a 512 KiB request body, caps on every free-text argument and on sender-written header values, ENVELOPE only for headers up to 32 KiB, header fields and structures read in batches weighed by header and message size, at most 384 KiB of them at once across the process, and at most 20 people of a list kept | One message or one app password cannot exhaust the container (0.5 CPU, 256 MiB) every mailbox shares; each cap sits well above legitimate use | agent default, 2026-12-16 |
 

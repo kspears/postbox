@@ -174,9 +174,10 @@ const maxConversationReplies = 100
 // first, joined by the account's own replies from sent (the Sent folder's name, or ""). With a
 // limit, it keeps the folder's newest limit messages by arrival and says how many older ones
 // it left out: one fetch reads the arrival of every message of the thread, and only the kept
-// ones have their headers and structure read. Replies from sent are found for the kept
-// messages alone and come in addition, the newest maxConversationReplies of them by arrival,
-// picked from the search's result before any is read; any older are left out uncounted.
+// ones have their headers and structure read. Replies from sent are searched for every kept
+// message and come in addition, the maxConversationReplies with the highest UIDs (the last put
+// in Sent), picked from the search's result before any is read; any others are left out
+// uncounted.
 func (c *Conn) Conversation(folder string, id imap.UID, sent string, limit int) (msgs []Message, left int, err error) {
 	if _, err := c.Client.Select(folder, nil).Wait(); err != nil {
 		return nil, 0, err
@@ -315,7 +316,9 @@ func anyHeader(fields, values []string) *imap.SearchCriteria {
 }
 
 // repliesIn finds, in the Sent folder, messages that answer any message of the conversation.
-// With most above 0 it reads only the most that arrived last, by UID.
+// With most above 0, for a limited read, it searches for replies to every message given and
+// reads only the most put in Sent last, by UID. With most 0, as webmail reads, it searches for
+// replies to the newest twenty.
 func (c *Conn) repliesIn(sent string, msgs []Message, most int) ([]Message, error) {
 	var ids []string
 	for _, m := range msgs {
@@ -326,9 +329,9 @@ func (c *Conn) repliesIn(sent string, msgs []Message, most int) ([]Message, erro
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	// A reply names its parent in In-Reply-To and its ancestors in References. The newest
-	// twenty are enough to catch every reply in practice and keep the searches small.
-	if len(ids) > 20 {
+	// A reply names its parent in In-Reply-To and its ancestors in References. For webmail the
+	// newest twenty are enough to catch every reply in practice and keep the search small.
+	if most == 0 && len(ids) > 20 {
 		ids = ids[len(ids)-20:]
 	}
 
