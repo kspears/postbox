@@ -441,6 +441,15 @@ const cutReach = 192
 // longestMark is the length in bytes of the longest mark redaction writes, "[number ••1234]".
 const longestMark = len("[number ••1234]")
 
+// dropMarkCut is s without a mark cut short at its end: a "[" within longestMark of the end with
+// no "]" after it.
+func dropMarkCut(s string) string {
+	if i := strings.LastIndexByte(s, '['); i >= 0 && i >= len(s)-longestMark && !strings.Contains(s[i:], "]") {
+		return s[:i]
+	}
+	return s
+}
+
 // redactCut redacts text, which is the start of a longer text when cut. The end of a cut text
 // was judged without what followed it, which could have made it a code, a card number or part
 // of a link, so redactCut keeps only the start of the redaction that what followed could not
@@ -474,10 +483,7 @@ func redactCut(text string, cut bool) string {
 	for k > 0 && k < len(s) && !utf8.RuneStart(s[k]) {
 		k--
 	}
-	s = s[:k]
-	if i := strings.LastIndexByte(s, '['); i >= 0 && i >= len(s)-longestMark && !strings.Contains(s[i:], "]") {
-		s = s[:i]
-	}
+	s = dropMarkCut(s[:k])
 	last := 0
 	for _, st := range reLink.FindAllStringIndex(s, -1) {
 		if st[0] < last {

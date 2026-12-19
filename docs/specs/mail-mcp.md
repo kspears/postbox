@@ -601,8 +601,12 @@ Text keeps its own space characters. The rules:
   bytes, and a body read from its first 512 KiB or cut by the conversion's work budget or a
   broken encoding. The mail package says which texts it cut, as data beside them; the server
   never infers a cut from a text's own `…` or `[…]`, so a sender who ends a subject or message
-  that way loses nothing. A snippet is cut when it reached its length, when the fetch stopped
-  before the part ended, and when its transfer encoding failed part-way.
+  that way loses nothing. A snippet is cut when it reached its length, and when the fetch stopped
+  before the part ended or its transfer encoding failed part-way (data trimmed from an
+  incomplete base64 quantum or `=X` escape counts as a failure) while the text it keeps reaches
+  the end of what was read: a read that stops inside a quoted line, which a snippet drops, ends
+  where the kept text was written, so that snippet is not cut. A clipped snippet's `…` follows
+  its last word, and a mark the clip would split goes whole.
   A rule can need up to 192 bytes after a match (the code word after a number, with the marks of
   step 1 between them shorter than what they replace; the rest of a spaced card number), so the
   server keeps only the start of the cut text's redaction that the rest could not change: it

@@ -248,3 +248,20 @@ func TestCutThenRedactSurfaces(t *testing.T) {
 		t.Errorf("body cut in a link ends %q", r.Text[max(0, len(r.Text)-40):])
 	}
 }
+
+// A snippet clipped to its length ends in "…" straight after a word, and never inside a mark.
+func TestClipCutEnd(t *testing.T) {
+	pre := strings.Repeat("a", maxSnippet-6)
+	for in, want := range map[string]string{
+		pre + " sched is":                          pre + " sched…",
+		pre + "Card 4111 1111 1111 1111 ok":        pre + "Card…",
+		strings.Repeat("a", maxSnippet-1) + " b c": strings.Repeat("a", maxSnippet-1) + "…",
+	} {
+		if got := snippetOut(in, false); got != want {
+			t.Errorf("%q:\n got %q\nwant %q", in, got, want)
+		}
+	}
+	if got := clipCut("Talk at the schedule ", true, maxSnippet, "…"); got != "Talk at the schedule…" {
+		t.Errorf("cut: %q", got)
+	}
+}

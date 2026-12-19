@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/emersion/go-imap/v2"
@@ -197,17 +198,18 @@ func snippetOut(v string, cut bool) string {
 }
 
 // clipCut is clip with mark as the cut mark, which also ends v when cut says v is already the
-// start of something longer.
+// start of something longer. The mark follows the last word, and a redaction mark the limit
+// would split goes whole.
 func clipCut(v string, cut bool, limit int, mark string) string {
 	n := 0
 	for i := range v {
 		if n == limit {
-			return v[:i] + mark
+			return strings.TrimRightFunc(dropMarkCut(v[:i]), unicode.IsSpace) + mark
 		}
 		n++
 	}
 	if cut {
-		return v + mark
+		return strings.TrimRightFunc(v, unicode.IsSpace) + mark
 	}
 	return v
 }

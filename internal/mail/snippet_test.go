@@ -113,6 +113,32 @@ func TestSnippetLength(t *testing.T) {
 	if got, cut := snippet([]byte(damaged), b64, 320, false); !cut || !strings.HasPrefix(got, "482913") || strings.Contains(got, "verification") {
 		t.Errorf("damaged: %q, cut %v", got, cut)
 	}
+	// Bytes trimmed before decoding, an incomplete base64 quantum or "=X" escape, are a fault.
+	whole64 := base64.StdEncoding.EncodeToString([]byte("Ref 482913 is"))
+	if got, cut := snippet([]byte(whole64+"eW"), b64, 320, false); !cut || got != "Ref 482913 is" {
+		t.Errorf("base64 trimmed: %q, cut %v", got, cut)
+	}
+	qp := part("plain", "quoted-printable", "utf-8")
+	if got, cut := snippet([]byte("Ref 482913 is =4"), qp, 320, false); !cut || got != "Ref 482913 is" {
+		t.Errorf("qp trimmed: %q, cut %v", got, cut)
+	}
+	for _, whole := range [][]byte{[]byte(whole64[:16] + "\r\n" + whole64[16:] + "\r\n"), []byte("Ref 482913 is=\r\n"), []byte("Ref 482913 is=")} {
+		enc := b64
+		if whole[0] == 'R' {
+			enc = qp
+		}
+		if got, cut := snippet(whole, enc, 320, false); cut || got != "Ref 482913 is" {
+			t.Errorf("whole %q: %q, cut %v", whole, got, cut)
+		}
+	}
+	// A read that stops inside a dropped quote ends where the kept text was written.
+	inQuote := "See you at 3.\n> " + strings.Repeat("old words ", snippetFetch/10)
+	if got, cut := snippet([]byte(inQuote), plain, 320, false); got != "See you at 3." || cut {
+		t.Errorf("stopped in a quote: %q, cut %v", got, cut)
+	}
+	if got, cut := snippet([]byte(inQuote+"\nYour code"), plain, 320, false); got != "See you at 3. Your code" || !cut {
+		t.Errorf("stopped after a quote: %q, cut %v", got, cut)
+	}
 	s := newHeaderServer(t, nil)
 	if s.pool.snippetLength() != snippetRunes {
 		t.Errorf("default %d", s.pool.snippetLength())

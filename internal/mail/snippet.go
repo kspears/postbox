@@ -224,7 +224,9 @@ func invisibleRune(r rune) bool { return unicode.Is(unicode.Cf, r) || r == '\u03
 func snippet(raw []byte, part *imap.BodyStructureSinglePart, runes int, marked bool) (string, bool) {
 	more := len(raw) >= snippetFetch
 	// The fetch stops part-way, possibly inside a base64 quantum or a "=XX" escape: trim to
-	// what decodes, then decode as a whole body would be.
+	// what decodes, then decode as a whole body would be. Data trimmed is a fault the decoder
+	// would have met; a soft line break's "=" is not data.
+	trimmed := false
 	switch strings.ToLower(part.Encoding) {
 	case "base64":
 		raw = bytes.Map(func(r rune) rune {
@@ -233,19 +235,25 @@ func snippet(raw []byte, part *imap.BodyStructureSinglePart, runes int, marked b
 			}
 			return r
 		}, raw)
-		raw = raw[:len(raw)/4*4]
+		n := len(raw) / 4 * 4
+		trimmed = len(bytes.Trim(raw[n:], "=")) > 0
+		raw = raw[:n]
 	case "quoted-printable":
 		if i := bytes.LastIndexByte(raw, '='); i >= 0 && len(raw)-i < 3 {
+			trimmed = len(bytes.TrimSpace(raw[i+1:])) > 0
 			raw = raw[:i]
 		}
 	}
 	decoded, err := io.ReadAll(textDecoder(bytes.NewReader(raw), part)) // keep what decoded
-	more = more || err != nil
+	more = more || err != nil || trimmed
 
 	text := string(decoded)
 	if strings.EqualFold(part.Subtype, "html") || looksLikeHTML(text) {
 		text = htmlText(text, runes)
 	} else {
+		// A read that stops in a quoted line, which goes, ends where the kept text was written.
+		last := strings.TrimRightFunc(text, unicode.IsSpace)
+		more = more && !quotedLines.MatchString(last[strings.LastIndexByte(last, '\n')+1:])
 		text = quotedLines.ReplaceAllString(text, "")
 	}
 	text = strings.ToValidUTF8(text, "")
