@@ -524,9 +524,11 @@ and `body`.
   ordinary "On … wrote:" line between them usually puts it further, and the code is shown.
   When a quote is taken out, the number, card, SSN and code rules (steps 1 and 2 below, not the
   link steps) run again over what is left, since taking it out can bring a code word and a
-  number together ("Your code:", a quoted line, then the number, reads `[code]`); on text
-  nothing was taken from, that pass changes nothing, and a stripped reply never shows a run that
-  origin/main's redaction of the stripped text hides (a test and a fuzz target check both).
+  number together ("Your code:", a quoted line, then the number, reads `[code]`). That pass
+  reads a `[code]` mark the first wrote as the number it hides, not as a code word, but the
+  sender's own `[code]` as one. On text nothing was taken from it changes nothing, and a
+  stripped reply never shows a run that origin/main's redaction of the stripped text hides (a
+  test and a fuzz target check both).
 - One body is cut at 4,000 characters with `truncated: true`; `uid` and `offset` read on.
 - The server reads at most 512 KiB of a message's body part, as sent and once decoded, far
   under Postbox's 4 MiB: turning HTML into text holds about a hundred times its size in memory
@@ -716,7 +718,10 @@ Text keeps its own space characters. The rules:
   versions, because its white space is collapsed to ASCII spaces before redaction.
 - Known limits of this server: a sender who writes the mark `[code]` itself, in lower case,
   before a code whose groups a non-breaking space separates (`Your [code] 482 913` with U+00A0)
-  leaves it shown, since step 2 does not count a `[code]` mark's word as a code word. A snippet
+  leaves it shown in a subject, a name or a snippet, since step 2 does not count a `[code]`
+  mark's word as a code word. A body tells the two apart (the sender's `[code]` is written in
+  another case while the rules run, which ignore case, and put back after), so there it hides
+  the code. A snippet
   drops its quoted lines before it is redacted, as origin/main's does, so a code word only in a
   quote does not hide a code in the reply's preview (`Here it is 482913` above `> what's the
   login code they sent?` shows the code in the snippet; reading the message hides it).

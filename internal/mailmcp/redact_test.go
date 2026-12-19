@@ -548,8 +548,8 @@ func TestCompoundCodeWordSpaces(t *testing.T) {
 func checkStripped(t *testing.T, in string) {
 	t.Helper()
 	for _, cut := range []bool{false, true} {
-		once := redactCut(in, cut)
-		if again := redactNumbers(redactNumbers(once, mainRules), spaceRules); again != once {
+		once, _ := redactStripped(in, cut, nil)
+		if again, _ := redactStripped(in, cut, func(s string) (string, bool) { return s, true }); again != once {
 			t.Errorf("%q (cut %v): the second pass changes\n %q\n to %q", in, cut, once, again)
 		}
 	}
@@ -567,6 +567,11 @@ var strippedSeeds = []string{
 	"Ref 482913\n> earlier words here\nYour code, see above.",
 	"Account 123456789012 [number ••1177]\n> q\nverification code 4829 13",
 	"card 4111 1111 1111 1111\n> x\nOTP: 1234",
+	// A mark the first pass wrote is not a code word for the number before it.
+	"00000 0000A00000000000000000000000000 000000  Code",
+	// The sender's own "[code]" is one, once a long quote between is taken out.
+	"[code]\n> " + strings.Repeat("quoted words ", 5) + "\n482913",
+	"[code] [Code] [cOde] 00000 0000A00000000000000000000000000 000000  Code",
 	"Use the login code.\n\nFrom: Bank <b1234@bank.example>\nSent: Monday, January 5, 2026 9:00 AM\nTo: me@example.test\nSubject: Your code 482913\n\nYour code is 482913.",
 }
 
@@ -576,6 +581,18 @@ func TestRedactAfterStrip(t *testing.T) {
 	}
 	for _, r := range mainHid {
 		checkStripped(t, r.in)
+	}
+}
+
+// A body tells the sender's own "[code]" from a mark, so step 2 reads it as a code word; a
+// subject or snippet does not.
+func TestSenderCodeMarkInBody(t *testing.T) {
+	in := "Your [code] 482\u00a0913"
+	if got := (job{Source: in, Redact: true}).run().Text; got != "Your [code] [code]" {
+		t.Errorf("body: %q", got)
+	}
+	if got := redactCut(in, false); got != in {
+		t.Errorf("subject: %q", got)
 	}
 }
 

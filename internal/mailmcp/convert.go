@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"runtime/debug"
 	"runtime/metrics"
+	"strings"
 	"sync"
 	"time"
 )
@@ -82,18 +83,67 @@ func (j job) run() result {
 	// Redacting first lets a quote's words count for the reply's numbers, and the cut's end,
 	// trimmed by redactCut, falls in the quoted history when a quote longer than cutReach ends
 	// the text; a shorter one leaves the trim in the reply.
-	if j.Redact {
-		r.Text = redactCut(r.Text, j.Cut || r.Cut)
+	strip := stripQuoted
+	if !j.Strip {
+		strip = nil
 	}
-	if j.Strip {
-		r.Text, r.Quote = stripQuoted(r.Text)
-		// Taking a quote out can bring a code word and a number together ("Your code:", a
-		// quoted line, "482913"), so the number rules run again over what is left.
-		if j.Redact && r.Quote {
-			r.Text = redactNumbers(redactNumbers(r.Text, mainRules), spaceRules)
-		}
+	if j.Redact {
+		r.Text, r.Quote = redactStripped(r.Text, j.Cut || r.Cut, strip)
+	} else if strip != nil {
+		r.Text, r.Quote = strip(r.Text)
 	}
 	return r
+}
+
+// redactStripped redacts text, cut or not, then, given strip, takes its quotes out. Taking a
+// quote out can bring a code word and a number together ("Your code:", a quoted line,
+// "482913"), so the number rules run again over what is left, reading a [code] mark the first
+// pass wrote as the number it hides, not as a code word. So the sender's own "[code]", which is
+// one, can be told from a mark, it is written in a case the text does not hold while the rules
+// run and put back after; the rules ignore case. A text holding all sixteen cases keeps every
+// mark a code word on the second pass, which then only hides more.
+func redactStripped(text string, cut bool, strip func(string) (string, bool)) (string, bool) {
+	const mark = "[code]"
+	again, alias := againRules, ""
+	if strings.Contains(text, mark) {
+		again, alias = mainRules, unusedCase(text, mark)
+		if alias != "" {
+			again, text = againRules, strings.ReplaceAll(text, mark, alias)
+		}
+	}
+	text = redactCut(text, cut)
+	quote := false
+	if strip != nil {
+		if text, quote = strip(text); quote {
+			text = redactNumbers(redactNumbers(text, again), spaceRules)
+		}
+	}
+	if alias != "" {
+		text = strings.ReplaceAll(text, alias, mark)
+	}
+	return text, quote
+}
+
+// unusedCase returns w with its letters in a case s does not hold, other than w's own, or "".
+func unusedCase(s, w string) string {
+	var letters []int
+	for i := range len(w) {
+		if 'a' <= w[i] && w[i] <= 'z' {
+			letters = append(letters, i)
+		}
+	}
+	for n := 1; n < 1<<len(letters); n++ {
+		b := []byte(w)
+		for k, i := range letters {
+			if n&(1<<k) != 0 {
+				b[i] -= 'a' - 'A'
+			}
+		}
+		if !strings.Contains(s, string(b)) {
+			return string(b)
+		}
+	}
+	return ""
 }
 
 var conversions slots

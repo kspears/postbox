@@ -45,6 +45,8 @@ type numberRules struct {
 	// they are a group of their own. So the step writes no word the text did not show, and
 	// leaves no part of a word behind.
 	wholeWords bool
+	// skipMarks: the word of a [code] mark names no code, as an earlier step wrote it.
+	skipMarks bool
 }
 
 // redactNumbers masks SSNs, long numbers and codes near a code word in s by rules r, with the
@@ -136,6 +138,9 @@ var (
 var (
 	mainRules  = newNumberRules(" ", false)
 	spaceRules = newNumberRules(`\p{Zs}`, true)
+	// againRules are mainRules for text they have already redacted, run again after a quote is
+	// taken out: a [code] mark they wrote is a hidden number, not a code word.
+	againRules = func() numberRules { r := mainRules; r.skipMarks = true; return r }()
 )
 
 // newNumberRules builds the rules with sp as the class of characters that count as a space.
@@ -169,6 +174,7 @@ func newNumberRules(sp string, wholeWords bool) numberRules {
 		codeWord: regexp.MustCompile(`(?i)\b(?:code|codes|otp|passcode|pin|verification|verify|one[-` + sp + `]time|2fa|mfa|` +
 			`two[-` + sp + `]factor|security|sign[-` + sp + `]in|login|log[-` + sp + `]in|authenticat\w*)\b`),
 		wholeWords: wholeWords,
+		skipMarks:  wholeWords,
 	}
 }
 
@@ -189,7 +195,7 @@ const codeWindow = 40
 // so one pass over all three decides every number: the work grows with the text's length.
 func redactCodes(s string, r numberRules) string {
 	words := r.codeWord.FindAllStringIndex(s, -1)
-	if r.wholeWords {
+	if r.skipMarks {
 		// The word of a [code] mark an earlier step wrote names no code; any other word in
 		// brackets is the sender's and does.
 		words = slices.DeleteFunc(words, func(w []int) bool {
