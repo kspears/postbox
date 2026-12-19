@@ -540,3 +540,56 @@ func TestCompoundCodeWordSpaces(t *testing.T) {
 		t.Errorf("step one's code words changed: %s", mainRules.codeWord)
 	}
 }
+
+// After a quote is taken out, the number rules run again over the reply (job.run). That second
+// pass changes nothing on text nothing was stripped from, so it cannot scar the marks the
+// first wrote; and a stripped, redacted reply never shows a run that origin/main's redaction of
+// the stripped text hides.
+func checkStripped(t *testing.T, in string) {
+	t.Helper()
+	for _, cut := range []bool{false, true} {
+		once := redactCut(in, cut)
+		if again := redactNumbers(redactNumbers(once, mainRules), spaceRules); again != once {
+			t.Errorf("%q (cut %v): the second pass changes\n %q\n to %q", in, cut, once, again)
+		}
+	}
+	got := (job{Source: in, Strip: true, Redact: true}).run().Text
+	stripped, _ := stripQuoted(strings.TrimSpace(in))
+	ref := mainRedact(stripped)
+	if more := shownMore(got, ref); len(more) > 0 {
+		t.Errorf("%q:\n got  %q\n main %q\n shows %v", in, got, ref, more)
+	}
+}
+
+var strippedSeeds = []string{
+	"Your code:\n> " + strings.Repeat("quoted words ", 5) + "\n482913",
+	"Here it is 482913\r\n\r\n> what's the login code they sent?\r\n> Did the bank text you?",
+	"Ref 482913\n> earlier words here\nYour code, see above.",
+	"Account 123456789012 [number ••1177]\n> q\nverification code 4829 13",
+	"card 4111 1111 1111 1111\n> x\nOTP: 1234",
+	"Use the login code.\n\nFrom: Bank <b1234@bank.example>\nSent: Monday, January 5, 2026 9:00 AM\nTo: me@example.test\nSubject: Your code 482913\n\nYour code is 482913.",
+}
+
+func TestRedactAfterStrip(t *testing.T) {
+	for _, in := range slices.Concat(strippedSeeds, redactSeeds, redactShapes(t)) {
+		checkStripped(t, in)
+	}
+	for _, r := range mainHid {
+		checkStripped(t, r.in)
+	}
+}
+
+func FuzzRedactAfterStrip(f *testing.F) {
+	for _, s := range slices.Concat(strippedSeeds, redactSeeds, redactShapes(f)) {
+		f.Add(s)
+	}
+	for _, r := range mainHid {
+		f.Add(r.in)
+	}
+	f.Fuzz(func(t *testing.T, in string) {
+		if len(in) > 16<<10 {
+			return
+		}
+		checkStripped(t, in)
+	})
+}

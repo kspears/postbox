@@ -191,6 +191,11 @@ func TestCutReplyAboveQuote(t *testing.T) {
 	if r := (job{Source: asked, Strip: true, Redact: true}).run(); strings.Contains(r.Text, "4829") || !strings.HasPrefix(r.Text, "Here it is [code]") || !r.Quote {
 		t.Errorf("code word in the quote: %q", r.Text)
 	}
+	// Stripping the quote brings the code word and the number together.
+	joined := "Your code:\n> " + strings.Repeat("quoted words ", 5) + "\n482913"
+	if r := (job{Source: joined, Strip: true, Redact: true}).run(); strings.Contains(r.Text, "4829") || !r.Quote {
+		t.Errorf("code after a stripped quote: %q", r.Text)
+	}
 	// The text goes on after the quote the cut fell in.
 	src := "Ref 482913\n> earlier words here\nYour code, see above."
 	at := strings.Index(src, "words")

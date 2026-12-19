@@ -87,6 +87,11 @@ func (j job) run() result {
 	}
 	if j.Strip {
 		r.Text, r.Quote = stripQuoted(r.Text)
+		// Taking a quote out can bring a code word and a number together ("Your code:", a
+		// quoted line, "482913"), so the number rules run again over what is left.
+		if j.Redact && r.Quote {
+			r.Text = redactNumbers(redactNumbers(r.Text, mainRules), spaceRules)
+		}
 	}
 	return r
 }
