@@ -3,7 +3,6 @@ package mailmcp
 import (
 	"regexp"
 	"strings"
-	"unicode"
 )
 
 // quoteOmitted stands in for a run of quoted lines that stripQuoted took out.
@@ -65,13 +64,6 @@ func stripQuoted(text string) (string, bool) {
 		}
 	}
 	return strings.TrimSpace(strings.Join(out, "\n")), true
-}
-
-// endsInQuote reports whether stripQuoted takes out the end of text: its last line that is not
-// blank is quoted, or an Outlook-style block starts the message replied to.
-func endsInQuote(text string) bool {
-	lines := strings.Split(strings.TrimRightFunc(text, unicode.IsSpace), "\n")
-	return isQuoted(lines[len(lines)-1]) || outlookCut(lines) > 0
 }
 
 func isQuoted(line string) bool {

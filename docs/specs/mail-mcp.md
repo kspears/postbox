@@ -457,7 +457,8 @@ and `body`.
   Message-----` line or `From:` / `Sent:` or `Date:` / `Subject:` header block cuts the body
   there when the message has text of its own above it. Such a message carries
   `quote_omitted: true`; reading it alone with `uid` gives the whole body. The oldest message
-  keeps its quote, which may be all there is of an earlier message.
+  keeps its quote, which may be all there is of an earlier message. A body is redacted before
+  its quotes are taken out, so a code word in the quote still hides the reply's code above it.
 - One body is cut at 4,000 characters with `truncated: true`; `uid` and `offset` read on.
 - The server reads at most 512 KiB of a message's body part, as sent and once decoded, far
   under Postbox's 4 MiB: turning HTML into text holds about a hundred times its size in memory
@@ -612,9 +613,10 @@ Text keeps its own space characters. The rules:
   (`…`, `[…]`, or the body's last line). A body or name cut this way loses at most what its
   last 384 bytes redact to (usually what the last 192 do), plus a link that reaches the cut;
   the snippet read of 544 characters (160 and twice 192) keeps 160 whenever no link reaches its
-  end. Where a reply's quote reached the cut and was taken out (a trailing quote,
-  or everything after an Outlook-style header), the reply above it is shown whole; where the
-  reply's own text reaches the cut, the cut's handling applies to it. Two shapes defeat this,
+  end. A body is redacted, cut handling included, before its quotes are taken out, so where a
+  reply's quote reached the cut and was taken out (a trailing quote, or everything after an
+  Outlook-style header), what the cut dropped went with the quote and the reply above it is
+  shown whole; where the reply's own text reaches the cut, the cut's handling applies to it. Two shapes defeat this,
   as origin/main's rules are written (origin/main had no handling of cut text at all): dates
   between a code and its code word, since each is set aside as one character and a time may end
   in any number of fraction digits (and text holding U+E000 sets none aside); and a long link
@@ -629,6 +631,10 @@ Text keeps its own space characters. The rules:
   non-ASCII letters (a card number written between kana with U+3000 between its groups, as in
   カード4111　1111　1111　1111です) is masked only where step 1's rules, with their ASCII spaces,
   find it: there, not at all.
+- Known limits of this server: a snippet drops its quoted lines before it is redacted, as
+  origin/main's does, so a code word only in a quote does not hide a code in the reply's
+  preview (`Here it is 482913` above `> what's the login code they sent?` shows the code in the
+  snippet; reading the message hides it).
 
 `offset` counts characters of the redacted text, so reading on lines up with what was read.
 

@@ -79,15 +79,13 @@ type result struct {
 func (j job) run() result {
 	var r result
 	r.Text, r.Cut = bodyText(j.Source, j.HTML)
-	cut := j.Cut || r.Cut
-	if j.Strip {
-		// The quote that ends a reply goes whole, so the reply above it ends where it was
-		// written, and the cut's end, if any, went with the quote.
-		cut = cut && !endsInQuote(r.Text)
-		r.Text, r.Quote = stripQuoted(r.Text)
-	}
+	// Redacting first lets a quote's words count for the reply's numbers, and the cut's end,
+	// trimmed by redactCut, falls in the quoted history when that ends the text.
 	if j.Redact {
-		r.Text = redactCut(r.Text, cut)
+		r.Text = redactCut(r.Text, j.Cut || r.Cut)
+	}
+	if j.Strip {
+		r.Text, r.Quote = stripQuoted(r.Text)
 	}
 	return r
 }
