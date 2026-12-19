@@ -3,10 +3,9 @@ package mailmcp
 import (
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"testing"
-	"unicode/utf8"
+	"unicode"
 
 	"github.com/kspears/postbox/internal/compose"
 	"github.com/kspears/postbox/internal/render"
@@ -20,46 +19,36 @@ func renderedText(doc string) string {
 	return text
 }
 
-// textRun is a run of letters or digits: a word.
-var textRun = regexp.MustCompile(`[\p{L}\p{N}]+`)
-
-// prepareShows is the first word of bodyText(doc) that the plain rendering does not show at that
-// point, or "". The words of bodyText(doc) must appear in the rendering's text in order, each
-// match taking up the text it covers, so a hidden word is caught even when the same word is also
-// shown elsewhere. A dropped raw text can cut a word of the rendering ("1Hi" in "var x=1Hi") or
-// join the ends of two, so a word matches inside the text, or as two pieces in order.
+// prepareShows is the first letter or digit of bodyText(doc), with the text before it, that the
+// plain rendering does not show at that point, or "". Both of prepareHTML's steps only take
+// text away, so the letters and digits of bodyText(doc) must be a subsequence, character by
+// character, of those of the rendering's text: a hidden character is caught even when the same
+// character is also shown elsewhere, and a dropped raw text that cuts or joins words is not.
 func prepareShows(doc string) string {
 	got, _ := bodyText(doc, true)
-	rest := renderedText(doc)
-	for _, word := range textRun.FindAllString(got, -1) {
-		after, ok := takeWord(rest, word)
-		if !ok {
-			return word
+	shown := []rune(alnum(renderedText(doc)))
+	read := []rune(alnum(got))
+	j := 0
+	for i, r := range read {
+		for j < len(shown) && shown[j] != r {
+			j++
 		}
-		rest = after
+		if j == len(shown) {
+			return string(read[:i+1])
+		}
+		j++
 	}
 	return ""
 }
 
-// takeWord finds word in text, whole or as two pieces in order, and returns the text after it.
-func takeWord(text, word string) (string, bool) {
-	if i := strings.Index(text, word); i >= 0 {
-		return text[i+len(word):], true
-	}
-	for k := 1; k < len(word); k++ {
-		if !utf8.RuneStart(word[k]) {
-			continue
+// alnum is s's letters and digits.
+func alnum(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			return r
 		}
-		i := strings.Index(text, word[:k])
-		if i < 0 {
-			continue
-		}
-		after := text[i+k:]
-		if j := strings.Index(after, word[k:]); j >= 0 {
-			return after[j+len(word)-k:], true
-		}
-	}
-	return "", false
+		return -1
+	}, s)
 }
 
 // prepareSeeds are the head and self-closed shapes, and the hostile fixtures' HTML.
@@ -86,6 +75,16 @@ func prepareSeeds(t testing.TB) []string {
 		// Text on each side of a dropped script must not join into a tag.
 		`<style>.x{display:none}</style><<script/></script>style>.x{display:block}</style><p class=x>A</p>`,
 		`<p class=x>B</p><<style/>s</style>style>.x{display:none}</style><p>C<<script/>x</script>!--</p>D`,
+		// A hidden tag the sanitiser would drop stays as written: with display:none, an <a>
+		// kept inside an <a> would close the outer, hidden one.
+		`<a style="display:none" href="https://x.example/">A<a hidden>B</a>SECRET</a>Z`,
+		`<a style="display:none" href="https://x.example/">A<a hidden>B SECRET`,
+		`<a style="display:none" href="https://x.example/">A<a hidden href=y>B</a>SECRET</a>Z`,
+		`<button style="display:none">A<button hidden>B</button>SECRET</button>Z`,
+		`<nobr style="display:none">A<nobr hidden>B</nobr>SECRET</nobr>Z`,
+		`<span style="display:none">A<button hidden>B</button>SECRET</span>Z`,
+		// The word-level oracle's false alarm.
+		`0<stYle/>1</stYle>0 00`,
 	}
 	files, _ := filepath.Glob("../../testdata/hostile/*.eml")
 	for _, f := range files {
