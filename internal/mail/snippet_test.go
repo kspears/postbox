@@ -63,6 +63,7 @@ func TestSnippet(t *testing.T) {
 		{"table in a plain part", "Canceled <table style=\"width: 100%\"><tr><td>Order ID</td><td align=\"right\">6ae8</td></tr></table>", plain, "Canceled Order ID 6ae8"},
 		{"addresses in a plain part kept", "From: Ann <a@example.com>\r\nTo: <p.jones@example.com>\r\n<p>Hi</p><br>", plain, "From: Ann <a@example.com> To: <p.jones@example.com> Hi"},
 		{"stray angle brackets in a plain part", "I have <a few ideas\nfor you> and <p>more</p>", plain, "I have <a few ideas for you> and more"},
+		{"long tracking link in a plain part", "Shipped.<br><a href=\"https://click.example.com/?u=" + strings.Repeat("x", 600) + "\">Track it</a>", plain, "Shipped. Track it"},
 		{"one tag in a plain part kept", "Use <br> to break a line &amp; more", plain, "Use <br> to break a line &amp; more"},
 	}
 	for _, tt := range tests {

@@ -119,8 +119,9 @@ var quotedLines = regexp.MustCompile(`(?m)^\s*>.*$`)
 // markup finds a common HTML tag, as some senders leave in a plain part: a paragraph, a line
 // break, a link, a table cell. The name must end at a space, a slash or the bracket, so an
 // address in angle brackets (<a@example.com>) is not a tag, and the attributes must close on
-// the same line within 200 characters, so a stray "<a few" does not swallow what follows.
-var markup = regexp.MustCompile(`(?i)</?(?:a|b|br|div|em|font|h[1-6]|hr|i|img|li|ol|p|span|strong|table|tbody|td|th|tr|u|ul)(?:\s[^<>\n]{0,200})?/?>`)
+// the same line within 1000 characters (room for a tracking link), so a stray "<a few" does not
+// swallow what follows.
+var markup = regexp.MustCompile(`(?i)</?(?:a|b|br|div|em|font|h[1-6]|hr|i|img|li|ol|p|span|strong|table|tbody|td|th|tr|u|ul)(?:\s[^<>\n]{0,1000})?/?>`)
 
 // plainMarkup drops the tags from a plain part that holds two or more, and decodes its
 // entities. A single tag may be one the sender wrote about, so it stays.
