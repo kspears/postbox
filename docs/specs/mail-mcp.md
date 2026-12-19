@@ -272,8 +272,9 @@ All new:
 - A request's place among its mailbox's 4 is held until its tool has finished, also when the
   client has gone: a write (`save_draft`, `move`) finishes what it started, and the SDK ends a
   request only once its tool returns. So dropped calls cannot pile up behind the mailbox's write
-  lock: 500 `save_draft` calls dropped there held 4 places, the other 496 were refused at once,
-  and the server's goroutines stayed bounded. A panic while signing in gives the place, and the
+  lock: of 500 `save_draft` calls dropped there, 4 held the places and ran and every other was
+  refused at once, never waiting (a live run logged 481 of those refusals; the other 15 were
+  turned away with no log line), and the server's goroutines stayed bounded. A panic while signing in gives the place, and the
   throttle's count of sign-ins in progress, back.
 - `GET /healthz` returns `200` with body `ok` when the process is up. It does not check the
   mail server.
@@ -344,10 +345,11 @@ one of the server's own messages, `server_message` (`summary`).
   which decides how its fields are read (see below), costs the mail server a read of the
   message, about 2 ms, so it is asked only of a message larger than 32 KiB: a smaller one's
   header is no longer than the message. Under production limits a page of 25 conversations of
-  800 messages lists in about 0.6 s (origin/main about 1.3 s; before this bound it failed at
+  800 messages lists in about 0.6 s on an idle host (origin/main about 1.3 s; before this bound it failed at
   the 30 s limit, the mail server busy probing 20,000 headers) and a folder whose first page
   holds a conversation of 10,000 messages in about 0.4 s (origin/main about 0.9 s; before,
-  17.4 s), measured on mail whose messages are small. A page of large messages in long threads
+  17.4 s), measured on mail whose messages are small, on an idle host; on a loaded host the two
+  measured 1.2 to 1.5 s, with origin/main at 2.3 to 2.4 s. A page of large messages in long threads
   pays the probe: at most 101 a conversation, about 5 s for 25 such conversations.
 
 - `replied` is true when any message of the conversation carries `\Answered`, or the
@@ -391,8 +393,18 @@ ENVELOPE, and dovecot aborts when the fields it picks out of a header pass about
 dovecot answers it from its cache: about 0.003 ms a message, where a question
 that opens the message costs 1.6 to 1.9 ms. A message over it is read as header fields, below;
 just under it, the library takes at most about 0.2 ms a message. A normal page of 50
-conversations lists in about 0.2 s, as before. The envelope of an attached message, inside the
-structure, is parsed the same way and is not checked. A header up to 1 MiB is read as those
+conversations lists in 0.11 s on an idle host and 0.19 s on a loaded one, as before. The
+quadratic parsing itself is gone too: the repository carries go-message v0.18.2 in
+`third_party/go-message` with its comment parsing made linear (see Decisions), so the
+envelope of an attached message, inside the structure, which the 1 KiB check does not see,
+parses in linear time as well. One email attaching ten messages whose `Message-ID` and
+`In-Reply-To` each carry a 60 KiB comment made `list_conversations`, `search` and
+`read_conversation` take 27 to 30 s under production limits before, and 0.12 to 0.19 s after;
+with 300 KiB comments, or a 5 MB email attaching 40 such messages, every call failed at its
+limit before and took 0.27 to 0.43 s after. Two such calls at once from one mailbox held
+another mailbox's list at a median of 26 s (worst 28 s) before; after, its worst was 0.11 s.
+Ten messages each attaching one message with a 30 KiB comment listed in 3.2 to 3.7 s before
+and 0.11 s after. A header up to 1 MiB is read as those
 fields, one section for the short ones and one per list, each cut by the server at 32 KiB (a
 section that reaches 32 KiB counts as cut); a
 longer one as its first 32 KiB, so fields after that are not shown. A cut list keeps its whole
@@ -1336,6 +1348,7 @@ Live, by hand, after the deploy:
 | Reply search cost | At most 1,000 hits read a call, no header-length probe; a search finding more is split (splitting adds at most 32 searches and stops at a single id) and hits chosen from smaller results first, then read newest first; a limited read stops at 100 replies | Before this bound, probing and reading 5,000 hits took 8.3 s of dovecot time on every list and read (origin/main's read took 9.0 to 10.8 s); a partial fetch of the two fields costs about 0.05 ms of dovecot time a hit, and 1,000 bounds the server's parsing at 16 KiB a hit to well under a second; splitting keeps one stranger from hiding another conversation's reply | agent default |
 | A reply with a folder message's Message-ID | Both kept, each under its folder and uid; webmail keeps the folder's alone, as on main (an open question in postbox.md) | A sender who received the reply can send a message with its Message-ID, which hid the real reply on main | agent default |
 | Message-IDs in reply searches | Longer than 984 characters left out; at most 20 and 12 KiB a search | 984 is the most RFC 5322's line holds as `Message-ID: <…>`; three ids of 24,000 characters passed dovecot's 64 KiB command line, which failed the folder's list and the conversation | agent default |
+| go-message's comment parsing | A copy of go-message v0.18.2 in `third_party/go-message`, its `consumeComment` building the comment in a `strings.Builder`, put in place by a `replace` in `go.mod`; drop the copy, the `replace`, the Dockerfile's `COPY third_party/` and Dependabot's ignore entry once an upstream release parses comments in linear time (`third_party/go-message/POSTBOX.md`) | v0.18.2 and upstream master parse a Message-ID's comments in quadratic time, and the IMAP library runs that parser on every attached message's envelope, which no check on the message's own header reaches; a time limit per message was the other option | Kevin, 2026-12-19 |
 | Resource limits | 512 KiB of a body read, two conversions at once, 4 requests in progress per mailbox (a known pair counted before it waits for a connection, a place held until its tool finishes), 1,024 connections open, 30 s to write an answer, a 512 KiB request body, caps on every free-text argument and on sender-written header values, ENVELOPE only for headers up to 32 KiB whose Message-ID and In-Reply-To are at most 1 KiB, header fields and structures read in batches weighed by header and message size, and in a list for a conversation's oldest and newest 100 messages only, at most 384 KiB of them at once across the process, and at most 20 people of a list kept | One message or one app password cannot exhaust the container (0.5 CPU, 256 MiB) every mailbox shares; each cap sits well above legitimate use. Nothing caps a whole result: four reads at once of a sender-built conversation of 100 messages, 11.7 MB each, peaked at 240 of 256 MiB (open question 10) | agent default, 2026-12-16 |
 
 ## Open questions
@@ -1369,7 +1382,8 @@ Live, by hand, after the deploy:
 5. **Long threads list more slowly.** Settled on 2026-12-19 by reading the header fields of a
    conversation's oldest message and its newest 100 only (see `list_conversations`): a page
    holding one conversation of 10,000 messages lists in about 0.4 s and a page of 25 of 800 in
-   about 0.6 s under production limits. Before, every message's header was probed and read,
+   about 0.6 s under production limits on an idle host (1.2 to 1.5 s on a loaded one, with
+   origin/main at 2.3 to 2.4 s). Before, every message's header was probed and read,
    and a page holding one conversation of 1,000 messages took 1.79 s.
 6. **Link tokens left visible** (Kevin). A random token in a link's path is left visible when it
    is under 20 characters, or has fewer than three digits and either contains `-`, `_`, `.` or
@@ -1411,8 +1425,10 @@ Live, by hand, after the deploy:
 | `internal/compose/` | Used as is (`Parse`, `Respond`, `Build`, `HTMLToText`), with hidden-text removal added where it is needed, `ParseHeader` for a reply read without its body, and HTML to text made linear for webmail too: numbered lists, quotes written at most 10 deep, and link text. A work budget on turning HTML into text, which webmail's quotes and the plain-text part of the rich mail it sends get too: past it the quote or plain-text part ends in a line saying so. |
 | `internal/api/` | The conversation view asks `mail` for every message of a conversation (a limit of 0), as before; nothing else. |
 | `internal/auth/`, `internal/store/`, `internal/config/` | Left alone. |
-| `Dockerfile` | Builds and ships the second program, on Go 1.27.5. |
-| `go.mod`, `go.sum` | Go 1.27.5; `golang.org/x/net`, whose HTML tokenizer the work budget uses, and `golang.org/x/sync`, whose semaphore weighs header reading, are direct dependencies, with their updates. |
+| `Dockerfile` | Builds and ships the second program, on Go 1.27.5; copies `third_party/` before `go mod download`. |
+| `go.mod`, `go.sum` | Go 1.27.5; `golang.org/x/net`, whose HTML tokenizer the work budget uses, and `golang.org/x/sync`, whose semaphore weighs header reading, are direct dependencies, with their updates; a `replace` puts the patched go-message copy in place of v0.18.2. |
+| `third_party/go-message/` | go-message v0.18.2, copied whole, with `consumeComment` made linear; `POSTBOX.md` records the patch and how to drop it. |
+| `.github/dependabot.yml` | go-message ignored while the `replace` stands. |
 | `deploy/ci/compose.yaml`, `deploy/ci/test.sh`, `deploy/ci/accounts.sh` | A `postbox-mcp` service, an HTTPS unsubscribe listener, and the steps for criteria 1 to 25; the Postbox and `postbox-mcp` containers run at a production container's limits (0.5 CPU, 256 MiB, read-only, no capabilities); a mailbox for the heavy-mail tests. |
 | `justfile` | `build` builds both programs. |
 | `README.md` | A section for the server: connecting, the tools, the limits and who enforces them, the mail app Trash setting, the example cleanup prompt. |
