@@ -241,7 +241,10 @@ some size. Text is still sent when it is hidden another way: by a compound or de
 selector (`div.x`, `.a .b`), white on white, a zero height with hidden overflow, positioning
 off screen, opacity nested to under 0.1 or set with `calc()`. The untrusted-content wrapper, not this filter, is what keeps such text from being
 taken as instructions. A conversation's `snippet` is the one Postbox shows in its list, which can include text
-the message hides. The server reads at most 512 KiB of a message's body; Claude reads a longer
+the message hides. Codes, card and account numbers, SSNs and link tokens are masked before text leaves the
+server, best effort: long digit runs with no separator, digits glued to letters, links glued to
+the word before them, codes written digit by digit and full-width digits get through (see the
+spec). The server reads at most 512 KiB of a message's body; Claude reads a longer
 one as its start, marked `body_cut`, and a reply to it quotes that start. The same goes for a
 body too complex to convert within the server's work budget or with a broken transfer
 encoding; a body nested over 512 elements deep, which the HTML parser refuses, is a line saying

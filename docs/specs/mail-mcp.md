@@ -521,8 +521,24 @@ and `body`.
   changes mail finishes what it started.
 
 Mail text a result carries is redacted on the server before it leaves: bodies, snippets,
-subjects (in `activity` too) and attachment names. The mailbox, the activity log, summaries
-and drafts keep the original. Redaction is best effort:
+subjects (in `activity` too) and attachment names. The mailbox and drafts keep the original,
+and so do the activity log and summaries, but for a subject over 300 characters, which the log
+keeps as the first 300 characters of its redacted text (see above). Redaction is best effort,
+and runs in three steps, each of which can only hide more than the one before, so it never
+shows what the redaction before this server's hardening hid in the same text:
+
+1. The rules below as they stood before this server's hardening, unchanged, on the text as
+   written, where a space is U+0020 and a link runs from `http://` or `https://` to white
+   space, `<`, `>`, a quote, a parenthesis or a bracket.
+2. The code, card, SSN and number rules again over what step 1 wrote, reading any Unicode
+   space separator (a no-break space, a thin space, an ideographic space) as a space, so
+   `4111\u00a01111\u00a01111\u00a01111` becomes `[card ••1111]`. A mark step 1 wrote is never
+   reopened. This step masks only a number that is whole words, with no letter or digit of any
+   script glued to it, and keeps the last four digits in its mark only when they are a group
+   of their own (`[number]` otherwise), so it writes no word the text did not show.
+3. The pass over links' queries described below, which only removes text.
+
+Text keeps its own space characters. The rules:
 
 - A one-time code, 4 to 8 digits or two groups of 3 or 4, within 40 characters of a word such
   as code, OTP, passcode, PIN, verification, security, sign-in or login, becomes `[code]`;
@@ -531,11 +547,9 @@ and drafts keep the original. Redaction is best effort:
 - A run of 13 to 19 digits, spaces or dashes allowed between them, that passes the Luhn check
   becomes `[card ••1234]`, keeping the last four.
 - `###-##-####` becomes `[ssn]`.
-- Any Unicode space separator, such as a no-break space, becomes a plain space first, so it
-  separates digits, code words and links as a space does.
-- Any other run of 9 or more digits becomes `[number ••1234]`, except a North American phone
-  number written with separators (the area code in parentheses or not), a ZIP+4 code and an
-  amount.
+- Any other run of 9 to 23 digits, single spaces or dashes allowed between them and a word
+  boundary at each end, becomes `[number ••1234]`, except a North American phone number
+  written with separators (the area code in parentheses or not), a ZIP+4 code and an amount.
 - A date with a year from 1900 to 2099 written with dashes, year first (`2026-12-11`) or day
   or month first (`11-12-2026`), and the time after it (`07:15`, `7:15:37.123`) is never
   masked, and never joins the numbers beside it into a longer one, unless a dash joins it to
@@ -543,11 +557,11 @@ and drafts keep the original. Redaction is best effort:
   counts as a date. A number of 8 digits or fewer beside a date is therefore shown, as it
   would be anywhere else away from a code word.
 - A link loses its query and fragment, written `?[…]`, and any user name and password, written
-  `[…]@`. These rules run in two steps. First the rules above and this one as they stood
-  before this server's hardening, unchanged: a link runs from `http://` or `https://` to white
-  space, `<`, `>`, a quote, a parenthesis or a bracket, sentence punctuation at its end staying
-  in the text. Then one last pass over that result, which only removes text or puts a fixed
-  mark in its place, so it can never show what the first step hid. In it a link's run goes on
+  `[…]@`. In step 1 a link starts at `http://` or `https://` at a word boundary (not straight
+  after a letter, digit or `_`) and runs to white space, `<`, `>`, a quote, a parenthesis or a
+  bracket, sentence punctuation at its end staying in the text. Step 3 is one last pass over
+  that result, which only removes text or puts a fixed mark in its place, so it can never show
+  what the steps before hid. In it a link's run goes on
   to the next white space, `<` or `>` (a `[card ••1234]` or `[number ••1234]` mark that starts
   in it is taken whole), and from the run's first `?` or `#` to its end becomes `?[…]`, through
   any bracket, parenthesis or quote (`…/reset?user[email]=a&user[token]=…`,
@@ -555,12 +569,17 @@ and drafts keep the original. Redaction is best effort:
   or quote the hidden part does not open and sentence punctuation at its very end; a `?` that
   is only such punctuation stays. Before that `?` or `#`, each `//` that still shows a user
   name (`a.test/x,https://user:pw@b.test/y`) becomes `//[…]@`. What this gives up: a mark the
-  first step wrote glued to a query is hidden with it (`…/c?f[otp]=1 482913` gives
-  `…/c?[…] [code]`), and a question mark and a word straight after a closed link
+  steps before wrote inside a query's run goes with it (`"https://a.test/x"?t=12345 6789012`
+  gives `"https://a.test/x"?[…]`), and a question mark and a word straight after a closed link
   (`(see https://a.test/x)?really`) hide the word.
   A path segment of 20 or more characters that mixes letters with at least 3 digits,
   or that has no `-`, `_`, `.` or `~` and whose letters are each at least a quarter upper and
   a quarter lower case, becomes `[token]`; a run-together title of short words can match. Unsubscribe reads headers, not body links, so it is unaffected.
+- Known limits, as before this server's hardening: a run of 24 or more digits with no
+  separator is not masked; digits glued to letters (`ID123456789`, `otp482913`) are not; a link
+  glued straight after a letter, digit or `_` (`Reset_https://…?token=…`,
+  `2026-12-11https://…`) is not treated as a link; nor are codes written digit by digit, digit
+  groups separated by a tab or a zero-width space, or full-width digits.
 
 `offset` counts characters of the redacted text, so reading on lines up with what was read.
 

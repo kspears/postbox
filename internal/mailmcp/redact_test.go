@@ -1,13 +1,14 @@
 package mailmcp
 
 import (
+	"encoding/json"
 	"math/rand/v2"
+	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
-	"unicode"
-	"unicode/utf8"
 )
 
 func TestRedact(t *testing.T) {
@@ -79,7 +80,20 @@ func TestRedact(t *testing.T) {
 		{"Your verification code is 482\u00a0913.", "Your verification code is [code]."},
 		{"Card 4111\u202f1111\u202f1111\u202f1111 was charged", "Card [card ••1111] was charged"},
 		{"Account 0001\u20072345\u20076789 is overdrawn", "Account [number ••6789] is overdrawn"},
-		{"Call 555\u00a0123\u00a04567 to log in", "Call 555 123 4567 to log in"}, // spaces become plain
+		{"Call 555\u00a0123\u00a04567 today", "Call 555\u00a0123\u00a04567 today"},
+		// origin/main masks the last group near a code word; the second step then takes the
+		// rest for a code.
+		{"Call 555\u00a0123\u00a04567 to log in", "Call [code]\u00a0[code] to log in"},
+		// A mark of the second step shows no digits the text did not show together.
+		{"Ref 123-4567\u00a0482 913", "Ref [number]"},
+		// origin/main's rules run first on the text as written, where its \s and spaces do not
+		// take a no-break space: what they hid stays hidden.
+		{"Your backup codes: 1234\u00a05678\u00a09012", "Your backup codes: [code]\u00a0[code]\u00a0[code]"},
+		{"https://a.test/x?t=1\u00a0SECRET now", "https://a.test/x?[…] now"},
+		{"https://a.test/x?pin=1234\u00a05678", "https://a.test/x?[…]"},
+		{"https://a.test/AbCd\u00a0EfGhIjKlMnOpQrStUv", "https://a.test/[token]"},
+		{"Card 4111\u00a01111\u00a01111\u00a01111", "Card [card ••1111]"},
+		{"Code\u3000482\u3000913", "Code\u3000[code]"},
 	}
 	for _, c := range cases {
 		if got := redact(c.in); got != c.want {
@@ -295,7 +309,8 @@ var redactSeeds = []string{
 }
 
 // markWords are the words of the marks redact writes, which are not the mail's.
-var markWords = strings.NewReplacer("[token]", "[]", "[code]", "[]", "[ssn]", "[]", "[card ••", "[••", "[number ••", "[••")
+var markWords = strings.NewReplacer("[token]", "[]", "[code]", "[]", "[ssn]", "[]", "[card ••", "[••", "[number ••", "[••",
+	"[card]", "[]", "[number]", "[]")
 
 var reWord = regexp.MustCompile(`[\p{L}\p{N}]+`)
 
@@ -316,22 +331,34 @@ func shownMore(got, ref string) []string {
 	return more
 }
 
-// spaced is in with each Unicode space separator replaced by a plain space: redact reads every
-// one as origin/main's rules read U+0020, so that is the input the reference is given.
-func spaced(in string) string {
-	return strings.Map(func(r rune) rune {
-		if unicode.Is(unicode.Zs, r) {
-			return ' '
-		}
-		return r
-	}, in)
+// unicodeSpaced returns in with every plain space made a no-break space, and made an
+// ideographic space, when it has one.
+func unicodeSpaced(in string) []string {
+	if !strings.Contains(in, " ") {
+		return nil
+	}
+	return []string{strings.ReplaceAll(in, " ", "\u00a0"), strings.ReplaceAll(in, " ", "\u3000")}
+}
+
+// redactShapes are the link, code, number and credential shapes the proofs sent through both
+// servers, with their no-break and ideographic space forms.
+func redactShapes(t testing.TB) []string {
+	raw, err := os.ReadFile("testdata/redact-shapes.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var shapes []string
+	if err := json.Unmarshal(raw, &shapes); err != nil {
+		t.Fatal(err)
+	}
+	return shapes
 }
 
 // checkAgainstMain fails when redact shows a run of letters and digits more often than
 // origin/main's redact does.
 func checkAgainstMain(t *testing.T, in string) {
 	t.Helper()
-	got, ref := redact(in), mainRedact(spaced(in))
+	got, ref := redact(in), mainRedact(in)
 	if more := shownMore(got, ref); len(more) > 0 {
 		t.Errorf("%q:\n got  %q\n main %q\n shows %v", in, got, ref, more)
 	}
@@ -339,11 +366,15 @@ func checkAgainstMain(t *testing.T, in string) {
 
 // Nothing origin/main's redact hid shows for the inputs found wrong before.
 func TestRedactSeeds(t *testing.T) {
-	for _, in := range redactSeeds {
-		checkAgainstMain(t, in)
-	}
+	ins := slices.Concat(redactSeeds, redactShapes(t))
 	for _, r := range mainHid {
-		checkAgainstMain(t, r.in)
+		ins = append(ins, r.in)
+	}
+	for _, in := range ins {
+		checkAgainstMain(t, in)
+		for _, v := range unicodeSpaced(in) {
+			checkAgainstMain(t, v)
+		}
 	}
 	for in, hidden := range map[string]string{
 		"https://bank.example/reset?user[email]=a@example.test&user[token]=SECRET13": "SECRET13",
@@ -388,30 +419,48 @@ func FuzzRedact(f *testing.F) {
 	for _, r := range mainHid {
 		f.Add(r.in)
 	}
+	for _, s := range redactShapes(f) {
+		f.Add(s)
+		for _, v := range unicodeSpaced(s) {
+			f.Add(v)
+		}
+	}
 	f.Add("https://example.test/magic/AbCdEfGhIjKlMnOpQrStUv")
+	f.Add("Code \xff482913\xc2\xa0 https://a.test/x?\xe3\x80t=1")
 	f.Fuzz(func(t *testing.T, in string) {
-		if len(in) > 4<<10 || !utf8.ValidString(in) {
+		if len(in) > 64<<10 {
 			return
 		}
 		checkAgainstMain(t, in)
 	})
 }
 
-// The same, over text assembled from the pieces links, codes and numbers are made of.
+// The same, over text assembled from the pieces links, codes and numbers are made of; and the
+// first step of redact is origin/main's redaction exactly.
 func TestRedactAssembled(t *testing.T) {
 	pieces := []string{"https://", "http://", "HTTPS://", "a.example", "b.test", "/", "/x", "?", "#", "&", "=",
 		"t=", "user:hunterpw@", "u@", "AbCdEfGhIjKlMnOpQrStUv", "a8f3k2m9x7q4w1z6b5n0", "SECRET", "[", "]",
 		"(", ")", `"`, "'", ".", ",", ";", ":", "!", "-", "_", "~", "%", "@", " ", "words", "<", ">", "[label]",
 		"Tok3nAbCdEf9XyQw2Er5K", "AbCdEfGhIjKlMnOpQrStK", "482913", "12345", "6789", "4111 1111 1111 1111",
-		" code ", "otp", "\u00a0", "2026-01-15", " 07:15", "123-45-6789"}
+		" code ", "otp", "\u00a0", "2026-01-15", " 07:15", "123-45-6789",
+		// The pieces of the blind audit's grammar.
+		"//", "token=", "user:pw@", "\u2009", "\u3000", "\t", "\n", "Code", "pin", "verification", "one time",
+		"one-time", "sign in", "login", "security", "123456", "482 913", "4829-1300", "4111-1111-1111-1111",
+		"4111111111111111", "11-12-2026", "2026-12-11 07:15", "123456789", "1234 5678 9", "(555) 123-4567",
+		"555-123-4567", "12345-6789", "$1,234.56", "1,234", "12.34", "[code]", "[token]", "[number ••1234]",
+		"[card ••1111]", "?[…]", "[…]@", "[ssn]", "•", "••", "aB3xY9zQ7wK2mN5pL8rT4", "x", "1", "9", "0", "%20",
+		"\uE000", "pass", "word", "\xff", "\xe3\x80"}
 	r := rand.New(rand.NewPCG(7, 8))
 	for range 100_000 {
 		var b strings.Builder
-		for range 1 + r.IntN(16) {
+		for range 1 + r.IntN(25) {
 			b.WriteString(pieces[r.IntN(len(pieces))])
 		}
 		in := b.String()
-		got, ref := redact(in), mainRedact(spaced(in))
+		got, ref := redact(in), mainRedact(in)
+		if first := redactNumbers(reURL.ReplaceAllStringFunc(in, redactURL), mainRules); first != ref {
+			t.Fatalf("%q: step 1 gives %q, origin/main %q", in, first, ref)
+		}
 		if more := shownMore(got, ref); len(more) > 0 {
 			t.Fatalf("%q:\n got  %q\n main %q\n shows %v", in, got, ref, more)
 		}
@@ -420,26 +469,49 @@ func TestRedactAssembled(t *testing.T) {
 
 // A link step that looked for each link's run end from the link on took quadratic time on
 // links that a bracket or quote ends with no space between: 1 MB of "http://a(" took 36 s
-// against origin/main's 0.25 s. Each shape must take a small multiple of origin/main's time,
-// and twice the text about twice the time.
+// against origin/main's 0.25 s. And redactURL, on origin/main too, moved a link's trailing
+// punctuation to the sentence one mark at a time, copying what it had moved each time: a link
+// and 32 KiB of periods took 108 ms. Twice the text must take about twice the time, on any
+// machine: each shape is timed at 128 KiB and 256 KiB, the best of three, and a growth past
+// three times is tried again before it fails, so a loaded machine does not fail it.
 func TestRedactLinksTime(t *testing.T) {
-	timed := func(f func(string) string, in string) time.Duration {
-		start := time.Now()
-		f(in)
-		return time.Since(start)
+	best := func(in string) time.Duration {
+		var d time.Duration
+		for i := range 3 {
+			start := time.Now()
+			redact(in)
+			if took := time.Since(start); i == 0 || took < d {
+				d = took
+			}
+		}
+		return d
 	}
+	type shape struct {
+		name string
+		make func(n int) string
+	}
+	var shapes []shape
 	for _, unit := range []string{"http://a(", "http://a[", "http://a'", `"http://a`} {
 		for _, end := range []string{"", "?x"} {
-			half := strings.Repeat(unit, (512<<10)/len(unit)) + end
-			full := strings.Repeat(unit, (1<<20)/len(unit)) + end
-			ref := timed(mainRedact, full)
-			got := timed(redact, full)
-			if got > 4*ref+100*time.Millisecond {
-				t.Errorf("%q%s, 1 MB: %v, origin/main %v", unit, end, got, ref)
-			}
-			if h := timed(redact, half); got > 3*h+50*time.Millisecond {
-				t.Errorf("%q%s: 512 KB %v, 1 MB %v", unit, end, h, got)
-			}
+			shapes = append(shapes, shape{unit + end, func(n int) string { return strings.Repeat(unit, n/len(unit)) + end }})
+		}
+	}
+	for _, p := range []string{".", ",", ";", ":", "!", "?"} {
+		shapes = append(shapes,
+			shape{"link then " + p, func(n int) string { return "https://a.test/x" + strings.Repeat(p, n) }},
+			shape{"query then " + p, func(n int) string { return "https://a.test/x?t=1" + strings.Repeat(p, n) }})
+	}
+	for _, sh := range shapes {
+		grew := func() (time.Duration, time.Duration, bool) {
+			h, f := best(sh.make(128<<10)), best(sh.make(256<<10))
+			return h, f, f <= 3*h+20*time.Millisecond
+		}
+		h, f, ok := grew()
+		for try := 0; !ok && try < 2; try++ {
+			h, f, ok = grew()
+		}
+		if !ok {
+			t.Errorf("%s: 128 KiB %v, 256 KiB %v", sh.name, h, f)
 		}
 	}
 }

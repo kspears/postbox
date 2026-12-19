@@ -11,32 +11,47 @@ import (
 // US social security numbers, long account-style numbers, and the tokens links carry. It is best
 // effort, meant to catch what a person would not want sent to a model by accident; the owner
 // still reads the original in their mail app. It applies to what the model reads only: the
-// mailbox, the log and drafts keep the original text.
+// mailbox, the log and drafts keep the original text, but for a subject too long for the log,
+// which keeps the cut of its redacted text (see logSubject).
 //
-// It runs origin/main's rules, then hideQueries, which only removes: so it never shows what
-// origin/main's rules hid. Every Unicode space separator is first read as a plain space, as
-// those rules read U+0020, so a no-break space joins nothing a space would not.
+// It runs in three steps, each of which can only hide more than the one before, so it never
+// shows what origin/main's redaction hid in the same text:
+//
+//  1. origin/main's rules, exactly, on the text as written.
+//  2. The number, card, SSN and code rules again, reading any Unicode space separator (a
+//     no-break space, say) as a space, over what step 1 wrote. It never reopens a mark: digits
+//     after "••" are a mark's, and no rule joins them to more.
+//  3. hideQueries, which only removes.
+//
+// Text keeps its own space characters.
 func redact(s string) string {
 	if s == "" {
 		return s
 	}
-	s = plainSpaces(s)
 	s = reURL.ReplaceAllStringFunc(s, redactURL)
-	s, dates := setDatesAside(s)
-	s = reSSN.ReplaceAllString(s, "[ssn]")
-	s = reDigits.ReplaceAllStringFunc(s, redactNumber)
-	s = redactCodes(s)
-	return hideQueries(putDatesBack(s, dates))
+	s = redactNumbers(s, mainRules)
+	s = redactNumbers(s, spaceRules)
+	return hideQueries(s)
 }
 
-// plainSpaces replaces each Unicode space separator in s with a plain space.
-func plainSpaces(s string) string {
-	return strings.Map(func(r rune) rune {
-		if unicode.Is(unicode.Zs, r) {
-			return ' '
-		}
-		return r
-	}, s)
+// numberRules are the patterns the number, card, SSN and code rules find with.
+type numberRules struct {
+	date, digits, code, notSecret, notSecretAll *regexp.Regexp
+	// wholeWords masks only a number that is whole words of the text, with no letter or digit
+	// of any script glued to either end, and keeps its last four digits in the mark only when
+	// they are a group of their own. So the step writes no word the text did not show, and
+	// leaves no part of a word behind.
+	wholeWords bool
+}
+
+// redactNumbers masks SSNs, long numbers and codes near a code word in s by rules r, with the
+// dates r finds set aside so they join no number.
+func redactNumbers(s string, r numberRules) string {
+	s, dates := setDatesAside(s, r.date)
+	s = reSSN.ReplaceAllString(s, "[ssn]")
+	s = replaceNumbers(s, r)
+	s = redactCodes(s, r)
+	return putDatesBack(s, dates)
 }
 
 // datePlaceholder stands in for a date while the number and code rules run. It has no digits,
@@ -49,7 +64,7 @@ const datePlaceholder = "\uE000"
 // number. Dates are safe to set aside because a four-digit year and a colon close them off
 // from any longer number; a phone or ZIP+4 code is not set aside the same way, as its pattern
 // also matches the front of a longer account number.
-func setDatesAside(s string) (string, []string) {
+func setDatesAside(s string, reDate *regexp.Regexp) (string, []string) {
 	if strings.Contains(s, datePlaceholder) {
 		return s, nil
 	}
@@ -111,40 +126,53 @@ var (
 	reRun  = regexp.MustCompile(`^(?:\[(?:card|number) ••\d{4}\]|[^\s<>])*`)
 	reUser = regexp.MustCompile(`//[^/]*@`)
 	reSSN  = regexp.MustCompile(`\b\d{3}-\d{2}-\d{4}\b`)
-	// reDate finds a date with a four-digit year, written year first (2026-12-11) or day or month
-	// first (11-12-2026), and the time after it, if any (07:15, 7:15:37.123).
-	reDate = regexp.MustCompile(`\b(?:` + year + `-` + month + `-` + day + `|` + day + `-` + day + `-` + year + `)` +
-		`(?:[\p{Zs}T](?:[01]?\d|2[0-4]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?)?\b`)
-	// reDigits finds runs of digits, single spaces or dashes between them allowed, that could be
-	// a card or an account number. A space is any Unicode space separator (\p{Zs}), such as a
-	// no-break space, in this rule and the code and not-a-secret rules.
-	reDigits = regexp.MustCompile(`\b\d(?:[\p{Zs}-]?\d){8,22}\b`)
-	// reCode finds a short number that could be a one-time code: 4 to 8 digits, or two groups of
-	// 3 or 4 digits split by a space or a dash.
-	reCode = regexp.MustCompile(`\b(?:\d{4,8}|\d{3,4}[\p{Zs}-]\d{3,4})\b`)
-	// reNotSecret finds written forms of numbers that are not secrets: a North American phone
-	// number with separators, the area code in parentheses or not; a ZIP+4 code; and an amount,
-	// led by a currency sign or written with thousands or one or two decimals. Codes joined by
-	// a comma or a dot ("12345678,23456789") are none of these.
-	reNotSecret = regexp.MustCompile(notSecret)
-	// reNotSecretAll matches a whole string that reNotSecret would find.
-	reNotSecretAll = regexp.MustCompile(`^(?:` + notSecret + `)$`)
 	// reCodeWord finds a word that names a one-time code.
 	reCodeWord = regexp.MustCompile(`(?i)\b(?:code|codes|otp|passcode|pin|verification|verify|one[- ]time|2fa|mfa|two[- ]factor|security|sign[- ]in|login|log[- ]in|authenticat\w*)\b`)
 )
 
-// The parts of reDate. A year is one isYear keeps; a day-first date may put the month first.
+// mainRules are origin/main's: a space is U+0020. spaceRules are the same with any Unicode space
+// separator (\p{Zs}) where those have a space.
+var (
+	mainRules  = newNumberRules(" ", false)
+	spaceRules = newNumberRules(`\p{Zs}`, true)
+)
+
+// newNumberRules builds the rules with sp as the class of characters that count as a space.
+//
+//   - date finds a date with a four-digit year, written year first (2026-12-11) or day or month
+//     first (11-12-2026), and the time after it, if any (07:15, 7:15:37.123).
+//   - digits finds runs of digits, single spaces or dashes between them allowed, that could be a
+//     card or an account number.
+//   - code finds a short number that could be a one-time code: 4 to 8 digits, or two groups of 3
+//     or 4 digits split by a space or a dash.
+//   - notSecret finds written forms of numbers that are not secrets: a North American phone
+//     number with separators, the area code in parentheses or not; a ZIP+4 code; and an amount,
+//     led by a currency sign or written with thousands or one or two decimals. Codes joined by a
+//     comma or a dot ("12345678,23456789") are none of these. notSecretAll matches a whole
+//     string that notSecret would find.
+func newNumberRules(sp string, wholeWords bool) numberRules {
+	notSecret := `(?:\b(?:1[` + sp + `.-])?\d{3}[` + sp + `.-]|\(\d{3}\)[` + sp + `]?)\d{3}[` + sp + `.-]\d{4}\b` +
+		`|\b\d{5}-\d{4}\b` +
+		`|[$€£¥]\d+(?:,\d{3})*(?:\.\d{1,2})?\b` +
+		`|\b\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?\b` +
+		`|\b\d+\.\d{1,2}\b`
+	return numberRules{
+		date: regexp.MustCompile(`\b(?:` + year + `-` + month + `-` + day + `|` + day + `-` + day + `-` + year + `)` +
+			`(?:[` + sp + `T](?:[01]?\d|2[0-4]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?)?\b`),
+		digits:       regexp.MustCompile(`\b\d(?:[` + sp + `-]?\d){8,22}\b`),
+		code:         regexp.MustCompile(`\b(?:\d{4,8}|\d{3,4}[` + sp + `-]\d{3,4})\b`),
+		notSecret:    regexp.MustCompile(notSecret),
+		notSecretAll: regexp.MustCompile(`^(?:` + notSecret + `)$`),
+		wholeWords:   wholeWords,
+	}
+}
+
+// The parts of a date rule. A year is one isYear keeps; a day-first date may put the month first.
 const (
 	year  = `(?:19|20)\d{2}`
 	month = `(?:0?[1-9]|1[0-2])`
 	day   = `(?:0?[1-9]|[12]\d|3[01])`
 )
-
-const notSecret = `(?:\b(?:1[\p{Zs}.-])?\d{3}[\p{Zs}.-]|\(\d{3}\)\p{Zs}?)\d{3}[\p{Zs}.-]\d{4}\b` +
-	`|\b\d{5}-\d{4}\b` +
-	`|[$€£¥]\d+(?:,\d{3})*(?:\.\d{1,2})?\b` +
-	`|\b\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?\b` +
-	`|\b\d+\.\d{1,2}\b`
 
 // codeWindow is how many characters either side of a short number a code word may stand.
 const codeWindow = 40
@@ -154,15 +182,15 @@ const codeWindow = 40
 //
 // The code words, kept numbers and short numbers are each found in order and do not overlap,
 // so one pass over all three decides every number: the work grows with the text's length.
-func redactCodes(s string) string {
+func redactCodes(s string, r numberRules) string {
 	words := reCodeWord.FindAllStringIndex(s, -1)
 	if len(words) == 0 {
 		return s
 	}
-	keep := reNotSecret.FindAllStringIndex(s, -1)
+	keep := r.notSecret.FindAllStringIndex(s, -1)
 	var b strings.Builder
 	last := 0
-	for _, m := range reCode.FindAllStringIndex(s, -1) {
+	for _, m := range r.code.FindAllStringIndex(s, -1) {
 		// Words ending too far before this number end too far before every later one.
 		for len(words) > 0 && words[0][1] < m[0]-codeWindow {
 			words = words[1:]
@@ -172,7 +200,7 @@ func redactCodes(s string) string {
 		}
 		near := len(words) > 0 && words[0][0] <= m[1]+codeWindow
 		kept := len(keep) > 0 && keep[0][0] < m[1]
-		if !near || kept || isYear(s[m[0]:m[1]]) || strings.HasSuffix(s[:m[0]], "••") {
+		if !near || kept || isYear(s[m[0]:m[1]]) || strings.HasSuffix(s[:m[0]], "••") || r.wholeWords && glued(s, m[0], m[1]) {
 			continue
 		}
 		b.WriteString(s[last:m[0]])
@@ -191,24 +219,60 @@ func isYear(v string) bool {
 	return len(v) == 4 && (strings.HasPrefix(v, "19") || strings.HasPrefix(v, "20"))
 }
 
+// replaceNumbers replaces each run r.digits finds in s with redactNumber's mark.
+func replaceNumbers(s string, r numberRules) string {
+	var b strings.Builder
+	last := 0
+	for _, m := range r.digits.FindAllStringIndex(s, -1) {
+		v := s[m[0]:m[1]]
+		show := true
+		if r.wholeWords {
+			if glued(s, m[0], m[1]) {
+				continue
+			}
+			show = strings.IndexFunc(v[len(v)-4:], func(c rune) bool { return !unicode.IsDigit(c) }) < 0 && !isDigit(v[len(v)-5])
+		}
+		b.WriteString(s[last:m[0]])
+		b.WriteString(redactNumber(v, r.notSecretAll, show))
+		last = m[1]
+	}
+	if last == 0 {
+		return s
+	}
+	b.WriteString(s[last:])
+	return b.String()
+}
+
+// glued reports whether a letter or number of any script touches s[i:j] on either side.
+func glued(s string, i, j int) bool {
+	before, _ := utf8.DecodeLastRuneInString(s[:i])
+	after, _ := utf8.DecodeRuneInString(s[j:])
+	word := func(r rune) bool { return unicode.IsLetter(r) || unicode.IsNumber(r) }
+	return i > 0 && word(before) || j < len(s) && word(after)
+}
+
 // redactNumber masks a long number: a card number when it passes the Luhn check, otherwise any
-// number of 9 digits or more, keeping the last 4 so a person can still tell accounts apart.
-func redactNumber(v string) string {
+// number of 9 digits or more, keeping the last 4 so a person can still tell accounts apart
+// unless show is false (see numberRules.wholeWords).
+func redactNumber(v string, notSecretAll *regexp.Regexp, show bool) string {
 	digits := strings.Map(func(r rune) rune {
 		if unicode.IsDigit(r) {
 			return r
 		}
 		return -1
 	}, v)
-	if reNotSecretAll.MatchString(v) {
+	if notSecretAll.MatchString(v) {
 		return v
 	}
-	last4 := digits[len(digits)-4:]
+	last4 := " ••" + digits[len(digits)-4:]
+	if !show {
+		last4 = ""
+	}
 	if len(digits) >= 13 && len(digits) <= 19 && luhn(digits) {
-		return "[card ••" + last4 + "]"
+		return "[card" + last4 + "]"
 	}
 	if len(digits) >= 9 {
-		return "[number ••" + last4 + "]"
+		return "[number" + last4 + "]"
 	}
 	return v
 }
@@ -264,12 +328,13 @@ func hideQueries(s string) string {
 // and masks path segments that look like tokens. The scheme, host and the rest of the path stay,
 // so the link still says where it goes.
 func redactURL(u string) string {
-	// Trailing punctuation belongs to the sentence, not the link.
-	trail := ""
-	for len(u) > 0 && strings.ContainsRune(".,;:!?", rune(u[len(u)-1])) {
-		trail = u[len(u)-1:] + trail
-		u = u[:len(u)-1]
+	// Trailing punctuation belongs to the sentence, not the link. Its start is found by index:
+	// moving it one mark at a time copied what was moved each time, quadratic in its length.
+	end := len(u)
+	for end > 0 && strings.IndexByte(".,;:!?", u[end-1]) >= 0 {
+		end--
 	}
+	u, trail := u[:end], u[end:]
 	cut := false
 	if i := strings.IndexAny(u, "?#"); i >= 0 {
 		u, cut = u[:i], true
