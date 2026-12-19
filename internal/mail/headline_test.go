@@ -103,6 +103,20 @@ func newHeaderServer(t *testing.T, msgs map[imap.UID]fakeMsg) *headerServer {
 			return "* BYE\r\n" + tag + " OK\r\n", true
 		case verb == "SELECT":
 			return fmt.Sprintf("* %d EXISTS\r\n* OK [UIDVALIDITY 1] ok\r\n", len(msgs)) + tag + " OK [READ-WRITE] done\r\n", false
+		case verb == "UID" && strings.Contains(line, " THREAD "):
+			// One thread of every message, oldest first.
+			var uids []string
+			for u := range msgs {
+				uids = append(uids, strconv.Itoa(int(u)))
+			}
+			slices.SortFunc(uids, func(a, b string) int { x, _ := strconv.Atoi(a); y, _ := strconv.Atoi(b); return x - y })
+			return "* THREAD (" + strings.Join(uids, " ") + ")\r\n" + tag + " OK\r\n", false
+		case verb == "UID" && strings.Contains(line, " SORT "):
+			var uids []string
+			for u := range msgs {
+				uids = append(uids, strconv.Itoa(int(u)))
+			}
+			return "* SORT " + strings.Join(uids, " ") + "\r\n" + tag + " OK\r\n", false
 		case verb == "UID" && strings.Contains(line, " FETCH "):
 			out, ok := s.fetch(line, msgs)
 			if !ok {
@@ -171,7 +185,7 @@ func (s *headerServer) fetch(line string, msgs map[imap.UID]fakeMsg) (string, bo
 			fmt.Fprintf(&b, " RFC822.SIZE %d", cmp.Or(m.size, len(m.header)+8))
 		}
 		if strings.Contains(items, "INTERNALDATE") {
-			fmt.Fprintf(&b, ` INTERNALDATE "16-Dec-2026 10:%02d:00 +0000"`, uid%60)
+			fmt.Fprintf(&b, ` INTERNALDATE "16-Dec-2026 %02d:%02d:00 +0000"`, 10+uid/60%14, uid%60)
 		}
 		if strings.Contains(items, "ENVELOPE") {
 			b.WriteString(" ENVELOPE " + m.envelope)
@@ -830,5 +844,37 @@ func TestSummariseExpunged(t *testing.T) {
 	}
 	if fmt.Sprint(c.UIDs) != "[5]" || c.Count != 1 || c.Subject != "Subject 5" || len(c.Flags) != 1 || c.Snippet == "" {
 		t.Errorf("last: %+v", c)
+	}
+}
+
+// A conversation is read with its newest limit messages, by arrival, and the number left out;
+// the messages left out are never read past their flags and arrival.
+func TestConversationNewest(t *testing.T) {
+	for _, tt := range []struct{ n, limit, want, left int }{{100, 100, 100, 0}, {101, 100, 100, 1}, {101, 0, 101, 0}, {250, 100, 100, 150}} {
+		msgs := map[imap.UID]fakeMsg{}
+		for u := 1; u <= tt.n; u++ {
+			msgs[imap.UID(u)] = plainMsg("Hi", fmt.Sprintf("%d@example.test", u), []person{{"Alice", "alice"}}, nil)
+		}
+		s := newHeaderServer(t, msgs)
+		var got []Message
+		var left int
+		err := s.pool.Do(context.Background(), acct("pw"), func(c *Conn) (err error) {
+			got, left, err = c.Conversation("INBOX", 1, "", tt.limit)
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		oldest := tt.n - tt.want + 1
+		if len(got) != tt.want || left != tt.left || got[0].UID != imap.UID(oldest) || got[len(got)-1].UID != imap.UID(tt.n) {
+			t.Errorf("%d messages, limit %d: %d read from %v, %d left", tt.n, tt.limit, len(got), got[0].UID, left)
+		}
+		read, _ := s.asked("BODYSTRUCTURE")
+		for u := range read {
+			if int(u) < oldest {
+				t.Errorf("%d messages, limit %d: read the structure of %d, which was left out", tt.n, tt.limit, u)
+				break
+			}
+		}
 	}
 }

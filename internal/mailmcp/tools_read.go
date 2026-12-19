@@ -399,6 +399,9 @@ func (h *Handler) readConversation(ctx context.Context, s *session, in readArgs)
 	}
 	var out struct {
 		Messages []messageOut `json:"messages"`
+		// MessagesOmitted counts the conversation's older messages left out past
+		// maxConversationMessages, read one at a time with uid.
+		MessagesOmitted int `json:"messages_omitted,omitempty"`
 	}
 	var msgs []pbmail.Message
 	err := h.pool.Do(ctx, s.account(), func(c *pbmail.Conn) error {
@@ -408,7 +411,7 @@ func (h *Handler) readConversation(ctx context.Context, s *session, in readArgs)
 			if sent, err = c.SentFolder(); err != nil {
 				return err
 			}
-			msgs, err = c.Conversation(in.Folder, in.ID, sent)
+			msgs, out.MessagesOmitted, err = c.Conversation(in.Folder, in.ID, sent, maxConversationMessages)
 		} else {
 			msgs, err = c.Messages(in.Folder, []imap.UID{in.UID})
 		}
@@ -447,6 +450,10 @@ func (h *Handler) readConversation(ctx context.Context, s *session, in readArgs)
 	}
 	return wrapped{out}, nil
 }
+
+// maxConversationMessages is how many of a conversation's messages, the newest, a read
+// returns: a sender can thread thousands together.
+const maxConversationMessages = 100
 
 // maxConversionTime is the most time one read spends in helpers (see convert): past it, the
 // bodies left are omitted, as past totalLimit, so a sender's thread of bodies that are slow to

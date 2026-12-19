@@ -167,28 +167,37 @@ func section(path []int, size int64) *imap.FetchItemBodySection {
 }
 
 // Conversation returns the messages of the conversation in folder that contains id, oldest
-// first, joined by the account's own replies from sent (the Sent folder's name, or "").
-func (c *Conn) Conversation(folder string, id imap.UID, sent string) ([]Message, error) {
+// first, joined by the account's own replies from sent (the Sent folder's name, or ""). With a
+// limit, it returns the newest limit of them and how many older ones it left out: the folder's
+// are picked by arrival before anything but their arrival is read, so a thread of thousands
+// costs no more than its newest limit, and replies from sent are found for those alone.
+func (c *Conn) Conversation(folder string, id imap.UID, sent string, limit int) (msgs []Message, left int, err error) {
 	if _, err := c.Client.Select(folder, nil).Wait(); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	threads, err := c.threads()
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	i := slices.IndexFunc(threads, func(t []imap.UID) bool { return slices.Contains(t, id) })
 	if i < 0 {
-		return nil, ErrNotFound
+		return nil, 0, ErrNotFound
 	}
-	msgs, err := c.messages(folder, threads[i])
+	uids := threads[i]
+	if limit > 0 && len(uids) > limit {
+		if uids, left, err = c.newest(uids, limit); err != nil {
+			return nil, 0, err
+		}
+	}
+	msgs, err = c.messages(folder, uids)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 
 	if sent != "" && sent != folder && len(msgs) > 0 {
 		replies, err := c.repliesIn(sent, msgs)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		for _, r := range replies {
 			if !slices.ContainsFunc(msgs, func(m Message) bool { return m.messageID != "" && m.messageID == r.messageID }) {
@@ -197,7 +206,29 @@ func (c *Conn) Conversation(folder string, id imap.UID, sent string) ([]Message,
 		}
 	}
 	slices.SortStableFunc(msgs, func(a, b Message) int { return a.Date.Compare(b.Date) })
-	return msgs, nil
+	if limit > 0 && len(msgs) > limit {
+		left += len(msgs) - limit
+		msgs = msgs[len(msgs)-limit:]
+	}
+	return msgs, left, nil
+}
+
+// newest returns the limit of uids, in the open folder, that arrived last, and how many of
+// the rest are still there.
+func (c *Conn) newest(uids []imap.UID, limit int) ([]imap.UID, int, error) {
+	bufs, err := c.Fetch(imap.UIDSetNum(uids...), &imap.FetchOptions{UID: true, InternalDate: true}).Collect()
+	if err != nil {
+		return nil, 0, err
+	}
+	slices.SortFunc(bufs, func(a, b *imapclient.FetchMessageBuffer) int {
+		return cmp.Or(a.InternalDate.Compare(b.InternalDate), cmp.Compare(a.UID, b.UID))
+	})
+	left := max(0, len(bufs)-limit)
+	out := make([]imap.UID, 0, limit)
+	for _, b := range bufs[left:] {
+		out = append(out, b.UID)
+	}
+	return out, left, nil
 }
 
 // messages fetches the headers and structure of uids in the open folder, in batches (see

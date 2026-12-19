@@ -57,7 +57,7 @@ func (a *apiHandler) conversation(w http.ResponseWriter, r *http.Request, s *ses
 		if err != nil {
 			return err
 		}
-		msgs, err = c.Conversation(folder, id, sent)
+		msgs, _, err = c.Conversation(folder, id, sent, 0)
 		return err
 	}) {
 		return

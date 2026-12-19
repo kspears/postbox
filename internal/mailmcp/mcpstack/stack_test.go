@@ -8,6 +8,7 @@ package mcpstack
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"math"
 	"net/http"
@@ -442,6 +443,66 @@ func TestPagingSurvivesMoves(t *testing.T) {
 	for subject, n := range seen {
 		if n != 1 {
 			t.Errorf("%s listed %d times", subject, n)
+		}
+	}
+}
+
+// A conversation of up to 100 messages is read whole; past that, the newest 100 and the number
+// of older ones left out, each of which a read by uid still reaches with the uids
+// list_conversations gives.
+func TestLongConversation(t *testing.T) {
+	pool, acct := owner(t, "mcpread@example.test")
+	cs := connect(t, "mcpread@example.test", env(t, "MCP_READ_PW"), "198.51.100.13")
+	for _, n := range []int{100, 101} {
+		folder := fmt.Sprintf("Thread%d", n)
+		headers := make([]string, n)
+		for i := range headers {
+			headers[i] = fmt.Sprintf("From: Alice <alice@example.org>\r\nSubject: Long thread\r\nMessage-ID: <long%d-%d@example.org>\r\n", n, i)
+			if i > 0 {
+				headers[i] += fmt.Sprintf("In-Reply-To: <long%d-0@example.org>\r\nReferences: <long%d-0@example.org>\r\n", n, n)
+			}
+		}
+		fill(t, pool, acct, folder, headers)
+		var list struct {
+			Conversations []conv `json:"conversations"`
+		}
+		call(t, cs, "list_conversations", map[string]any{"folder": folder}, &list)
+		if len(list.Conversations) != 1 || len(list.Conversations[0].UIDs) != n {
+			t.Fatalf("%s: %+v", folder, list.Conversations)
+		}
+		var out struct {
+			Messages []struct {
+				UID  uint32 `json:"uid"`
+				Body string `json:"body"`
+			} `json:"messages"`
+			Omitted int `json:"messages_omitted"`
+		}
+		call(t, cs, "read_conversation", map[string]any{"folder": folder, "id": list.Conversations[0].ID}, &out)
+		want, omitted := min(n, 100), max(0, n-100)
+		if len(out.Messages) != want || out.Omitted != omitted || out.Messages[len(out.Messages)-1].UID != uint32(n) {
+			t.Errorf("%s: %d messages, %d omitted", folder, len(out.Messages), out.Omitted)
+		}
+		if omitted == 0 {
+			continue
+		}
+		oldest := slices.Min(list.Conversations[0].UIDs)
+		if slices.ContainsFunc(out.Messages, func(m struct {
+			UID  uint32 `json:"uid"`
+			Body string `json:"body"`
+		}) bool {
+			return m.UID == oldest
+		}) {
+			t.Errorf("%s: the oldest message was read", folder)
+		}
+		var one struct {
+			Messages []struct {
+				UID  uint32 `json:"uid"`
+				Body string `json:"body"`
+			} `json:"messages"`
+		}
+		call(t, cs, "read_conversation", map[string]any{"folder": folder, "uid": oldest}, &one)
+		if len(one.Messages) != 1 || one.Messages[0].Body != "Body." {
+			t.Errorf("%s: the oldest by uid: %+v", folder, one.Messages)
 		}
 	}
 }

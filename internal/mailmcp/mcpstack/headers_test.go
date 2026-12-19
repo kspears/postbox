@@ -278,7 +278,7 @@ func TestHostileHeaderFolder(t *testing.T) {
 		if page, err = c.Conversations("Heavy", 0, 0); err != nil {
 			return err
 		}
-		hostile, err = c.Conversation("Heavy", 2, "")
+		hostile, _, err = c.Conversation("Heavy", 2, "", 0)
 		return err
 	})
 	if err != nil {

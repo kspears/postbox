@@ -151,7 +151,7 @@ removes mail that has been in Trash for 180 days.
 | `list_folders` | Lists the folders with their unread and total counts. |
 | `list_conversations` | Lists a folder's conversations, 50 at a time, newest first. |
 | `search` | Searches as Postbox does. |
-| `read_conversation` | Reads a conversation, the owner's replies included. |
+| `read_conversation` | Reads a conversation, the owner's replies included: its newest 100 messages, with the number of older ones, which are read one at a time by uid. |
 | `set_flags` | Marks mail read or unread, flagged or not. |
 | `save_draft` | Saves a new message or a reply in Drafts. |
 | `move` | Moves mail to Trash, Junk, the archive or a folder, with a one-line reason. |
