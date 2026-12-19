@@ -150,11 +150,11 @@ var readPathShapes = map[string]struct {
 	"unicode spaces":    {false, func(n int) string { return repeatTo("1\u00a02\u20023 ", n) }},
 }
 
-// readPath is everything read_conversation does to one body, and the length of the text.
+// readPath is everything read_conversation does to one body, the production conversion with
+// quotes taken out and the body taken as cut, so redactCut's cut handling and the stripped
+// reply's second redaction both run; and the length of the text.
 func readPath(body string, html bool) int {
-	text, _ := bodyText(body, html)
-	text, _ = stripQuoted(text)
-	return len(redact(text))
+	return len(job{Source: body, HTML: html, Strip: true, Redact: true, Cut: true}.run().Text)
 }
 
 type cost struct {
@@ -202,7 +202,7 @@ func measure(body string, html bool) cost {
 // half again the most a shape allocates.
 const (
 	textGrowth  = 9
-	allocGrowth = 400
+	allocGrowth = 600
 )
 
 func TestReadPathGrowth(t *testing.T) {
