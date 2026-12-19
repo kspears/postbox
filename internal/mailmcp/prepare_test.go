@@ -7,6 +7,8 @@ import (
 	"testing"
 	"unicode"
 
+	nethtml "golang.org/x/net/html"
+
 	"github.com/kspears/postbox/internal/compose"
 	"github.com/kspears/postbox/internal/render"
 )
@@ -39,6 +41,39 @@ func prepareShows(doc string) string {
 		j++
 	}
 	return ""
+}
+
+// leakMarker is a string a document under test carries where a leak would show. The character
+// check can miss a hidden run whose letters the reader also shows later, in long visible text;
+// this check is exact for the marker: whenever the reader's text lacks it, bodyText must too.
+const leakMarker = "QZXJWV"
+
+// leaks reports whether bodyText(doc) shows leakMarker where the plain rendering does not.
+func leaks(doc string) bool {
+	if !strings.Contains(doc, leakMarker) || strings.Contains(renderedText(doc), leakMarker) {
+		return false
+	}
+	got, _ := bodyText(doc, true)
+	return strings.Contains(got, leakMarker)
+}
+
+// markedVariants are doc with leakMarker put at the start of each of its text tokens in turn,
+// raw text in a script, style or title included, so every region of it is under test once.
+func markedVariants(doc string) []string {
+	var out []string
+	z := nethtml.NewTokenizer(strings.NewReader(doc))
+	at := 0
+	for {
+		tt := z.Next()
+		if tt == nethtml.ErrorToken {
+			return out
+		}
+		raw := len(z.Raw())
+		if tt == nethtml.TextToken {
+			out = append(out, doc[:at]+leakMarker+doc[at:])
+		}
+		at += raw
+	}
 }
 
 // alnum is s's letters and digits.
@@ -102,16 +137,29 @@ func prepareSeeds(t testing.TB) []string {
 // prepareHTML only ever hides more: no text of a body is shown that Postbox's own rendering
 // of it hides.
 func TestPrepareHidesOnly(t *testing.T) {
+	checked := 0
 	for _, doc := range prepareSeeds(t) {
 		if run := prepareShows(doc); run != "" {
 			t.Errorf("%.80q shows %q, which the plain rendering hides", doc, run)
 		}
+		for _, v := range markedVariants(doc) {
+			checked++
+			if leaks(v) {
+				t.Errorf("%q shows the marker, which the plain rendering hides", v)
+			}
+		}
+	}
+	if checked == 0 {
+		t.Fatal("no marked documents")
 	}
 }
 
 func FuzzPrepareHidesOnly(f *testing.F) {
 	for _, doc := range prepareSeeds(f) {
 		f.Add(doc)
+		for _, v := range markedVariants(doc) {
+			f.Add(v)
+		}
 	}
 	f.Fuzz(func(t *testing.T, doc string) {
 		if len(doc) > 4096 {
@@ -119,6 +167,9 @@ func FuzzPrepareHidesOnly(f *testing.F) {
 		}
 		if run := prepareShows(doc); run != "" {
 			t.Errorf("%q shows %q, which the plain rendering hides", doc, run)
+		}
+		if leaks(doc) {
+			t.Errorf("%q shows the marker, which the plain rendering hides", doc)
 		}
 	})
 }
