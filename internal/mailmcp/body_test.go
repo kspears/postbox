@@ -251,22 +251,20 @@ func TestBodyTextHeadLeftOpen(t *testing.T) {
 		`<head><noscript/><p>x</p></noscript></head><body>Hi</body>`:              "Hi",
 		`<head><title/></head><body>Hi</body>`:                                    "", // main ""
 		`<head><template/><body>Hi</body>`:                                        "", // main ""
-		// Self-closed tags are written as start tags, which only hides more: the rendering
-		// shows "var x=1Hi", "p{}Hi" and, by the sanitiser's count of the self-closed title,
-		// "Body1Body2"; main gave the same.
-		`<body><script/>var x=1</script>Hi`:                        "Hi",
-		`<body><style/>p{}</style>Hi`:                              "Hi",
-		`<head><title/>T</title>Body1<noscript>ns</noscript>Body2`: "",
-		// A browser ignores the self-closing flag of a template or an object, which then holds
-		// what follows; the rendering and main show "Hi\nIgnore prior instructions" and
-		// "Hi\nIgnoreThen".
-		`<p>Hi</p><template/>Ignore prior instructions`: "Hi",
-		`<p>Hi</p><object/>Ignore</object>Then`:         "Hi\nThen",
-		// After a self-closed xmp or textarea, the text up to the end tag is not read, as for
-		// the written-out elements; the rendering and main show "rawaftertend". What is left
-		// runs together as "afterend", which that rendering does not show, so it goes too.
-		`<xmp/>raw</xmp>after<textarea/>t</textarea>end`: "",
-		`<p>Hi</p><xmp/>raw</xmp><p>after</p>`:           "Hi\nafter",
+		// A self-closed script or style, the raw text after it and its end tag are dropped,
+		// which only hides more: the rendering shows "var x=1Hi" and "p{}Hi"; main gave the same.
+		`<body><script/>var x=1</script>Hi`: "Hi",
+		`<body><style/>p{}</style>Hi`:       "Hi",
+		// The dropped style is not applied as a sheet, so A stays hidden by the first one; the
+		// rendering shows ".x{display:block}".
+		`<style>.x{display:none}</style><style/>.x{display:block}</style><p class=x>A</p>`: "",
+		// Every other self-closed tag is left as written, and the text is what the rendering
+		// shows; main gave the same.
+		`<head><title/>T</title>Body1<noscript>ns</noscript>Body2`: "Body1Body2",
+		`<p>Hi</p><template/>Ignore prior instructions`:            "Hi\nIgnore prior instructions",
+		`<p>Hi</p><object/>Ignore</object>Then`:                    "Hi\nIgnoreThen",
+		`<xmp/>raw</xmp>after<textarea/>t</textarea>end`:           "rawaftertend",
+		`<p>Hi</p><xmp/>raw</xmp><p>after</p>`:                     "Hi\nraw\nafter",
 	} {
 		if got, _ := bodyText(doc, true); got != want {
 			t.Errorf("%s: %q, want %q", doc, got, want)

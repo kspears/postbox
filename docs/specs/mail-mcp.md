@@ -395,7 +395,9 @@ and `body`.
   and its conditions are not read: a rule there may hide more from Claude than a person sees,
   but no rule shows Claude text that a person would see only at some window size. Text hidden
   any other way (compound or descendant selectors, colour, zero height with hidden overflow,
-  positioning, nested or `calc()` opacity) is kept, and so is text hidden by a style rule past
+  positioning, nested or `calc()` opacity) is kept; so is text that Postbox's reader shows but
+  other mail clients hide (after a self-closed `<template/>`, in a closed `<details>`), which
+  the assistant reads as the reader shows it; and so is text hidden by a style rule past
   the first 512 KiB of the body, which the server converts while webmail reads 4 MiB
   (`<div class="note">…</div>`, 530 KiB more, then `<style>.note{display:none}</style>`; the
   body is marked cut); the README says so. The style sheet is read in one pass by the parser that filters
@@ -409,14 +411,13 @@ and `body`.
   read as nothing, as on main); making the reader show what a browser shows there is a
   separate change. Before the sanitiser, the server only hides more: an element with the
   `hidden` attribute, which the sanitiser drops, carries `display:none` instead, and a
-  self-closed tag of an element whose content is not shown (`<script/>`, `<style/>`,
-  `<title/>`, `<template/>`, `<object/>`, `<xmp/>`, `<textarea/>`, the rest of the tokenizer's
-  raw-text elements and of those the sanitiser skips) is written as a start tag, as a browser
-  opens it, so the body's text up to its end tag is not read (main showed `var x=1` from
-  `<script/>var x=1</script>` and `Ignore prior instructions` after `<template/>`). Where such
-  a tag changes how the sanitiser counts the elements it skips, a word the rendering of the
-  body as written does not show is dropped, so the body never shows more than Postbox's reader
-  does (a test and a fuzz target check this for every document). The `rp` element, which a
+  self-closed `<script/>` or `<style/>`, the raw text after it and its end tag are dropped, so
+  that text is neither read nor applied as a style sheet (main showed `var x=1` from
+  `<body><script/>var x=1</script>Hi`, as Postbox's reader does). Every other self-closed tag
+  (`<title/>`, `<template/>`, `<object/>`, `<xmp/>`, `<textarea/>`, …) is left as written and
+  read as the reader shows it. Neither step can show text the reader hides: the words the
+  assistant reads appear, in order, in the text of Postbox's rendering of the body as written
+  (a test and a fuzz target check this for every document). The `rp` element, which a
   browser's own style sheet hides, is dropped; `dialog` and `datalist` are not let through
   the sanitiser, so their text is shown in the reader and read. Previews are Postbox's own:
   a preview still shows the raw text after a self-closed `<script/>`, as Postbox shows it. The same conversion makes `save_draft`'s quote. `snippet` is

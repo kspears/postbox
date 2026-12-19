@@ -3,8 +3,10 @@ package mailmcp
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/kspears/postbox/internal/compose"
 	"github.com/kspears/postbox/internal/render"
@@ -18,16 +20,46 @@ func renderedText(doc string) string {
 	return text
 }
 
-// prepareShows is a run of letters or digits of bodyText(doc) that the plain rendering hides, or "".
+// textRun is a run of letters or digits: a word.
+var textRun = regexp.MustCompile(`[\p{L}\p{N}]+`)
+
+// prepareShows is the first word of bodyText(doc) that the plain rendering does not show at that
+// point, or "". The words of bodyText(doc) must appear in the rendering's text in order, each
+// match taking up the text it covers, so a hidden word is caught even when the same word is also
+// shown elsewhere. A dropped raw text can cut a word of the rendering ("1Hi" in "var x=1Hi") or
+// join the ends of two, so a word matches inside the text, or as two pieces in order.
 func prepareShows(doc string) string {
 	got, _ := bodyText(doc, true)
-	plain := renderedText(doc)
-	for _, run := range textRun.FindAllString(got, -1) {
-		if !strings.Contains(plain, run) {
-			return run
+	rest := renderedText(doc)
+	for _, word := range textRun.FindAllString(got, -1) {
+		after, ok := takeWord(rest, word)
+		if !ok {
+			return word
 		}
+		rest = after
 	}
 	return ""
+}
+
+// takeWord finds word in text, whole or as two pieces in order, and returns the text after it.
+func takeWord(text, word string) (string, bool) {
+	if i := strings.Index(text, word); i >= 0 {
+		return text[i+len(word):], true
+	}
+	for k := 1; k < len(word); k++ {
+		if !utf8.RuneStart(word[k]) {
+			continue
+		}
+		i := strings.Index(text, word[:k])
+		if i < 0 {
+			continue
+		}
+		after := text[i+k:]
+		if j := strings.Index(after, word[k:]); j >= 0 {
+			return after[j+len(word)-k:], true
+		}
+	}
+	return "", false
 }
 
 // prepareSeeds are the head and self-closed shapes, and the hostile fixtures' HTML.
@@ -46,6 +78,11 @@ func prepareSeeds(t testing.TB) []string {
 		`<p hidden>a</p><svg/>x</svg>y<math/>z`,
 		`<xmp/>raw</xmp>after<textarea/>t</textarea>end`,
 		`<head><title/></head><body>Hi</body>`,
+		`<body><style/>p{}</style>Hi`,
+		`<style>.x{display:none}</style><style/>.x{display:block}</style><p class=x>A</p>`,
+		// The hidden words are also shown, in another order, before them.
+		`<p>wire the money</p><style>.x{display:none}</style><style/>.x{display:block}</style><p class=x>money wire the</p>`,
+		`<p>wire the money</p><p hidden>money wire the</p><script/>the</script>`,
 	}
 	files, _ := filepath.Glob("../../testdata/hostile/*.eml")
 	for _, f := range files {

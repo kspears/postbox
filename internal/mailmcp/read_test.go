@@ -41,8 +41,15 @@ func TestUnhideAttribute(t *testing.T) {
 		`<P HIDDEN style="color:red">b</P>`:     `<p style="display:none;color:red">b</P>`,
 		`<style>a>b{}</style><div hidden="">c`:  `<style>a>b{}</style><div style="display:none">c`,
 		`<p class=hidden>not hidden &amp; kept`: `<p class=hidden>not hidden &amp; kept`,
+		// A self-closed script or style goes with its raw text and end tag; other self-closed
+		// tags stay as written.
+		`a<script/>x</script>b`:             `ab`,
+		`<STYLE/>.x{}</Style ><p>c`:         `<p>c`,
+		`<style/><p>d`:                      ``,
+		`<title/>T</title><template/>u`:     `<title/>T</title><template/>u`,
+		`<script/></script><p hidden>e</p>`: `<p style="display:none">e</p>`,
 	} {
-		if got, _ := prepareHTML(in); got != want {
+		if got := prepareHTML(in); got != want {
 			t.Errorf("prepareHTML(%q)\n got  %q\n want %q", in, got, want)
 		}
 	}
