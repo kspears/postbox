@@ -193,9 +193,10 @@ func redactNumbers(s string) string {
 	return b.String()
 }
 
-// fraction reports whether before ends in a whole number and a decimal point, the number,
-// with its sign if any, starting the text or set off by a space, a bracket or a currency sign.
-// "id-42." inside a path is not a number of its own.
+// fraction reports whether before ends in a whole number of at most 3 digits and a decimal
+// point, the number, with its sign if any, starting the text or set off by a space not
+// preceded by a digit, an opening bracket or a currency sign. "id-42." inside a path is not a
+// number of its own.
 func fraction(before string) bool {
 	if !strings.HasSuffix(before, ".") {
 		return false
@@ -205,7 +206,7 @@ func fraction(before string) bool {
 		return false // no digit before the point
 	}
 	if len(before)-1-len(whole) > 3 {
-		return false // a fraction this long follows a small whole number; "12345." is an identifier
+		return false // a whole part over 3 digits ("12345.") is likely an identifier
 	}
 	whole = strings.TrimRight(whole, "+-~≈")
 	r, _ := utf8.DecodeLastRuneInString(whole)
@@ -217,10 +218,11 @@ func fraction(before string) bool {
 	return whole == "" || strings.ContainsRune("($€£¥", r)
 }
 
-// joinedNumber reports whether s starts with a space, a dot or a dash and then a digit: more
-// of the same number.
+// joinedNumber reports whether s starts with one character that is not a letter (a space of
+// any kind, a dot, a comma, a slash) and then a digit: more of the same number.
 func joinedNumber(s string) bool {
-	return len(s) >= 2 && strings.ContainsRune(" .-", rune(s[0])) && isDigit(s[1])
+	r, n := utf8.DecodeRuneInString(s)
+	return n > 0 && !unicode.IsLetter(r) && len(s) > n && isDigit(s[n])
 }
 
 // redactNumber masks a long number: a card number when it passes the Luhn check, otherwise any
@@ -245,7 +247,10 @@ func redactNumber(v string) string {
 		if v[i] != ' ' {
 			continue
 		}
-		if before, after := v[:i], v[i+1:]; dashed(before) && short(after) || short(before) && dashed(after) {
+		before, after := v[:i], v[i+1:]
+		// A short number may follow a code ("555-123-4567 24 hours") or lead a phone number
+		// ("Press 1 555-123-4567"), but not a ZIP+4 code, where it reads as an account number.
+		if dashed(before) && short(after) || short(before) && dashed(after) && strings.Count(after, "-") >= 2 {
 			return v
 		}
 	}
@@ -259,8 +264,8 @@ func dashed(v string) bool {
 	return !strings.Contains(v, " ") && strings.Contains(v, "-") && reNotSecretAll.MatchString(v)
 }
 
-// short reports a number of at most 3 digits, such as the "24" of "24 hours".
-func short(v string) bool { return len(v) <= 3 }
+// short reports a single group of at most 3 digits, such as the "24" of "24 hours".
+func short(v string) bool { return len(v) <= 3 && !strings.ContainsAny(v, " -") }
 
 // card reports whether digits, digits only, could be a card number.
 func card(digits string) bool { return len(digits) >= 13 && len(digits) <= 19 && luhn(digits) }
