@@ -519,8 +519,13 @@ and drafts keep the original. Redaction is best effort:
   redirect's target is; a closing bracket, parenthesis or quote the query does not open, and
   sentence punctuation, at its very end stay in the text. And a further `http://` or `https://`
   in a link before any `?` or `#` (`a.test/x,https://user:pw@b.test/y`) loses its own user name
-  and password. A query after a bracket, parenthesis or quote that ends the link
-  (`https://x.test/a(1)?token=…`) is not part of the link and is shown, as other text is.
+  and password. When a bracket, parenthesis or quote ends the link before the first `?` or `#`
+  up to the next white space, `<` or `>` (`https://x.test/a(1)?token=…`), the link is
+  redacted as it is alone, the text between it and the `?` or `#` is shown as it is, and from
+  the `?` or `#` on is hidden as a query, with the same give-back at its very end, unless
+  another `http://` or `https://` starts before it, which is then a link of its own. So a
+  question mark and a word straight after a closed link (`(see https://a.test/x)?really`)
+  hide the word.
   A path segment of 20 or more characters that mixes letters with at least 3 digits,
   or that has no `-`, `_`, `.` or `~` and whose letters are each at least a quarter upper and
   a quarter lower case, becomes `[token]`; a run-together title of short words can match. Unsubscribe reads headers, not body links, so it is unaffected.

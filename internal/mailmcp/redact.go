@@ -215,33 +215,42 @@ func luhn(digits string) bool {
 // query or fragment runs on to the next white space, "<" or ">", through any bracket,
 // parenthesis or quote, and is hidden whole ("?user[token]=…"); a closing bracket, parenthesis
 // or quote it does not open, and sentence punctuation, at its very end are given back to the
-// text.
+// text. When a bracket, parenthesis or quote ended the match before the first "?" or "#" of
+// that run ("…/a(1)?token=…"), the match is redacted as it is alone, the text up to the "?" or
+// "#" stays as it is, and the rest is hidden as a query, unless another link starts first.
 func redactLinks(s string) string {
 	var b strings.Builder
 	last := 0
-	for _, m := range reURL.FindAllStringIndex(s, -1) {
+	matches := reURL.FindAllStringIndex(s, -1)
+	for n, m := range matches {
 		if m[0] < last {
 			continue // inside the query of the link before
 		}
 		b.WriteString(s[last:m[0]])
 		match := s[m[0]:m[1]]
+		end := len(s) // where the run of the link's characters ends
+		if i := strings.IndexAny(s[m[0]:], " \t\n\f\r<>"); i >= 0 {
+			end = m[0] + i
+		}
 		last = m[1]
-		q := strings.IndexAny(match, "?#")
-		if q < 0 {
+		q := strings.IndexAny(s[m[0]:end], "?#")
+		if q < 0 || q > len(match) && n+1 < len(matches) && matches[n+1][0] < m[0]+q {
 			b.WriteString(redactURL(match))
 			continue
 		}
-		if i := strings.IndexAny(s[m[1]:], " \t\n\f\r<>"); i >= 0 {
-			last = m[1] + i
-		} else {
-			last = len(s)
-		}
-		query, trail := splitTrail(s[m[0]+q : last])
+		query, trail := splitTrail(s[m[0]+q : end])
 		if query == "" { // the "?" ends a sentence, and what follows it is not the link's
-			b.WriteString(redactURL(match) + s[m[1]:last])
+			b.WriteString(redactURL(match) + s[m[1]:end])
+			last = end
 			continue
 		}
-		b.WriteString(redactLink(match[:q]) + "?[…]" + trail)
+		if q >= len(match) {
+			b.WriteString(redactURL(match) + s[m[1]:m[0]+q])
+		} else {
+			b.WriteString(redactLink(match[:q]))
+		}
+		b.WriteString("?[…]" + trail)
+		last = end
 	}
 	b.WriteString(s[last:])
 	return b.String()

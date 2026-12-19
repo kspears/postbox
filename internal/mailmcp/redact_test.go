@@ -54,6 +54,7 @@ func TestRedact(t *testing.T) {
 		// closes around the link is given back.
 		{`Go https://h.example/in?t=SE"CRETxyz now`, "Go https://h.example/in?[…] now"},
 		{`Go "https://h.example/in?t=S3CRETxyz" now`, `Go "https://h.example/in?[…]" now`},
+		{`Go https://x.example/a"1?token=S3CRETxyz now`, `Go https://x.example/a"1?[…] now`},
 		{"Reset https://h.example/reset?user[email]=a&user[token]=S3CRETxyz now", "Reset https://h.example/reset?[…] now"},
 		{"Go https://h.example/in?next=(home)&token=S3CRETxyz now", "Go https://h.example/in?[…] now"},
 		{"Go https://h.example/in#t='S3CRETxyz' now", "Go https://h.example/in?[…] now"},
@@ -62,6 +63,15 @@ func TestRedact(t *testing.T) {
 		{"[https://h.example/in?t=S3CRETxyz].", "[https://h.example/in?[…]]."},
 		{"(see https://h.example/page) and [https://h.example/b]", "(see https://h.example/page) and [https://h.example/b]"},
 		{"'https://h.example/page', then", "'https://h.example/page', then"},
+		{"Go https://x.example/a[1]?token=S3CRETxyz now", "Go https://x.example/a[1]?[…] now"},
+		{"Go https://x.example/a(1)?token=S3CRETxyz now", "Go https://x.example/a(1)?[…] now"},
+		{"Go https://x.example/a'1?token=S3CRETxyz now", "Go https://x.example/a'1?[…] now"},
+		{"Go https://x.example/a(?token=S3CRETxyz now", "Go https://x.example/a(?[…] now"},
+		{"See https://wiki.example/wiki/Foo_(bar)?x=S3CRETxyz now", "See https://wiki.example/wiki/Foo_(bar)?[…] now"},
+		{"Go https://x.example/a]1#t=S3CRETxyz now", "Go https://x.example/a]1?[…] now"},
+		// After a closed link, "?" and a word is taken for a query: hiding the word is accepted.
+		{"(see https://a.test/x)?really", "(see https://a.test/x)?[…]"},
+		{"(see https://a.test/x)? Really", "(see https://a.test/x)? Really"},
 		{"[see](https://h.example/page)", "[see](https://h.example/page)"},
 		// Unicode spaces separate digits as a space does.
 		{"Your verification code is 482\u00a0913.", "Your verification code is [code]."},
@@ -249,10 +259,22 @@ var linkSeeds = []string{
 	"https://a.test/x?q=1,https://user:hunter6pw@b.test/y?t=SECRET12",
 	"https://a.example/AbCdEfGhIjKlMnOpQrStK.?]''",
 	"http:///000000000000000000A!#0",
+	`Go https://x.example/a"1?token=S3CRETxyz now`,
+	"Go https://x.example/a[1]?token=S3CRETxyz now",
+	"Go https://x.example/a(1)?token=S3CRETxyz now",
+	"Go https://x.example/a'1?token=S3CRETxyz now",
+	"Go https://x.example/a(?token=S3CRETxyz now",
+	"See https://wiki.example/wiki/Foo_(bar)?x=S3CRETxyz now",
+	"https://x.example/a(1)#t=S3CRETxyz",
+	"https://x.example/a(1)https://user:hunterpw@b.example/y?t=S3CRETxyz",
+	`https://x.example/AbCdEfGhIjKlMnOpQrStUv"x?t=S3CRETxyz`,
+	"(see https://a.test/x)?really",
 }
 
-// wordsShown returns the runs of letters and digits of in that ref hid and got shows.
+// wordsShown returns the runs of letters and digits of in that ref hid and got shows. The
+// word in got's own marks ("[token]") is not one of in's.
 func wordsShown(in, ref, got string) []string {
+	got = strings.ReplaceAll(got, "[token]", "[]")
 	var shown []string
 	for _, w := range regexp.MustCompile(`[A-Za-z0-9]+`).FindAllString(in, -1) {
 		if !strings.Contains(ref, w) && strings.Contains(got, w) {
@@ -274,6 +296,8 @@ func TestRedactLinkSeeds(t *testing.T) {
 		"https://bank.example/reset?user[email]=a@example.test&user[token]=SECRET13": "SECRET13",
 		`https://example.test/a?t=SE"CRET6`:                                          "CRET6",
 		"(https://example.test/a?t=(SECRET14))":                                      "SECRET14",
+		"https://x.example/a(1)?token=SECRET15":                                      "SECRET15",
+		"https://x.example/a(1)https://user:hunterpw@b.example/y":                    "hunterpw",
 	} {
 		if got := redactLinks(in); strings.Contains(got, hidden) {
 			t.Errorf("%q: %q shows %q", in, got, hidden)
@@ -289,6 +313,9 @@ func TestRedactKeepsTextAfterLink(t *testing.T) {
 		"[https://example.test/magic/AbCdEfGhIjKlMnOpQrStUv][label] words": "[https://example.test/magic/[token]][label] words",
 		"see (https://x.example/a?t=SECRET1). Next":                        "see (https://x.example/a?[…]). Next",
 		"[link](https://example.test/a?t=SECRET2) words":                   "[link](https://example.test/a?[…]) words",
+		"(see https://a.test/x(1)?t=SECRET3). Next":                        "(see https://a.test/x(1)?[…]). Next",
+		"[a](https://a.test/x(1)?t=SECRET4) words":                         "[a](https://a.test/x(1)?[…]) words",
+		"(see https://a.test/x)? Really":                                   "(see https://a.test/x)? Really",
 	} {
 		if got := redactLinks(in); got != want {
 			t.Errorf("%q:\n got %q\nwant %q", in, got, want)
