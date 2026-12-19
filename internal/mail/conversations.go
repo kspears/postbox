@@ -265,6 +265,8 @@ func (c *Conn) summarise(threads [][]imap.UID) ([]Conversation, error) {
 			continue
 		}
 		if len(conv.UIDs) < conv.Count {
+			// The id names a message still there, so the conversation can be opened by it.
+			conv.ID = slices.Min(conv.UIDs)
 			conv.Count, conv.Unread, conv.Flagged = len(conv.UIDs), false, false
 			maps.DeleteFunc(conv.Flags, func(uid imap.UID, _ []imap.Flag) bool { return !got[uid] })
 			for _, flags := range conv.Flags {

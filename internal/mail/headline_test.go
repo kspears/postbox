@@ -839,10 +839,10 @@ func TestSummariseExpunged(t *testing.T) {
 		t.Fatalf("%d conversations: %+v", len(convs), convs)
 	}
 	a, c := convs[0], convs[1]
-	if fmt.Sprint(a.UIDs) != "[2 3]" || a.Count != 2 || a.Subject != "Subject 2" || len(a.Flags) != 2 || a.Snippet == "" {
+	if fmt.Sprint(a.UIDs) != "[2 3]" || a.ID != 2 || a.Count != 2 || a.Subject != "Subject 2" || len(a.Flags) != 2 || a.Snippet == "" {
 		t.Errorf("first: %+v", a)
 	}
-	if fmt.Sprint(c.UIDs) != "[5]" || c.Count != 1 || c.Subject != "Subject 5" || len(c.Flags) != 1 || c.Snippet == "" {
+	if fmt.Sprint(c.UIDs) != "[5]" || c.ID != 5 || c.Count != 1 || c.Subject != "Subject 5" || len(c.Flags) != 1 || c.Snippet == "" {
 		t.Errorf("last: %+v", c)
 	}
 }
