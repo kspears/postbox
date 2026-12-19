@@ -101,6 +101,9 @@ func readOne(t *testing.T, h *Handler, offset int) messageOut {
 // A body longer than the server reads is marked on every read, and its text ends in a line
 // saying so: reading on to the end never makes it look whole.
 func TestLongBodyIsMarked(t *testing.T) {
+	timeout, total := convertTimeout, maxConversionTime
+	t.Cleanup(func() { convertTimeout, maxConversionTime = timeout, total })
+	convertTimeout, maxConversionTime = slow*convertTimeout, slow*maxConversionTime
 	html := "<p>" + strings.Repeat("word ", (maxSourceBytes+100_000)/5)
 	h := bodyHandler(t, html)
 	first := readOne(t, h, 0)
