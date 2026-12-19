@@ -195,8 +195,8 @@ func redactNumbers(s string) string {
 
 // fraction reports whether before ends in a whole number of at most 3 digits and a decimal
 // point, the number, with its sign if any, starting the text or set off by a space not
-// preceded by a digit, an opening bracket or a currency sign. "id-42." inside a path is not a
-// number of its own.
+// preceded by a digit, "(" or a currency sign. "id-42." inside a path is not a number of its
+// own.
 func fraction(before string) bool {
 	if !strings.HasSuffix(before, ".") {
 		return false
@@ -218,17 +218,22 @@ func fraction(before string) bool {
 	return whole == "" || strings.ContainsRune("($€£¥", r)
 }
 
-// joinedNumber reports whether s starts with one character that is not a letter (a space of
-// any kind, a dot, a comma, a slash) and then a digit: more of the same number.
+// joinedNumber reports whether s starts with a date set aside, or with one character that is
+// not a letter (a space of any kind, a dot, a comma, a slash) and then a digit or a date set
+// aside: more numbers run on.
 func joinedNumber(s string) bool {
+	if strings.HasPrefix(s, datePlaceholder) {
+		return true
+	}
 	r, n := utf8.DecodeRuneInString(s)
-	return n > 0 && !unicode.IsLetter(r) && len(s) > n && isDigit(s[n])
+	rest := s[n:]
+	return n > 0 && !unicode.IsLetter(r) && (rest != "" && isDigit(rest[0]) || strings.HasPrefix(rest, datePlaceholder))
 }
 
 // redactNumber masks a long number: a card number when it passes the Luhn check, otherwise any
 // number of 9 digits or more, keeping the last 4 so a person can still tell accounts apart. A
-// dashed phone number or ZIP+4 code that a space sets apart from a number of at most 3 digits
-// ("Call 555-123-4567 24 hours") stays.
+// dashed phone number or ZIP+4 code followed by a number of at most 3 digits ("Call
+// 555-123-4567 24 hours"), or such a number followed by a dashed phone number, stays.
 func redactNumber(v string) string {
 	digits := strings.Map(func(r rune) rune {
 		if unicode.IsDigit(r) {
