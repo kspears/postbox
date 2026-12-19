@@ -26,8 +26,8 @@ test('criterion 13: the hostile corpus runs no script and makes no outside reque
   outside.length = 0; // the sign-in page's own load is not under test
   await expectInbox(page);
   const rows = page.getByRole('region', { name: 'Conversations' }).getByRole('listitem');
-  await expect(rows).toHaveCount(29);
-  for (let i = 0; i < 29; i++) {
+  await expect(rows).toHaveCount(32);
+  for (let i = 0; i < 32; i++) {
     const row = rows.nth(i);
     const subject = (await row.locator('.subject').innerText()).trim();
     await row.getByRole('link').click();
