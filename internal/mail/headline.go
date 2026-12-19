@@ -53,6 +53,15 @@ const (
 // (see Pool.LimitHeaderReading).
 var headerReading = semaphore.NewWeighted(maxHeaderReading)
 
+// The IMAP library parses the Message-ID and In-Reply-To of an ENVELOPE with go-message's
+// parser, whose time grows with the square of a comment's length: 100 messages whose
+// Message-ID carries a 30 KiB comment took 8.1 s to read. So a message whose two fields pass
+// maxIDFields bytes, which the stamp asks the server for (it answers from its cache, about
+// 0.003 ms a message), is read through HEADER.FIELDS, which parses in linear time, instead.
+const maxIDFields = 1 << 10
+
+var idFields = []string{"Message-ID", "In-Reply-To"}
+
 // headerSteps are the lengths a header is placed between, by asking for the byte after each.
 var headerSteps = []int64{4 << 10, 8 << 10, 16 << 10, maxEnvelopeBytes, maxFilteredHeader}
 
@@ -72,14 +81,18 @@ type stamp struct {
 	arrived time.Time
 	header  int64 // the first of headerSteps the header is no longer than, or more than the last
 	size    int64 // RFC822.SIZE
+	longIDs bool  // the Message-ID and In-Reply-To fields pass maxIDFields: not read as ENVELOPE
 }
+
+// envelope reports whether the message's header fields are read from ENVELOPE.
+func (s stamp) envelope() bool { return s.header <= maxEnvelopeBytes && !s.longIDs }
 
 // cost is how many bytes of header reading the message counts for in a batch, its structure
 // included.
 func (s stamp) cost() int64 {
 	structure := min(s.size, maxStructureCost)
 	switch {
-	case s.header <= maxEnvelopeBytes:
+	case s.envelope():
 		return s.header + structure
 	case s.header <= maxFilteredHeader:
 		return 4*maxEnvelopeBytes + structure // four sections
@@ -137,7 +150,8 @@ func headerPart(offset, size int64, names ...string) *imap.FetchItemBodySection 
 const stampChunk = 1000
 
 // stamps fetches the flags, arrival and size of uids in the open folder, and with probe the
-// header's length too, stampChunk at a time, keeping only the stamps. A UID that is gone is left
+// header's length and whether the Message-ID and In-Reply-To pass maxIDFields too, stampChunk
+// at a time, keeping only the stamps. A UID that is gone is left
 // out. The server answers the flags, arrival and size from its index, but reads the message to
 // find its header's length, at about 2 ms each, so only a message larger than maxEnvelopeBytes
 // is probed: a smaller one's header is no longer than the message, which places it at the first
@@ -145,16 +159,20 @@ const stampChunk = 1000
 func (c *Conn) stamps(uids []imap.UID, probe bool) (map[imap.UID]stamp, error) {
 	out := make(map[imap.UID]stamp, len(uids))
 	var large []imap.UID
+	ids := headerPart(maxIDFields, 1, idFields...)
+	opts := &imap.FetchOptions{UID: true, Flags: true, InternalDate: true, RFC822Size: true}
+	if probe {
+		opts.BodySection = []*imap.FetchItemBodySection{ids}
+	}
 	for chunk := range slices.Chunk(slices.Compact(slices.Sorted(slices.Values(uids))), stampChunk) {
-		bufs, err := c.Fetch(imap.UIDSetNum(chunk...), &imap.FetchOptions{
-			UID: true, Flags: true, InternalDate: true, RFC822Size: true,
-		}).Collect()
+		bufs, err := c.Fetch(imap.UIDSetNum(chunk...), opts).Collect()
 		if err != nil {
 			return nil, err
 		}
 		for _, b := range bufs {
 			s := stamp{flags: b.Flags, arrived: b.InternalDate, header: maxFilteredHeader + 1, size: b.RFC822Size}
 			if probe {
+				s.longIDs = len(b.FindBodySection(ids)) > 0
 				if i := slices.IndexFunc(headerSteps, func(n int64) bool { return s.size <= n }); i >= 0 && s.size <= maxEnvelopeBytes {
 					s.header = headerSteps[i]
 				} else {
@@ -254,10 +272,10 @@ func refused(err error) bool {
 func (c *Conn) headlineBatch(uids []imap.UID, stamps map[imap.UID]stamp, recipients bool) (map[imap.UID]headline, error) {
 	var short, filtered, long []imap.UID
 	for _, uid := range uids {
-		switch n := stamps[uid].header; {
-		case n <= maxEnvelopeBytes:
+		switch s := stamps[uid]; {
+		case s.envelope():
 			short = append(short, uid)
-		case n <= maxFilteredHeader:
+		case s.header <= maxFilteredHeader:
 			filtered = append(filtered, uid)
 		default:
 			long = append(long, uid)

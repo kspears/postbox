@@ -270,14 +270,18 @@ func (s *headerServer) fetch(line string, msgs map[imap.UID]fakeMsg) (string, bo
 	return b.String(), true
 }
 
+// idProbeItem is how the stamp's probe of the Message-ID and In-Reply-To fields reads in a FETCH.
+var idProbeItem = fmt.Sprintf(`BODY.PEEK[HEADER.FIELDS ("Message-ID" "In-Reply-To")]<%d.1>`, maxIDFields)
+
 // asked returns the UIDs each FETCH whose items contain item asked for, and the largest
-// number in one FETCH.
+// number in one FETCH. The stamp's probe of the Message-ID and In-Reply-To fields' length does
+// not count as asking for header fields.
 func (s *headerServer) asked(item string) (uids map[imap.UID]bool, largest int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	uids = map[imap.UID]bool{}
 	for _, l := range s.log {
-		if strings.Contains(l.items, item) {
+		if strings.Contains(strings.Replace(l.items, idProbeItem, "", 1), item) {
 			for _, u := range l.uids {
 				uids[u] = true
 			}
@@ -993,5 +997,56 @@ func TestCutInFieldName(t *testing.T) {
 	}
 	if _, cut := addressField(raw, "From"); cut {
 		t.Error("cut in another field's value: From marked cut")
+	}
+}
+
+// A message whose Message-ID or In-Reply-To passes maxIDFields is never read as ENVELOPE, whose
+// parsing of a long comment takes time in the square of its length: the stamp's probe sends it
+// to HEADER.FIELDS, where its Message-ID is read in linear time. Others still use ENVELOPE.
+func TestLongIDsNotEnvelope(t *testing.T) {
+	alice, bob := []person{{"Alice", "alice"}}, []person{{"Bob", "bob"}}
+	comment := " (" + strings.Repeat("a", 30<<10) + ")"
+	longID := plainMsg("Long id", "long@example.test", alice, bob)
+	longID.header = strings.Replace(longID.header, "<long@example.test>", "<long@example.test>"+comment, 1)
+	longID.envelope = `(NIL "never asked for" NIL NIL NIL NIL NIL NIL NIL NIL)`
+	longReply := plainMsg("Long reply", "reply@example.test", bob, alice)
+	longReply.header += "In-Reply-To: <long@example.test>" + comment + "\r\n"
+	longReply.envelope = longID.envelope
+	edge := plainMsg("Edge", "edge@example.test", alice, nil)
+	edge.header += "In-Reply-To: <x@example.test> (" + strings.Repeat("e", 900) + ")\r\n"
+	msgs := map[imap.UID]fakeMsg{
+		1: plainMsg("Lunch", "1@example.test", alice, bob),
+		2: longID,
+		3: longReply,
+		4: edge,
+	}
+	s := newHeaderServer(t, msgs)
+	convs := s.summarise(t, [][]imap.UID{{1}, {2}, {3}, {4}})
+	if asked, _ := s.asked("ENVELOPE"); asked[2] || asked[3] || !asked[1] || !asked[4] {
+		t.Errorf("asked for ENVELOPE of %v, want 1 and 4", asked)
+	}
+	byUID := map[imap.UID]Conversation{}
+	for _, c := range convs {
+		byUID[c.UIDs[0]] = c
+	}
+	if c := byUID[2]; c.Subject != "Long id" || len(c.Participants) == 0 {
+		t.Errorf("long Message-ID: %+v", c)
+	}
+	if c := byUID[3]; c.Subject != "Long reply" {
+		t.Errorf("long In-Reply-To: %+v", c)
+	}
+	var msgsRead []Message
+	err := s.pool.Do(context.Background(), acct("pw"), func(c *Conn) (err error) {
+		if _, err := c.Client.Select("INBOX", nil).Wait(); err != nil {
+			return err
+		}
+		msgsRead, err = c.messages("INBOX", []imap.UID{2, 3})
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(msgsRead) != 2 || msgsRead[0].messageID != "long@example.test" || msgsRead[0].Subject != "Long id" {
+		t.Errorf("messages read: %+v", msgsRead)
 	}
 }

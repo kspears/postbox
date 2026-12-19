@@ -232,7 +232,7 @@ func (c *Conn) summarise(threads [][]imap.UID) ([]Conversation, error) {
 		read[uid] = true
 		if p, ok := probed[uid]; ok {
 			s := stamps[uid]
-			s.header = p.header
+			s.header, s.longIDs = p.header, p.longIDs
 			stamps[uid] = s
 		}
 	}

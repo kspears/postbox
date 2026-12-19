@@ -316,7 +316,7 @@ func TestRepliesManyHits(t *testing.T) {
 			}
 		}
 		for _, l := range s.log {
-			if strings.Contains(l.items, "In-Reply-To") && (len(l.uids) > replyBatch || !strings.Contains(l.items, fmt.Sprintf("<0.%d>", replyFieldBytes))) {
+			if strings.Contains(strings.Replace(l.items, idProbeItem, "", 1), "In-Reply-To") && (len(l.uids) > replyBatch || !strings.Contains(l.items, fmt.Sprintf("<0.%d>", replyFieldBytes))) {
 				t.Errorf("%d hits of %d bytes: one read of the fields of %d messages: %s", tt.n, tt.size, len(l.uids), l.items)
 				break
 			}
@@ -342,7 +342,7 @@ func TestRepliesBounded(t *testing.T) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		for _, l := range s.log {
-			if strings.Contains(l.items, "In-Reply-To") {
+			if strings.Contains(strings.Replace(l.items, idProbeItem, "", 1), "In-Reply-To") {
 				hits += len(l.uids)
 			}
 			if strings.Contains(l.items, "RFC822.SIZE") {
