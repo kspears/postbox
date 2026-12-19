@@ -3,6 +3,7 @@ package mail
 import (
 	"cmp"
 	"iter"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -95,6 +96,9 @@ func (c *Conn) ConversationsBefore(folder string, before *Cursor) (convs []Conve
 	return convs, next, err
 }
 
+// reMessageID finds a Message-ID in angle brackets, giving it without them.
+var reMessageID = regexp.MustCompile(`<([^<>\s]+)>`)
+
 // maxMessageIDLen is the longest Message-ID, without its angle brackets, that the searches for
 // replies name: the most that fits RFC 5322's line of 998 characters as "Message-ID: <id>". A
 // Message-ID cannot be folded, so a longer one is not a real one and nothing answers it.
@@ -158,17 +162,15 @@ func (c *Conn) AnsweredIn(sent string, ids []string) (map[string]bool, error) {
 	if len(hits) == 0 {
 		return out, nil
 	}
-	bufs, err := c.Fetch(imap.UIDSetNum(hits...), &imap.FetchOptions{UID: true, Envelope: true}).Collect()
+	// Only In-Reply-To is read, by the bounded path unsubscribe uses, not the whole ENVELOPE.
+	headers, err := c.Headers(sent, hits, "In-Reply-To")
 	if err != nil {
 		return nil, err
 	}
-	for _, b := range bufs {
-		if b.Envelope == nil {
-			continue
-		}
-		for _, id := range b.Envelope.InReplyTo {
-			if want[id] {
-				out[id] = true
+	for _, h := range headers {
+		for _, m := range reMessageID.FindAllStringSubmatch(h.Get("In-Reply-To"), -1) {
+			if want[m[1]] {
+				out[m[1]] = true
 			}
 		}
 	}

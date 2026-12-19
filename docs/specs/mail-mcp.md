@@ -308,7 +308,8 @@ one of the server's own messages, `server_message` (`summary`).
 
 - `replied` is true when any message of the conversation carries `\Answered`, or the
   conversation has a message in the Sent folder. Sent is used because the server does not know
-  the owner's aliases.
+  the owner's aliases. A Sent message the search finds is read for its `In-Reply-To` field
+  alone, as unsubscribe headers are read (up to 32 KiB, never from a header over 1 MiB).
 - `kept_uids` are the messages `move` will refuse (see "Kept messages").
 
 Header values a sender writes are cut in every result and log entry, on a character boundary,

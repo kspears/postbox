@@ -146,3 +146,28 @@ func TestConversationRepliesToEveryKept(t *testing.T) {
 		}
 	}
 }
+
+// AnsweredIn reads only the In-Reply-To field of the Sent messages its searches find, through
+// the bounded header path, never their whole ENVELOPE.
+func TestAnsweredInReadsInReplyTo(t *testing.T) {
+	inbox := map[imap.UID]fakeMsg{1: replyMsg("root@example.test", "", testDate)}
+	sent := map[imap.UID]fakeMsg{
+		1: replyMsg("reply@example.test", "root@example.test", testDate),
+		2: replyMsg("other@example.test", "elsewhere@example.test", testDate),
+	}
+	s := newMailServer(t, inbox, sent)
+	var answered map[string]bool
+	err := s.pool.Do(context.Background(), acct("pw"), func(c *Conn) (err error) {
+		answered, err = c.AnsweredIn("Sent", []string{"root@example.test", "elsewhere@example.test", "none@example.test"})
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !answered["root@example.test"] || !answered["elsewhere@example.test"] || answered["none@example.test"] {
+		t.Errorf("answered %v", answered)
+	}
+	if read, _ := s.asked("ENVELOPE"); len(read) > 0 {
+		t.Errorf("read the ENVELOPE of %v", read)
+	}
+}
