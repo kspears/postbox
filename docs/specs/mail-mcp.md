@@ -251,9 +251,9 @@ All new:
   the request's place is given back, it is HTTP 401, and the pair counts as a failed sign-in
   and waits under the throttle from then on, uncounted.
 - At most 1,024 connections are open at once; another waits to be accepted until one closes.
-  An idle or header-only connection costs about 20 KB, so they hold about 20 MB of the 256 MB
-  container, far above the proxy's pool of idle connections and the requests in progress that
-  ordinary use needs (origin/main, with no cap, held 12,000 such connections at 232 to 238 MiB
+  An idle or header-only connection costs about 31 KiB (the process went from 9.9 MiB to
+  42.1 MiB with 1,024 open), so they hold about 32 MiB of the 256 MB container, far above the
+  proxy's pool of idle connections and the requests in progress that ordinary use needs (origin/main, with no cap, held 12,000 such connections at 232 to 238 MiB
   three times and was killed for memory at 14,000 and 16,000). A slot is held by a header not
   yet finished for up to 10 seconds and by an idle kept-alive connection for up to 2 minutes,
   both only for a client that reaches the server directly, not through the proxy. Every answer
@@ -262,6 +262,10 @@ All new:
   at most 4 a mailbox, since the body is read after the in-progress count. While a flood of
   connections lasts, a legitimate request can wait as long as the flood does (13 to 60 s were
   seen).
+- A signed-in request's answer must be written within 30 seconds of its first byte. The answer
+  is written whole once the tool has finished, so the time a tool takes does not count; a
+  client that stops reading a large answer loses the connection then, and the request's place
+  among its mailbox's 4 is given back, instead of being held until the client disconnects.
 - `GET /healthz` returns `200` with body `ok` when the process is up. It does not check the
   mail server.
 - Every other path returns `404`.
@@ -321,10 +325,21 @@ A conversation in a result: `id`, `uids`, `subject`, `participants`, `snippet`, 
 one of the server's own messages, `server_message` (`summary`).
 
 - `uids` lists every message of the conversation in the folder, however many, so the older
-  messages a conversation read leaves out can be read by `uid`. A list reads every message's
-  header fields for the participants, so its time grows with the thread: at 0.5 CPU a page
-  holding one conversation of 1,000 messages took 1.79 s and one of 5,000 took 9.0 s, with a
-  result of about 25 KB (see open question 5).
+  messages a conversation read leaves out can be read by `uid`. Every message's flags, arrival
+  and size are read, which the mail server answers from its index, so `count`, `unread`,
+  `flagged` and `date` are exact; the header fields and structure are read only for a
+  conversation's oldest message and its newest 100 by arrival: `subject` comes from the oldest,
+  `snippet` from the newest, and `participants`, `attachments` and the Message-IDs the
+  `replied` check names from those 101, so a sender among the older messages only is not
+  listed. A conversation of 101 messages or fewer is read whole, as before. The header's length,
+  which decides how its fields are read (see below), costs the mail server a read of the
+  message, about 2 ms, so it is asked only of a message larger than 32 KiB: a smaller one's
+  header is no longer than the message. Under production limits a page of 25 conversations of
+  800 messages lists in about 0.6 s (origin/main about 1.3 s; before this bound it failed at
+  the 30 s limit, the mail server busy probing 20,000 headers) and a folder whose first page
+  holds a conversation of 10,000 messages in about 0.4 s (origin/main about 0.9 s; before,
+  17.4 s), measured on mail whose messages are small. A page of large messages in long threads
+  pays the probe: at most 101 a conversation, about 5 s for 25 such conversations.
 
 - `replied` is true when any message of the conversation carries `\Answered`, or the
   conversation has a message in the Sent folder. Sent is used because the server does not know
@@ -403,9 +418,10 @@ and `body`.
   and its conditions are not read: a rule there may hide more from Claude than a person sees,
   but no rule shows Claude text that a person would see only at some window size. Text hidden
   any other way (compound or descendant selectors, colour, zero height with hidden overflow,
-  positioning, nested or `calc()` opacity) is kept; so is text that Postbox's reader shows but
-  other mail clients hide (after a self-closed `<template/>`, in a closed `<details>`), which
-  the assistant reads as the reader shows it; and so is text hidden by a style rule past
+  positioning, nested or `calc()` opacity, the content of a closed `<details>`, which
+  Postbox's reader shows collapsed) is kept; so is text that Postbox's reader shows but other
+  mail clients hide (after a self-closed `<template/>`), which the assistant reads as the
+  reader shows it; and so is text hidden by a style rule past
   the first 512 KiB of the body, which the server converts while webmail reads 4 MiB
   (`<div class="note">…</div>`, 530 KiB more, then `<style>.note{display:none}</style>`; the
   body is marked cut); the README says so. The style sheet is read in one pass by the parser that filters
@@ -416,24 +432,31 @@ and `body`.
   read, so a long value costs its length once, not once per element it styles. A `head` left
   open hides what follows, in Postbox's reader and for the assistant alike, as Postbox's
   sanitiser drops a head's content up to its end tag (fixtures 30 to 32 of `testdata/hostile`
-  read as nothing, as on main); making the reader show what a browser shows there is a
-  separate change. Before the sanitiser, the server only hides more: an element with the
-  `hidden` attribute, which the sanitiser drops, carries `display:none` instead, and a
+  read as nothing, as main's webmail shows them; main's MCP read fixture 30 as "Hello", since
+  it passed a body with the `hidden` attribute through an HTML parser, which closes the head);
+  making the reader show what a browser shows there is a separate change. Before the sanitiser, the server only hides more: an element with the
+  `hidden` attribute, which the sanitiser drops, carries `display:none` instead when the
+  sanitiser, asked about that tag alone without the attribute, keeps it (a tag it would drop,
+  kept, can change the tree: `<a hidden>` inside a hidden `<a>` would close the outer one and
+  show what follows), and is otherwise left as written and read as the reader shows it; in text,
+  a byte that is not UTF-8 becomes U+FFFD, as a browser shows it; and a
   self-closed `<script/>` or `<style/>`, the raw text after it and its end tag are replaced by
   an empty comment, which the sanitiser drops and which keeps the text on each side from
   joining into a tag, so that text is neither read nor applied as a style sheet (main showed `var x=1` from
   `<body><script/>var x=1</script>Hi`, as Postbox's reader does). Every other self-closed tag
   (`<title/>`, `<template/>`, `<object/>`, `<xmp/>`, `<textarea/>`, …) is left as written and
-  read as the reader shows it. Neither step can show text the reader hides: the words the
-  assistant reads appear, in order, in the text of Postbox's rendering of the body as written
-  (a test and a fuzz target check this for every document). The `rp` element, which a
+  read as the reader shows it. None of these can show text the reader hides: the letters and
+  digits the assistant reads are a subsequence, character by character, of the letters and
+  digits of Postbox's rendering of the body as written (a test and a fuzz target check this for
+  every document). Whether the sanitiser keeps a start tag depends on the tag alone, so the
+  answer is kept for each distinct tag: 512 KiB of distinct hidden tags cost about 70 ms more. The `rp` element, which a
   browser's own style sheet hides, is dropped; `dialog` and `datalist` are not let through
   the sanitiser, so their text is shown in the reader and read. Previews are Postbox's own:
   a preview still shows the raw text after a self-closed `<script/>`, as Postbox shows it. The same conversion makes `save_draft`'s quote. `snippet` is
   Postbox's own. Remote content is never fetched.
 - A conversation of more than 100 messages in its folder is read as the folder's newest 100
-  by arrival: one fetch reads the arrival time of every message of the thread, and only the
-  100 kept have their headers, structure and bodies read. `messages_omitted` counts the
+  by arrival: the arrival time of every message of the thread is read, one fetch per 1,000
+  messages, and only the 100 kept have their headers, structure and bodies read. `messages_omitted` counts the
   folder's messages left out, each of which is among the conversation's `uids` in
   `list_conversations` and can be read by `uid`. The owner's replies in Sent are searched for
   every one of the 100 kept (a reply only to an older message is not found), five searches of
@@ -441,7 +464,11 @@ and `body`.
   push them out: at most 100 replies, those with the highest uids in Sent (the last put there),
   picked from the replies the search finds and the check below confirms, before any is read. Other replies beyond those are left out
   and not counted. Webmail, which reads a whole conversation, searches for replies to its
-  newest 20 messages, as before. A message's `Date` orders the result but decides nothing that is kept.
+  newest 20 messages, as before. A message's `Date`, which its sender writes, does not decide
+  which messages are kept, which go by arrival, but it orders the result, and bodies are read
+  in that order, newest first, within the 16,000-character and 20-second budgets: a sender who
+  writes a future `Date` has their body read first, and the bodies it pushes past a budget are
+  omitted (see open question 9).
 - A message the search for the owner's replies finds is only a candidate. With the full-text
   search production runs (flatcurve, substring matching, the address tokenizer), dovecot splits
   the Message-ID into words and matches any Sent message whose `In-Reply-To` or `References`
@@ -464,9 +491,9 @@ and `body`.
   than 1,000 other Sent messages has at most its newest 1,000 read. An id after 16 KiB of
   `References` is not seen. The server logs once when a hit is never chosen because of the
   cap, not when a limited read stops early. With 5,000 Sent messages matching a stranger's `<com@[com]>`, at 0.5
-  CPU, over two sets of measurements, `list_conversations` took 0.10 to 0.21 s (0.09 to 0.20 s
-  of dovecot processor time) and `read_conversation` 0.10 to 0.12 s; origin/main's list took
-  0.17 to 0.26 s (8.2 s once, on the first call of a run) and its read 9.0 to 10.8 s. The
+  CPU, `list_conversations` took about 0.1 to 0.2 s (about as much of dovecot processor time)
+  and `read_conversation` about 0.1 s; origin/main's list took about 0.2 to 0.3 s (8.2 s once,
+  on the first call of a run) and its read about 9 to 11 s. The
   genuine reply of another conversation on the page was still found. With 5,000 hits of 4 KiB
   `References` each, reading every hit would have taken 0.95 s; reading 1,000 took 0.15 to
   0.37 s. Webmail's conversation gets the same check.
@@ -495,6 +522,11 @@ and `body`.
   its quotes are taken out, so a code word in the quote still hides the reply's code above it
   when it stands within the code rule's 40 characters (a quote straight below the code); an
   ordinary "On … wrote:" line between them usually puts it further, and the code is shown.
+  When a quote is taken out, the number, card, SSN and code rules (steps 1 and 2 below, not the
+  link steps) run again over what is left, since taking it out can bring a code word and a
+  number together ("Your code:", a quoted line, then the number, reads `[code]`); on text
+  nothing was taken from, that pass changes nothing, and a stripped reply never shows a run that
+  origin/main's redaction of the stripped text hides (a test and a fuzz target check both).
 - One body is cut at 4,000 characters with `truncated: true`; `uid` and `offset` read on.
 - The server reads at most 512 KiB of a message's body part, as sent and once decoded, far
   under Postbox's 4 MiB: turning HTML into text holds about a hundred times its size in memory
@@ -660,9 +692,9 @@ Text keeps its own space characters. The rules:
   reply's quote reached the cut and was taken out (a trailing quote, or everything after an
   Outlook-style header), what the cut dropped went with the quote, and the reply above it is
   shown whole when that quote is longer than the 192 bytes the trim can take. A shorter
-  trailing quote leaves the trim in the attribution line or the reply itself (with a 150-byte
-  quote, the reply ends `…for Tuesday.` and then a cut `On Mon, Jan 5, 2026 a`, with no
-  `quote_omitted`; a body under 192 bytes keeps nothing). Where the reply's own text reaches
+  trailing quote leaves the trim in the attribution line or the reply itself (with a quote of
+  about 150 bytes, the reply ends in a cut attribution line, with no `quote_omitted`; a body
+  under 192 bytes keeps nothing). Where the reply's own text reaches
   the cut, the cut's handling applies to it.
   A mark between a code and its code word can bring the word within reach from further away,
   and both redactions then agree on showing a code whose word is past the cut. A sender can
@@ -1280,7 +1312,7 @@ Live, by hand, after the deploy:
 | Reply search cost | At most 1,000 hits read a call, no header-length probe; a search finding more is split (splitting adds at most 32 searches and stops at a single id) and hits chosen from smaller results first, then read newest first; a limited read stops at 100 replies | Before this bound, probing and reading 5,000 hits took 8.3 s of dovecot time on every list and read (origin/main's read took 9.0 to 10.8 s); a partial fetch of the two fields costs about 0.05 ms of dovecot time a hit, and 1,000 bounds the server's parsing at 16 KiB a hit to well under a second; splitting keeps one stranger from hiding another conversation's reply | agent default |
 | A reply with a folder message's Message-ID | Both kept, each under its folder and uid; webmail keeps the folder's alone, as on main (an open question in postbox.md) | A sender who received the reply can send a message with its Message-ID, which hid the real reply on main | agent default |
 | Message-IDs in reply searches | Longer than 984 characters left out; at most 20 and 12 KiB a search | 984 is the most RFC 5322's line holds as `Message-ID: <…>`; three ids of 24,000 characters passed dovecot's 64 KiB command line, which failed the folder's list and the conversation | agent default |
-| Resource limits | 512 KiB of a body read, two conversions at once, 4 requests in progress per mailbox, 1,024 connections open, a 512 KiB request body, caps on every free-text argument and on sender-written header values, ENVELOPE only for headers up to 32 KiB, header fields and structures read in batches weighed by header and message size, at most 384 KiB of them at once across the process, and at most 20 people of a list kept | One message or one app password cannot exhaust the container (0.5 CPU, 256 MiB) every mailbox shares; each cap sits well above legitimate use | agent default, 2026-12-16 |
+| Resource limits | 512 KiB of a body read, two conversions at once, 4 requests in progress per mailbox (a known pair counted before it waits for a connection), 1,024 connections open, 30 s to write an answer, a 512 KiB request body, caps on every free-text argument and on sender-written header values, ENVELOPE only for headers up to 32 KiB, header fields and structures read in batches weighed by header and message size, and in a list for a conversation's oldest and newest 100 messages only, at most 384 KiB of them at once across the process, and at most 20 people of a list kept | One message or one app password cannot exhaust the container (0.5 CPU, 256 MiB) every mailbox shares; each cap sits well above legitimate use | agent default, 2026-12-16 |
 
 ## Open questions
 
@@ -1310,12 +1342,23 @@ Live, by hand, after the deploy:
    in a mix of two hostile mailboxes and ordinary ones), while the hostile mailboxes'
    simultaneous calls time out, both of them in that mix. A time limit on reading structures is a
    follow-up.
-5. **Known limit: long threads list more slowly** (Kevin, before the merge). Under production
-   limits a page holding one conversation of 1,000 messages lists in 1.79 s, against 0.12 s
-   before header reading was bounded, and one of 5,000 in 9.0 s, against 0.36 s. Before, every
-   envelope was read in one fetch; now header fields are read in batches weighed by header
-   size, so that one page of large headers cannot take the server's memory. That bound costs
-   the time on long threads; whether it is acceptable is the owner's call.
+5. **Long threads list more slowly.** Settled on 2026-12-19 by reading the header fields of a
+   conversation's oldest message and its newest 100 only (see `list_conversations`): a page
+   holding one conversation of 10,000 messages lists in about 0.4 s and a page of 25 of 800 in
+   about 0.6 s under production limits. Before, every message's header was probed and read,
+   and a page holding one conversation of 1,000 messages took 1.79 s.
+6. **Link tokens left visible** (Kevin). A random token in a link's path is left visible when it
+   contains `-`, `_`, `.` or `~` and fewer than three digits (about 17% of 22-character
+   base64url tokens), or is under 20 characters. Masking more would also mask ordinary path
+   words.
+7. **One-time codes with letters** (Kevin). A one-time code that contains letters is not
+   hidden.
+8. **A font size that only works out to zero** (Kevin). `calc(1px - 1px)`, `min(0px, 10px)` and
+   `0.01em` are not treated as hidden, so their text is read.
+9. **How a conversation's reading budget is shared** (Kevin). A read gives its 16,000
+   characters and 20 seconds of conversion to bodies newest first by the sender-written `Date`,
+   so one message with a future `Date`, or a few long or slow bodies, can leave the others
+   omitted. Sharing the budget between messages (a cap each, or by arrival) is the owner's call.
 
 ## Existing code touched
 

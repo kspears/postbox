@@ -149,7 +149,7 @@ removes mail that has been in Trash for 180 days.
 | Tool | What it does |
 |---|---|
 | `list_folders` | Lists the folders with their unread and total counts. |
-| `list_conversations` | Lists a folder's conversations, 50 at a time, newest first. |
+| `list_conversations` | Lists a folder's conversations, 50 at a time, newest first. A conversation's participants, subject, snippet and attachment flag come from its oldest message and its newest 100; its count, unread, flagged and date from every message. |
 | `search` | Searches as Postbox does. |
 | `read_conversation` | Reads a conversation, the owner's replies included: its newest 100 messages by arrival, with the owner's replies to them on top, and the number of older ones, which are read one at a time by uid. |
 | `set_flags` | Marks mail read or unread, flagged or not. |
@@ -239,10 +239,11 @@ Inside `@media` for screens only rules that hide count, whatever the window size
 so Claude can miss a variant of a responsive message but never sees text a rule shows only at
 some size. Text is still sent when it is hidden another way: by a compound or descendant
 selector (`div.x`, `.a .b`), white on white, a zero height with hidden overflow, positioning
-off screen, opacity nested to under 0.1 or set with `calc()`, or a style rule past the first
-512 KiB of the body, which Claude reads as cut while webmail reads 4 MiB. Text that Postbox's
-reader shows but other mail clients hide, such as text after a self-closed `<template/>` or in a
-closed `<details>`, is sent as the reader shows it. A `head` left open
+off screen, opacity nested to under 0.1 or set with `calc()`, inside a closed `<details>`, which
+Postbox's reader shows collapsed, or by a style rule past the first 512 KiB of the body, which
+Claude reads as cut while webmail reads 4 MiB. Text that Postbox's reader shows but other mail
+clients hide, such as text after a self-closed `<template/>`, is sent as the reader shows it. A
+`head` left open
 hides what follows in Postbox's reader, and Claude reads the same. The untrusted-content wrapper, not this filter, is what keeps such text from being
 taken as instructions. A conversation's `snippet` is the one Postbox shows in its list, which can include text
 the message hides. Codes, card and account numbers, SSNs and link tokens are masked before text leaves the

@@ -221,11 +221,13 @@ func TestReplyLongHeader(t *testing.T) {
 // what origin/main's server gave.
 func TestBodyTextHeadLeftOpen(t *testing.T) {
 	for _, tt := range []struct{ file, want string }{
-		{"30-head-unclosed-body", ""}, // main ""
-		{"31-head-unclosed-p", ""},    // main ""
-		{"32-head-meta-style", ""},    // main ""
+		// main's MCP read "Hello": it rewrote a body with the hidden attribute through an HTML
+		// parser, which closes the head; main's webmail, like the branch, shows nothing.
+		{"30-head-unclosed-body", ""},
+		{"31-head-unclosed-p", ""}, // main ""
+		{"32-head-meta-style", ""}, // main ""
 		// The rendering shows "Hello" (the self-closed script and style do not open the head's
-		// skipping); main gave "".
+		// skipping); main gave the same.
 		{"33-head-selfclosed-script", "Hello"},
 		{"34-head-selfclosed-style", "Hello"},
 		{"10-head-meta-base", "Visible text 10\nrelative link"},

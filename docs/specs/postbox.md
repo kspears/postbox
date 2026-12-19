@@ -121,7 +121,10 @@ an operator who deploys the container and runs its CLI.
 - The message list groups the messages of the open folder into conversations by thread.
 - A row shows the participants' names, the subject, the start of the latest message, its date,
   the number of messages when more than one, and markers for unread, flagged, and attachments.
-  Rows are ordered by the date of the latest message, newest first.
+  Rows are ordered by the date of the latest message, newest first. In a conversation of more
+  than 101 messages, the participants and the attachment marker come from its oldest message
+  and its newest 100 by arrival; the count, unread and flagged markers and the date from every
+  message.
 - Opening a conversation shows the thread's messages from the open folder together with the
   user's own replies from Sent, oldest first. Messages of the same thread filed in other
   folders are not joined in v1.
