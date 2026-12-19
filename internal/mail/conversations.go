@@ -225,7 +225,8 @@ func (c *Conn) summarise(threads [][]imap.UID) ([]Conversation, error) {
 			seen[i] = map[string]bool{}
 			conv.Subject = h.subject
 		}
-		if h.messageID != "" {
+		// Only reply detection reads these, and it skips an id too long to be real.
+		if h.messageID != "" && len(h.messageID) <= maxMessageIDLen {
 			conv.MessageIDs = append(conv.MessageIDs, h.messageID)
 		}
 		if hasAttachment(h.structure) {

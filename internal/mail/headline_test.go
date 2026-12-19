@@ -932,3 +932,15 @@ func TestConversationNewest(t *testing.T) {
 	}
 }
 
+// A Message-ID too long to be real is not kept for reply detection, which would skip it.
+func TestSummariseLongMessageID(t *testing.T) {
+	long := strings.Repeat("z", maxMessageIDLen+1) + "@example.test"
+	s := newHeaderServer(t, map[imap.UID]fakeMsg{
+		1: plainMsg("Hi", "1@example.test", []person{{"Alice", "alice"}}, nil),
+		2: plainMsg("Hi", long, []person{{"Alice", "alice"}}, nil),
+	})
+	convs := s.summarise(t, [][]imap.UID{{1, 2}})
+	if len(convs) != 1 || fmt.Sprint(convs[0].MessageIDs) != "[1@example.test]" {
+		t.Errorf("message ids: %d kept", len(convs[0].MessageIDs))
+	}
+}
