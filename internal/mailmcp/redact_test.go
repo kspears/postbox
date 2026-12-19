@@ -579,27 +579,41 @@ func checkStripped(t *testing.T, in string) {
 
 // shownMoreStripped is shownMore for a stripped reply, whose digit runs hidden by the stripped
 // text's redaction become [code] wherever they stand, inside a word too: "A1111" becomes
-// "A[code]", which shows the run "A" alone. A run glued to such a mark is not counted when the
-// other text shows it as the start or end of a longer run, of which it is a part.
+// "A[code]", and "0000A0000" "[code]A[code]", which show the run "A" alone. A run glued to such
+// marks is not counted when the other text shows a longer run made of it and digits on the
+// sides where it touches a mark.
 func shownMoreStripped(got, ref string) []string {
 	more := shownMore(got, ref)
 	if len(more) == 0 {
 		return nil
 	}
-	before := map[string]bool{}
+	before := map[string]bool{} // runs with a mark after them
 	for _, m := range reBeforeMark.FindAllStringSubmatch(got, -1) {
 		before[m[1]] = true
 	}
-	after := map[string]bool{}
+	after := map[string]bool{} // runs with a mark before them
 	for _, m := range reAfterMark.FindAllStringSubmatch(got, -1) {
 		after[m[1]] = true
 	}
+	digits := func(v string) bool { return strings.Trim(v, "0123456789") == "" }
 	runs := reWord.FindAllString(markWords.Replace(ref), -1)
-	return slices.DeleteFunc(more, func(w string) bool {
-		return slices.ContainsFunc(runs, func(r string) bool {
-			return len(r) > len(w) && (before[w] && strings.HasPrefix(r, w) || after[w] && strings.HasSuffix(r, w))
-		})
-	})
+	split := func(w string) bool {
+		for _, r := range runs {
+			for i := strings.Index(r, w); i >= 0 && len(r) > len(w); {
+				head, tail := r[:i], r[i+len(w):]
+				if digits(head) && digits(tail) && (head == "" || after[w]) && (tail == "" || before[w]) {
+					return true
+				}
+				j := strings.Index(r[i+1:], w)
+				if j < 0 {
+					break
+				}
+				i += 1 + j
+			}
+		}
+		return false
+	}
+	return slices.DeleteFunc(more, split)
 }
 
 var (
@@ -626,6 +640,7 @@ var strippedSeeds = []string{
 	"Code http://000000A0\"000000A000@0000000A0000 0000\n> quoted",
 	// A run hidden inside a word splits it: "A[code]" shows "A", which "A1111" showed.
 	"A1111 1111\n>\nOTP",
+	"Code\n>\n0000A0000 0000",
 }
 
 // Here it is 482913 above a quoted "login code" reads [code]: the quote's words count for the
