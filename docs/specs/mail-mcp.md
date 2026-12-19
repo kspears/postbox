@@ -511,14 +511,17 @@ and drafts keep the original. Redaction is best effort:
   counts as a date. A number of 8 digits or fewer beside a date is therefore shown, as it
   would be anywhere else away from a code word.
 - A link loses its query and fragment, written `?[…]`, and any user name and password, written
-  `[…]@`. A link ends only at white space, `<` or `>`, so a bracket, parenthesis or quote,
-  single or double, anywhere in it, before the `?` or after, cannot leave part of its query
-  behind. Each `http://` or `https://` in that run starts a link of its own, so links joined
-  by a bracket or comma (`[a](https://…)`, `a,https://…`) each lose their own user name and
-  query. Once a link has a `?` or `#`, everything after it up to where the link ends is its
-  query, joined links included, and is dropped with it (`https://a.test/x?q=1,https://b.test/y`
-  becomes `https://a.test/x?[…]`), as a redirect's target is. Punctuation after a link,
-  and a closing bracket, parenthesis or quote the link does not open, stay in the text. A path segment of 20 or more characters that mixes letters with at least 3 digits,
+  `[…]@`. A link starts at `http://` or `https://` and runs to white space, `<`, `>`, a quote,
+  a parenthesis or a bracket; sentence punctuation at its end stays in the text. Two rules
+  extend this. Once a link has a `?` or `#`, its query or fragment runs on to the next white
+  space, `<` or `>`, whatever brackets, parentheses or quotes are in it, and all of it is hidden
+  (`…/reset?user[email]=a&user[token]=…` becomes `…/reset?[…]`), joined links included, as a
+  redirect's target is; a closing bracket, parenthesis or quote the query does not open, and
+  sentence punctuation, at its very end stay in the text. And a further `http://` or `https://`
+  in a link before any `?` or `#` (`a.test/x,https://user:pw@b.test/y`) loses its own user name
+  and password. A query after a bracket, parenthesis or quote that ends the link
+  (`https://x.test/a(1)?token=…`) is not part of the link and is shown, as other text is.
+  A path segment of 20 or more characters that mixes letters with at least 3 digits,
   or that has no `-`, `_`, `.` or `~` and whose letters are each at least a quarter upper and
   a quarter lower case, becomes `[token]`; a run-together title of short words can match. Unsubscribe reads headers, not body links, so it is unaffected.
 

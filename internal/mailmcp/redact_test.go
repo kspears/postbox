@@ -1,6 +1,7 @@
 package mailmcp
 
 import (
+	"math/rand/v2"
 	"regexp"
 	"strings"
 	"testing"
@@ -49,11 +50,10 @@ func TestRedact(t *testing.T) {
 		{"Account 5544-2012-01-15-9876", "Account [number ••9876]"},
 		{"Ref 12-11-10-2026-4455", "Ref [number ••4455]"},
 		{"Odd \uE000 2026-12-11 07 text", "Odd \uE000 [number ••1107] text"},
-		// A query ends at white space, < or >, whatever comes before; a quote, single or double,
-		// is part of it unless it closes around the link.
+		// A query ends at white space, < or >, through brackets, parentheses and quotes; one that
+		// closes around the link is given back.
 		{`Go https://h.example/in?t=SE"CRETxyz now`, "Go https://h.example/in?[…] now"},
 		{`Go "https://h.example/in?t=S3CRETxyz" now`, `Go "https://h.example/in?[…]" now`},
-		{`Go https://x.example/a"1?token=S3CRETxyz now`, `Go https://x.example/a"1?[…] now`},
 		{"Reset https://h.example/reset?user[email]=a&user[token]=S3CRETxyz now", "Reset https://h.example/reset?[…] now"},
 		{"Go https://h.example/in?next=(home)&token=S3CRETxyz now", "Go https://h.example/in?[…] now"},
 		{"Go https://h.example/in#t='S3CRETxyz' now", "Go https://h.example/in?[…] now"},
@@ -62,10 +62,6 @@ func TestRedact(t *testing.T) {
 		{"[https://h.example/in?t=S3CRETxyz].", "[https://h.example/in?[…]]."},
 		{"(see https://h.example/page) and [https://h.example/b]", "(see https://h.example/page) and [https://h.example/b]"},
 		{"'https://h.example/page', then", "'https://h.example/page', then"},
-		{"Go https://x.example/a[1]?token=S3CRETxyz now", "Go https://x.example/a[1]?[…] now"},
-		{"Go https://x.example/a(1)?token=S3CRETxyz now", "Go https://x.example/a(1)?[…] now"},
-		{"Go https://x.example/a'1?token=S3CRETxyz now", "Go https://x.example/a'1?[…] now"},
-		{"Go https://x.example/a(?token=S3CRETxyz now", "Go https://x.example/a(?[…] now"},
 		{"[see](https://h.example/page)", "[see](https://h.example/page)"},
 		// Unicode spaces separate digits as a space does.
 		{"Your verification code is 482\u00a0913.", "Your verification code is [code]."},
@@ -182,54 +178,160 @@ func TestRedactJoinedLinks(t *testing.T) {
 	}
 }
 
+// mainHid holds inputs with what origin/main's redact made of them, recorded from origin/main.
+var mainHid = []struct{ in, main string }{
+	{"[https://example.test](https://user:hunterpw@other.test/x)", "[https://example.test](https://[…]@other.test/x)"},
+	{"see https://example.test/a,https://user:hunterpw@other.test/x", "see https://example.test/a,https://user:hunterpw@other.test/x"},
+	{"Reset: https://bank.example.test/reset?token=abc123&u=9#x.", "Reset: https://bank.example.test/reset?[…]."},
+	{"https://user:hunterpw@example.test/x", "https://[…]@example.test/x"},
+	{"(https://example.test/a?t=SECRET1)", "(https://example.test/a?[…])"},
+	{"[link](https://example.test/a?t=SECRET2)", "[link](https://example.test/a?[…])"},
+	{"<https://example.test/a?t=SECRET3>", "\u003chttps://example.test/a?[…]\u003e"},
+	{"\"https://example.test/a?t=SECRET4\"", "\"https://example.test/a?[…]\""},
+	{"'https://example.test/a?t=SECRET5'", "'https://example.test/a?[…]'"},
+	{"https://example.test/a?t=SE\"CRET6", "https://example.test/a?[…]\"CRET6"},
+	{"https://example.test/a?t=SE'CRET7", "https://example.test/a?[…]'CRET7"},
+	{"https://example.test/a(b)?t=SECRET8", "https://example.test/a(b)?t=SECRET8"},
+	{"https://example.test/magic/aB3dE5fG7hI9jK1lM3nO5pQ/go", "https://example.test/magic/[token]/go"},
+	{"https://a.example.test/?next=https://b.example.test/?token=SECRET9", "https://a.example.test/?[…]"},
+	{"HTTPS://USER:hunter2pw@EXAMPLE.TEST/X", "HTTPS://[…]@EXAMPLE.TEST/X"},
+	{"go https://example.test/a.https://u:hunter3pw@b.example.test/", "go https://example.test/a.https://u:hunter3pw@b.example.test/"},
+	{"https://example.test/x#frag=SECRET10 and https://u:hunter4pw@c.example.test", "https://example.test/x?[…] and https://[…]@c.example.test"},
+	{"http://example.test/a?b=1http://u:hunter5pw@d.example.test/?c=SECRET11", "http://example.test/a?[…]"},
+	{"Your login link: https://example.test/magic/AbCdEfGhIjKlMnOpQrStUv", "Your login link: https://example.test/magic/[token]"},
+	{"Plain https://example.test/blog/how-to-garden-in-winter stays", "Plain https://example.test/blog/how-to-garden-in-winter stays"},
+	// Links directly after "?", "&", "=" and "#".
+	{"https://redirect.example/?https://target.example/path&ticket=PRIVATE1", "https://redirect.example/?[…]"},
+	{"https://track.example.com/click?https://bank.example.com/acct/4471/statement/name", "https://track.example.com/click?[…]"},
+	{"https://a.test/x?https://b.test/path?ticket=PRIVATE2", "https://a.test/x?[…]"},
+	{"https://a.test/x?q=1,https://user:hunter6pw@b.test/y?t=SECRET12", "https://a.test/x?[…]"},
+	{"https://a.test/x?u=https://b.test/inner/PRIVATE3", "https://a.test/x?[…]"},
+	{"https://a.test/x?a=1&https://b.test/inner/PRIVATE4", "https://a.test/x?[…]"},
+	{"https://a.test/x?a=1&u=https://b.test/inner/PRIVATE5", "https://a.test/x?[…]"},
+	{"https://a.test/x#https://b.test/inner/PRIVATE6", "https://a.test/x?[…]"},
+	{"https://a.test/x#u=https://b.test/inner/PRIVATE7", "https://a.test/x?[…]"},
+	{"https://a.test/x=https://b.test/inner?t=PRIVATE8", "https://a.test/x=https://b.test/inner?[…]"},
+	{"https://a.test/x&https://b.test/inner?t=PRIVATE9", "https://a.test/x\u0026https://b.test/inner?[…]"},
+	{"see https://a.test/x?https://b.test/inner/PRIVATE10.", "see https://a.test/x?[…]."},
+	{"(https://a.test/x?https://b.test/inner/PRIVATE11)", "(https://a.test/x?[…])"},
+	{"https://a.test/x?https://user:hunter7pw@b.test/", "https://a.test/x?[…]"},
+	{"https://a.test/x/?https://b.test/?https://c.test/PRIVATE12", "https://a.test/x/?[…]"},
+}
+
 // Nothing origin/main's redact hid is shown now: for each input, every run of letters and
-// digits its output left out is left out still. The outputs were recorded from origin/main.
+// digits its output left out is left out still.
 func TestRedactKeepsWhatMainHid(t *testing.T) {
-	recorded := []struct{ in, main string }{
-		{"[https://example.test](https://user:hunterpw@other.test/x)", "[https://example.test](https://[…]@other.test/x)"},
-		{"see https://example.test/a,https://user:hunterpw@other.test/x", "see https://example.test/a,https://user:hunterpw@other.test/x"},
-		{"Reset: https://bank.example.test/reset?token=abc123&u=9#x.", "Reset: https://bank.example.test/reset?[…]."},
-		{"https://user:hunterpw@example.test/x", "https://[…]@example.test/x"},
-		{"(https://example.test/a?t=SECRET1)", "(https://example.test/a?[…])"},
-		{"[link](https://example.test/a?t=SECRET2)", "[link](https://example.test/a?[…])"},
-		{"<https://example.test/a?t=SECRET3>", "\u003chttps://example.test/a?[…]\u003e"},
-		{"\"https://example.test/a?t=SECRET4\"", "\"https://example.test/a?[…]\""},
-		{"'https://example.test/a?t=SECRET5'", "'https://example.test/a?[…]'"},
-		{"https://example.test/a?t=SE\"CRET6", "https://example.test/a?[…]\"CRET6"},
-		{"https://example.test/a?t=SE'CRET7", "https://example.test/a?[…]'CRET7"},
-		{"https://example.test/a(b)?t=SECRET8", "https://example.test/a(b)?t=SECRET8"},
-		{"https://example.test/magic/aB3dE5fG7hI9jK1lM3nO5pQ/go", "https://example.test/magic/[token]/go"},
-		{"https://a.example.test/?next=https://b.example.test/?token=SECRET9", "https://a.example.test/?[…]"},
-		{"HTTPS://USER:hunter2pw@EXAMPLE.TEST/X", "HTTPS://[…]@EXAMPLE.TEST/X"},
-		{"go https://example.test/a.https://u:hunter3pw@b.example.test/", "go https://example.test/a.https://u:hunter3pw@b.example.test/"},
-		{"https://example.test/x#frag=SECRET10 and https://u:hunter4pw@c.example.test", "https://example.test/x?[…] and https://[…]@c.example.test"},
-		{"http://example.test/a?b=1http://u:hunter5pw@d.example.test/?c=SECRET11", "http://example.test/a?[…]"},
-		{"Your login link: https://example.test/magic/AbCdEfGhIjKlMnOpQrStUv", "Your login link: https://example.test/magic/[token]"},
-		{"Plain https://example.test/blog/how-to-garden-in-winter stays", "Plain https://example.test/blog/how-to-garden-in-winter stays"},
-		// Links directly after "?", "&", "=" and "#".
-		{"https://redirect.example/?https://target.example/path&ticket=PRIVATE1", "https://redirect.example/?[…]"},
-		{"https://track.example.com/click?https://bank.example.com/acct/4471/statement/name", "https://track.example.com/click?[…]"},
-		{"https://a.test/x?https://b.test/path?ticket=PRIVATE2", "https://a.test/x?[…]"},
-		{"https://a.test/x?q=1,https://user:hunter6pw@b.test/y?t=SECRET12", "https://a.test/x?[…]"},
-		{"https://a.test/x?u=https://b.test/inner/PRIVATE3", "https://a.test/x?[…]"},
-		{"https://a.test/x?a=1&https://b.test/inner/PRIVATE4", "https://a.test/x?[…]"},
-		{"https://a.test/x?a=1&u=https://b.test/inner/PRIVATE5", "https://a.test/x?[…]"},
-		{"https://a.test/x#https://b.test/inner/PRIVATE6", "https://a.test/x?[…]"},
-		{"https://a.test/x#u=https://b.test/inner/PRIVATE7", "https://a.test/x?[…]"},
-		{"https://a.test/x=https://b.test/inner?t=PRIVATE8", "https://a.test/x=https://b.test/inner?[…]"},
-		{"https://a.test/x&https://b.test/inner?t=PRIVATE9", "https://a.test/x\u0026https://b.test/inner?[…]"},
-		{"see https://a.test/x?https://b.test/inner/PRIVATE10.", "see https://a.test/x?[…]."},
-		{"(https://a.test/x?https://b.test/inner/PRIVATE11)", "(https://a.test/x?[…])"},
-		{"https://a.test/x?https://user:hunter7pw@b.test/", "https://a.test/x?[…]"},
-		{"https://a.test/x/?https://b.test/?https://c.test/PRIVATE12", "https://a.test/x/?[…]"},
-	}
 	word := regexp.MustCompile(`[A-Za-z0-9]+`)
-	for _, r := range recorded {
+	for _, r := range mainHid {
 		got := redact(r.in)
 		for _, w := range word.FindAllString(r.in, -1) {
 			if !strings.Contains(r.main, w) && strings.Contains(got, w) {
 				t.Errorf("%q: main hid %q, now %q", r.in, w, got)
 			}
+		}
+	}
+}
+
+// linkSeeds are the links earlier rounds found redacted wrongly, one way or the other.
+var linkSeeds = []string{
+	"[https://example.test/magic/AbCdEfGhIjKlMnOpQrStUv][reset-link]",
+	"see (https://x.example/reset/AbCdEfGhIjKlMnOpQrStUv).Next",
+	`https://x.example/r/AbCdEfGhIjKlMnOpQrStUv"x.y`,
+	"[Reset](https://ex.example/r/AbCdEfGhIjKlMnOpQrStUv)-now",
+	`"https://example.test/r/a8f3k2m9x7q4w1z6b5n0"-then`,
+	"(https://example.test/r/a8f3k2m9x7q4w1z6b5n0)-then",
+	"[https://example.test/r/a8f3k2m9x7q4w1z6b5n0](reset_link)",
+	"[a](https://user:hunterpw@b.example/x)",
+	"see https://example.test/a,https://user:hunterpw@other.test/x",
+	"https://redirect.example/?https://target.example/path&ticket=PRIVATE1",
+	`https://example.test/a?t=SE"CRET6`,
+	"https://bank.example/reset?user[email]=a@example.test&user[token]=SECRET13",
+	"https://a.test/x?q=1,https://user:hunter6pw@b.test/y?t=SECRET12",
+	"https://a.example/AbCdEfGhIjKlMnOpQrStK.?]''",
+	"http:///000000000000000000A!#0",
+}
+
+// wordsShown returns the runs of letters and digits of in that ref hid and got shows.
+func wordsShown(in, ref, got string) []string {
+	var shown []string
+	for _, w := range regexp.MustCompile(`[A-Za-z0-9]+`).FindAllString(in, -1) {
+		if !strings.Contains(ref, w) && strings.Contains(got, w) {
+			shown = append(shown, w)
+		}
+	}
+	return shown
+}
+
+// The links redacted wrongly before are redacted at least as origin/main redacted them.
+func TestRedactLinkSeeds(t *testing.T) {
+	for _, in := range linkSeeds {
+		if shown := wordsShown(in, referenceRedactLinks(in), redactLinks(in)); len(shown) > 0 {
+			t.Errorf("%q: %q shows %v", in, redactLinks(in), shown)
+		}
+	}
+	// A query runs on through brackets and quotes to white space.
+	for in, hidden := range map[string]string{
+		"https://bank.example/reset?user[email]=a@example.test&user[token]=SECRET13": "SECRET13",
+		`https://example.test/a?t=SE"CRET6`:                                          "CRET6",
+		"(https://example.test/a?t=(SECRET14))":                                      "SECRET14",
+	} {
+		if got := redactLinks(in); strings.Contains(got, hidden) {
+			t.Errorf("%q: %q shows %q", in, got, hidden)
+		}
+	}
+}
+
+// Text after a link survives where origin/main kept it.
+func TestRedactKeepsTextAfterLink(t *testing.T) {
+	for in, want := range map[string]string{
+		"(https://example.test/r/a8f3k2m9x7q4w1z6b5n0)-then":               "(https://example.test/r/[token])-then",
+		`"https://example.test/r/a8f3k2m9x7q4w1z6b5n0"-then`:               `"https://example.test/r/[token]"-then`,
+		"[https://example.test/magic/AbCdEfGhIjKlMnOpQrStUv][label] words": "[https://example.test/magic/[token]][label] words",
+		"see (https://x.example/a?t=SECRET1). Next":                        "see (https://x.example/a?[…]). Next",
+		"[link](https://example.test/a?t=SECRET2) words":                   "[link](https://example.test/a?[…]) words",
+	} {
+		if got := redactLinks(in); got != want {
+			t.Errorf("%q:\n got %q\nwant %q", in, got, want)
+		}
+	}
+}
+
+// FuzzRedactLinks builds text from links, brackets, quotes, punctuation, tokens, credentials
+// and queries, and fails when a run of letters and digits origin/main's link redaction hid is
+// shown by the branch's.
+func FuzzRedactLinks(f *testing.F) {
+	for _, s := range linkSeeds {
+		f.Add(s)
+	}
+	for _, r := range mainHid {
+		f.Add(r.in)
+	}
+	f.Add("https://example.test/magic/AbCdEfGhIjKlMnOpQrStUv")
+	f.Fuzz(func(t *testing.T, in string) {
+		if len(in) > 4<<10 {
+			return
+		}
+		if shown := wordsShown(in, referenceRedactLinks(in), redactLinks(in)); len(shown) > 0 {
+			t.Errorf("%q: %q shows %v (origin/main: %q)", in, redactLinks(in), shown, referenceRedactLinks(in))
+		}
+	})
+}
+
+// The same, over text assembled from the pieces links are made of.
+func TestRedactLinksAssembled(t *testing.T) {
+	pieces := []string{"https://", "http://", "HTTPS://", "a.example", "b.test", "/", "/x", "?", "#", "&", "=",
+		"t=", "user:hunterpw@", "u@", "AbCdEfGhIjKlMnOpQrStUv", "a8f3k2m9x7q4w1z6b5n0", "SECRET", "[", "]",
+		"(", ")", `"`, "'", ".", ",", ";", ":", "!", "-", "_", "~", "%", "@", " ", "words", "<", ">", "[label]",
+		"Tok3nAbCdEf9XyQw2Er5K", "AbCdEfGhIjKlMnOpQrStK"}
+	r := rand.New(rand.NewPCG(7, 8))
+	for range 400_000 {
+		var b strings.Builder
+		for range 1 + r.IntN(16) {
+			b.WriteString(pieces[r.IntN(len(pieces))])
+		}
+		in := b.String()
+		if shown := wordsShown(in, referenceRedactLinks(in), redactLinks(in)); len(shown) > 0 {
+			t.Fatalf("%q: %q shows %v (origin/main: %q)", in, redactLinks(in), shown, referenceRedactLinks(in))
 		}
 	}
 }

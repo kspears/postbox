@@ -16,7 +16,7 @@ func redact(s string) string {
 	if s == "" {
 		return s
 	}
-	s = reURL.ReplaceAllStringFunc(s, redactLinks)
+	s = redactLinks(s)
 	s, dates := setDatesAside(s)
 	s = reSSN.ReplaceAllString(s, "[ssn]")
 	s = reDigits.ReplaceAllStringFunc(s, redactNumber)
@@ -88,12 +88,10 @@ func putDatesBack(s string, dates []string) string {
 }
 
 var (
-	// reURL finds a link: it runs to white space, "<" or ">", so a bracket or quote inside it
-	// cannot leave part of its query behind. redactURL gives back what closes around it.
-	reURL = regexp.MustCompile(`(?i)\bhttps?://[^\s<>]+`)
-	// reScheme finds where a link starts within what reURL found.
-	reScheme = regexp.MustCompile(`(?i)https?://`)
-	reSSN    = regexp.MustCompile(`\b\d{3}-\d{2}-\d{4}\b`)
+	// reURL finds a link, as origin/main did: it ends at white space, "<", ">", a quote, a
+	// parenthesis or a bracket (redactLinks runs a query on past the last four).
+	reURL = regexp.MustCompile(`(?i)\bhttps?://[^\s<>"'()\[\]]+`)
+	reSSN = regexp.MustCompile(`\b\d{3}-\d{2}-\d{4}\b`)
 	// reDate finds a date with a four-digit year, written year first (2026-12-11) or day or month
 	// first (11-12-2026), and the time after it, if any (07:15, 7:15:37.123).
 	reDate = regexp.MustCompile(`\b(?:` + year + `-` + month + `-` + day + `|` + day + `-` + day + `-` + year + `)` +
@@ -213,38 +211,62 @@ func luhn(digits string) bool {
 	return sum%10 == 0
 }
 
-// redactLinks redacts what reURL found, which may hold links one after another with nothing
-// between to end the first ("[a](https://…)", "a,https://…"): each scheme starts a link of its
-// own, redacted alone, so a later one's user name or query is never taken for the path of
-// the one before. Once a link has a query or fragment, the rest of what was found is part of
-// it and goes with it, joined links and all, as a redirect's target does.
+// redactLinks redacts the links in s: each match of reURL as redactURL does, and a link's
+// query or fragment runs on to the next white space, "<" or ">", through any bracket,
+// parenthesis or quote, and is hidden whole ("?user[token]=…"); a closing bracket, parenthesis
+// or quote it does not open, and sentence punctuation, at its very end are given back to the
+// text.
 func redactLinks(s string) string {
-	starts := reScheme.FindAllStringIndex(s, -1)
 	var b strings.Builder
-	for i, at := range starts {
-		end := len(s)
-		if i+1 < len(starts) {
-			end = starts[i+1][0]
+	last := 0
+	for _, m := range reURL.FindAllStringIndex(s, -1) {
+		if m[0] < last {
+			continue // inside the query of the link before
 		}
-		if i+1 == len(starts) || strings.ContainsAny(s[at[0]:end], "?#") {
-			b.WriteString(redactURL(s[at[0]:]))
-			break
+		b.WriteString(s[last:m[0]])
+		match := s[m[0]:m[1]]
+		last = m[1]
+		q := strings.IndexAny(match, "?#")
+		if q < 0 {
+			b.WriteString(redactURL(match))
+			continue
 		}
-		link, trail := splitTrail(s[at[0]:end])
-		b.WriteString(redactURL(link) + trail)
+		if i := strings.IndexAny(s[m[1]:], " \t\n\f\r<>"); i >= 0 {
+			last = m[1] + i
+		} else {
+			last = len(s)
+		}
+		query, trail := splitTrail(s[m[0]+q : last])
+		if query == "" { // the "?" ends a sentence, and what follows it is not the link's
+			b.WriteString(redactURL(match) + s[m[1]:last])
+			continue
+		}
+		b.WriteString(redactLink(match[:q]) + "?[…]" + trail)
 	}
+	b.WriteString(s[last:])
 	return b.String()
 }
 
 // redactURL drops a link's query and fragment, where sign-in, reset and tracking tokens live,
 // and masks path segments that look like tokens. The scheme, host and the rest of the path stay,
-// so the link still says where it goes.
+// so the link still says where it goes. A further http:// or https:// in it is a link joined
+// on with nothing between ("a.test/x,https://user:pw@b.test/y"): that link's user name and
+// password are masked too.
 func redactURL(u string) string {
-	u, trail := splitTrail(u)
-	cut := false
-	if i := strings.IndexAny(u, "?#"); i >= 0 {
-		u, cut = u[:i], true
+	// Trailing punctuation belongs to the sentence, not the link.
+	trail := ""
+	for len(u) > 0 && strings.ContainsRune(".,;:!?", rune(u[len(u)-1])) {
+		trail = u[len(u)-1:] + trail
+		u = u[:len(u)-1]
 	}
+	if i := strings.IndexAny(u, "?#"); i >= 0 {
+		return redactLink(u[:i]) + "?[…]" + trail
+	}
+	return redactLink(u) + trail
+}
+
+// redactLink is redactURL for a link with no query or fragment and nothing after it.
+func redactLink(u string) string {
 	scheme, rest, _ := strings.Cut(u, "://")
 	host, path, hasPath := strings.Cut(rest, "/")
 	if i := strings.LastIndexByte(host, '@'); i >= 0 {
@@ -253,21 +275,38 @@ func redactURL(u string) string {
 	if hasPath {
 		segs := strings.Split(path, "/")
 		for i, seg := range segs {
-			if looksLikeToken(seg) {
+			before := host
+			if i >= 2 {
+				before = segs[i-2]
+			}
+			// Before a query, a segment's trailing punctuation may be the sentence's
+			// ("…/Tok3n.?"), as redactURL takes it, or the token's.
+			word := strings.TrimRight(seg, ".,;:!?")
+			switch {
+			case looksLikeToken(seg):
 				segs[i] = "[token]"
+			case looksLikeToken(word):
+				segs[i] = "[token]" + seg[len(word):]
+			case i >= 1 && segs[i-1] == "" && endsInScheme(before):
+				if j := strings.LastIndexByte(seg, '@'); j >= 0 {
+					segs[i] = "[…]" + seg[j:] // a joined link's user name and password
+				}
 			}
 		}
 		path = "/" + strings.Join(segs, "/")
 	}
-	out := scheme + "://" + host + path
-	if cut {
-		out += "?[…]"
-	}
-	return out + trail
+	return scheme + "://" + host + path
 }
 
-// splitTrail splits off the end of u that belongs to the sentence, not the link: trailing
-// punctuation, and a closing bracket or quote the link does not open.
+// endsInScheme reports whether s ends in "http:" or "https:", in any case: the "//" after it
+// starts a link's authority.
+func endsInScheme(s string) bool {
+	s = strings.ToLower(s)
+	return strings.HasSuffix(s, "http:") || strings.HasSuffix(s, "https:")
+}
+
+// splitTrail splits off the end of a query that belongs to the sentence, not the link:
+// trailing punctuation, and a closing bracket, parenthesis or quote the query does not open.
 func splitTrail(u string) (link, trail string) {
 	var count [256]int
 	for i := range len(u) {
