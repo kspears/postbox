@@ -2,11 +2,16 @@ package mailmcp
 
 import (
 	"encoding/json"
+	"fmt"
 	"math/rand/v2"
 	"os"
 	"regexp"
+	"runtime"
+	"runtime/debug"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -465,7 +470,7 @@ func TestRedactAssembled(t *testing.T) {
 		}
 		in := b.String()
 		got, ref := redact(in), mainRedact(in)
-		if first := redactNumbers(reURL.ReplaceAllStringFunc(in, redactURL), mainRules); first != ref {
+		if first := redactNumbers(reURL.ReplaceAllStringFunc(in, redactURL), mainRules, nil); first != ref {
 			t.Fatalf("%q: step 1 gives %q, origin/main %q", in, first, ref)
 		}
 		if more := shownMore(got, ref); len(more) > 0 {
@@ -541,23 +546,34 @@ func TestCompoundCodeWordSpaces(t *testing.T) {
 	}
 }
 
-// After a quote is taken out, the number rules run again over the reply (job.run). That second
-// pass changes nothing on text nothing was stripped from, so it cannot scar the marks the
-// first wrote; and a stripped, redacted reply never shows a run that origin/main's redaction of
-// the stripped text hides.
+// checkStripped checks a reply's redaction with its quotes taken out (redactStripped):
+//  1. with no quote taken out it is exactly redactCut's;
+//  2. it never shows a run that origin/main's redaction of the stripped text hides;
+//  3. it never shows a run the redaction before stripping hides, with the same quotes taken out.
 func checkStripped(t *testing.T, in string) {
 	t.Helper()
+	in = strings.TrimSpace(in)
 	for _, cut := range []bool{false, true} {
-		once, _ := redactStripped(in, cut, nil)
-		if again, _ := redactStripped(in, cut, func(s string) (string, bool) { return s, true }); again != once {
-			t.Errorf("%q (cut %v): the second pass changes\n %q\n to %q", in, cut, once, again)
+		first := redactCut(in, cut)
+		got, quote := redactStripped(in, cut, true)
+		if !quote {
+			if got != first {
+				t.Errorf("%q (cut %v): no quote taken out, yet\n %q\n is not redactCut's\n %q", in, cut, got, first)
+			}
+			continue
 		}
-	}
-	got := (job{Source: in, Strip: true, Redact: true}).run().Text
-	stripped, _ := stripQuoted(strings.TrimSpace(in))
-	ref := mainRedact(stripped)
-	if more := shownMore(got, ref); len(more) > 0 {
-		t.Errorf("%q:\n got  %q\n main %q\n shows %v", in, got, ref, more)
+		first, _ = stripQuoted(first)
+		if more := shownMore(got, first); len(more) > 0 {
+			t.Errorf("%q (cut %v):\n got   %q\n first %q\n shows %v", in, cut, got, first, more)
+		}
+		if cut {
+			continue
+		}
+		stripped, _ := stripQuoted(in)
+		ref := mainRedact(stripped)
+		if more := shownMore(got, ref); len(more) > 0 {
+			t.Errorf("%q:\n got  %q\n main %q\n shows %v", in, got, ref, more)
+		}
 	}
 }
 
@@ -567,12 +583,26 @@ var strippedSeeds = []string{
 	"Ref 482913\n> earlier words here\nYour code, see above.",
 	"Account 123456789012 [number ••1177]\n> q\nverification code 4829 13",
 	"card 4111 1111 1111 1111\n> x\nOTP: 1234",
-	// A mark the first pass wrote is not a code word for the number before it.
 	"00000 0000A00000000000000000000000000 000000  Code",
-	// The sender's own "[code]" is one, once a long quote between is taken out.
 	"[code]\n> " + strings.Repeat("quoted words ", 5) + "\n482913",
-	"[code] [Code] [cOde] 00000 0000A00000000000000000000000000 000000  Code",
 	"Use the login code.\n\nFrom: Bank <b1234@bank.example>\nSent: Monday, January 5, 2026 9:00 AM\nTo: me@example.test\nSubject: Your code 482913\n\nYour code is 482913.",
+	// A mark longer than the code it hides pushed the next code out of the window.
+	"Code 1234\n> Earlier message about the account in the first few days\nNext one: 567890",
+	"Your code: 4417 or 8812\n> Could you resend it please? It never arrived.\n906513",
+	// A number rule had already joined what origin/main's order reads as codes.
+	"Your code\n> " + strings.Repeat("q", 60) + "\n12345\u00a06789, 482913",
+	// A link mark shortened the text the code rule measured.
+	"Code http://000000A0\"000000A000@0000000A0000 0000",
+	"Code http://000000A0\"000000A000@0000000A0000 0000\n> quoted",
+}
+
+// Here it is 482913 above a quoted "login code" reads [code]: the quote's words count for the
+// reply's numbers, as they did before quotes were taken out.
+func TestStrippedQuoteWordsCount(t *testing.T) {
+	got := (job{Source: strippedSeeds[1], Strip: true, Redact: true}).run().Text
+	if got != "Here it is [code]\r\n\r\n> [quoted text omitted]" {
+		t.Errorf("%q", got)
+	}
 }
 
 func TestRedactAfterStrip(t *testing.T) {
@@ -584,15 +614,148 @@ func TestRedactAfterStrip(t *testing.T) {
 	}
 }
 
-// A body tells the sender's own "[code]" from a mark, so step 2 reads it as a code word; a
-// subject or snippet does not.
-func TestSenderCodeMarkInBody(t *testing.T) {
-	in := "Your [code] 482\u00a0913"
-	if got := (job{Source: in, Redact: true}).run().Text; got != "Your [code] [code]" {
-		t.Errorf("body: %q", got)
+// strippedReply builds a reply from the parts that decide a stripped redaction: code words,
+// codes of 4 to 8 digits, grouped codes split by spaces or no-break spaces, cards, links with
+// queries and user names, a sender's own "[code]", and quotes of 5 to 200 bytes, in any order.
+func strippedReply(r *rand.Rand) string {
+	words := []string{"code", "Code", "your", "verification", "OTP", "pin", "sign-in", "login", "one time",
+		"security", "is", "the", "ref", "order", "and", "use", ":", ",", ".", "-", "(", ")", "$", "[code]",
+		"[Code]", "[number ••1234]", "On Mon, Bob wrote:", "\u00a0", "\u2009", " ", "  "}
+	digits := func(n int) string {
+		b := make([]byte, n)
+		for i := range b {
+			b[i] = byte('0' + r.IntN(10))
+		}
+		return string(b)
 	}
-	if got := redactCut(in, false); got != in {
-		t.Errorf("subject: %q", got)
+	sp := func() string { return []string{" ", "\u00a0", "-", "\u3000"}[r.IntN(4)] }
+	num := func() string {
+		switch r.IntN(9) {
+		case 0, 1, 2:
+			return digits(4 + r.IntN(5))
+		case 3:
+			return digits(3+r.IntN(2)) + sp() + digits(3+r.IntN(2))
+		case 4:
+			return "4111" + sp() + "1111" + sp() + "1111" + sp() + digits(4)
+		case 5:
+			return "https://ex.test/p/" + digits(6) + "?tok=" + digits(8) + "&a=b"
+		case 6:
+			return "https://user:pw" + digits(3) + "@ex.test/x " + digits(6)
+		case 7:
+			return digits(3) + "-" + digits(2) + "-" + digits(4)
+		default:
+			return "2026-12-" + digits(1) + "1 " + digits(2)
+		}
+	}
+	quote := func() string {
+		n := 5 + r.IntN(196)
+		var b strings.Builder
+		for b.Len() < n {
+			b.WriteString("> ")
+			for b.Len() < n && r.IntN(12) > 0 {
+				switch r.IntN(5) {
+				case 0:
+					b.WriteString(num())
+				case 1:
+					b.WriteString(words[r.IntN(len(words))])
+				default:
+					b.WriteString("quoted")
+				}
+				b.WriteByte(' ')
+			}
+			b.WriteByte('\n')
+		}
+		return strings.TrimSuffix(b.String(), "\n")
+	}
+	var lines []string
+	for range 1 + r.IntN(7) {
+		if r.IntN(3) == 0 {
+			lines = append(lines, quote())
+			continue
+		}
+		var parts []string
+		for range 1 + r.IntN(8) {
+			if r.IntN(3) == 0 {
+				parts = append(parts, num())
+			} else {
+				parts = append(parts, words[r.IntN(len(words))])
+			}
+		}
+		lines = append(lines, strings.Join(parts, " "))
+	}
+	if !slices.ContainsFunc(lines, func(l string) bool { return strings.HasPrefix(l, ">") }) {
+		lines = slices.Insert(lines, r.IntN(len(lines)+1), quote())
+	}
+	return strings.Join(lines, "\n")
+}
+
+// strippedReplies is how many generated replies TestRedactAfterStripGenerated checks, split
+// between workers that each draw their own from a fixed seed. Under the race detector, which
+// makes it some ten times slower, it checks a tenth of them.
+const strippedReplies = 300_000
+
+func TestRedactAfterStripGenerated(t *testing.T) {
+	if testing.Short() {
+		t.Skip("300,000 replies")
+	}
+	n := strippedReplies
+	if slow > 1 {
+		n /= 10
+	}
+	defer debug.SetGCPercent(debug.SetGCPercent(800))
+	workers := runtime.GOMAXPROCS(0)
+	var quoted, hidden atomic.Int64
+	var wg sync.WaitGroup
+	for w := range workers {
+		wg.Go(func() {
+			r := rand.New(rand.NewPCG(13, uint64(w)))
+			for i := w; i < n; i += workers {
+				in := strippedReply(r)
+				got, quote := redactStripped(in, false, true)
+				if !quote {
+					t.Errorf("%q: no quote taken out", in)
+					return
+				}
+				quoted.Add(1)
+				first, _ := stripQuoted(redactCut(in, false))
+				if got != first {
+					hidden.Add(1)
+				}
+				stripped, _ := stripQuoted(in)
+				ref := mainRedact(stripped)
+				if more := slices.Concat(shownMore(got, first), shownMore(got, ref)); len(more) > 0 {
+					t.Errorf("%q:\n got   %q\n first %q\n main  %q\n shows %v", in, got, first, ref, more)
+					return
+				}
+			}
+		})
+	}
+	wg.Wait()
+	t.Logf("%d replies, %d with a quote taken out, %d where stripping hid more", n, quoted.Load(), hidden.Load())
+}
+
+// A 512 KiB reply of distinct codes and quotes takes time linear in its size.
+func TestRedactAfterStripCost(t *testing.T) {
+	build := func(n int) string {
+		var b strings.Builder
+		for i := 0; b.Len() < n; i++ {
+			fmt.Fprintf(&b, "code %06d\n> quoted %d\n%07d\n", i, i, i)
+		}
+		return b.String()
+	}
+	took := func(in string) time.Duration {
+		best := time.Hour
+		for range 3 {
+			start := time.Now()
+			redactStripped(in, false, true)
+			best = min(best, time.Since(start))
+		}
+		return best
+	}
+	small, large := took(build(64<<10)), took(build(512<<10))
+	t.Logf("64 KiB %v, 512 KiB %v", small, large)
+	if large > 16*small+20*time.Millisecond {
+		t.Errorf("512 KiB took %v against %v for 64 KiB", large, small)
 	}
 }
 
