@@ -2,7 +2,6 @@ package mailmcp
 
 import (
 	"encoding/json"
-	"fmt"
 	"math/rand/v2"
 	"os"
 	"regexp"
@@ -470,7 +469,7 @@ func TestRedactAssembled(t *testing.T) {
 		}
 		in := b.String()
 		got, ref := redact(in), mainRedact(in)
-		if first := redactNumbers(reURL.ReplaceAllStringFunc(in, redactURL), mainRules, nil); first != ref {
+		if first := redactNumbers(reURL.ReplaceAllStringFunc(in, redactURL), mainRules); first != ref {
 			t.Fatalf("%q: step 1 gives %q, origin/main %q", in, first, ref)
 		}
 		if more := shownMore(got, ref); len(more) > 0 {
@@ -546,119 +545,34 @@ func TestCompoundCodeWordSpaces(t *testing.T) {
 	}
 }
 
-// checkStripped checks a reply's redaction with its quotes taken out (redactStripped):
-//  1. with no quote taken out it is exactly redactCut's;
-//  2. it never shows a run that origin/main's redaction of the stripped text hides;
-//  3. it never shows a run the redaction before stripping hides, with the same quotes taken out.
-func checkStripped(t *testing.T, in string) {
-	t.Helper()
-	in = strings.TrimSpace(in)
-	for _, cut := range []bool{false, true} {
-		first := redactCut(in, cut)
-		got, quote := redactStripped(in, cut, true)
-		if !quote {
-			if got != first {
-				t.Errorf("%q (cut %v): no quote taken out, yet\n %q\n is not redactCut's\n %q", in, cut, got, first)
-			}
-			continue
-		}
-		first, _ = stripQuoted(first)
-		if more := shownMoreStripped(got, first); len(more) > 0 {
-			t.Errorf("%q (cut %v):\n got   %q\n first %q\n shows %v", in, cut, got, first, more)
-		}
-		if cut {
-			continue
-		}
-		stripped, _ := stripQuoted(in)
-		ref := mainRedact(stripped)
-		if more := shownMoreStripped(got, ref); len(more) > 0 {
-			t.Errorf("%q:\n got  %q\n main %q\n shows %v", in, got, ref, more)
-		}
-	}
-}
-
-// shownMoreStripped is shownMore for a stripped reply, whose digit runs hidden by the stripped
-// text's redaction become [code] wherever they stand, inside a word too: "A1111" becomes
-// "A[code]", and "A1111A0" "A[code]A0", which show the runs "A" and "A0" alone. A run glued
-// to such marks is not counted when the other text shows it inside a longer run, with digits
-// next to it on each side where it touches a mark: the digits the mark replaced.
-func shownMoreStripped(got, ref string) []string {
-	more := shownMore(got, ref)
-	if len(more) == 0 {
-		return nil
-	}
-	before := map[string]bool{} // runs with a mark after them
-	for _, m := range reBeforeMark.FindAllStringSubmatch(got, -1) {
-		before[m[1]] = true
-	}
-	after := map[string]bool{} // runs with a mark before them
-	for _, m := range reAfterMark.FindAllStringSubmatch(got, -1) {
-		after[m[1]] = true
-	}
-	digit := func(b byte) bool { return '0' <= b && b <= '9' }
-	runs := reWord.FindAllString(markWords.Replace(ref), -1)
-	split := func(w string) bool {
-		for _, r := range runs {
-			for i := strings.Index(r, w); i >= 0 && len(r) > len(w); {
-				head, tail := r[:i], r[i+len(w):]
-				if (head == "" || after[w] && digit(head[len(head)-1])) && (tail == "" || before[w] && digit(tail[0])) {
-					return true
-				}
-				j := strings.Index(r[i+1:], w)
-				if j < 0 {
-					break
-				}
-				i += 1 + j
-			}
-		}
-		return false
-	}
-	return slices.DeleteFunc(more, split)
-}
-
-var (
-	reBeforeMark = regexp.MustCompile(`([\p{L}\p{N}]+)\[code\]`)
-	reAfterMark  = regexp.MustCompile(`\[code\]([\p{L}\p{N}]+)`)
-)
-
-var strippedSeeds = []string{
-	"Your code:\n> " + strings.Repeat("quoted words ", 5) + "\n482913",
-	"Here it is 482913\r\n\r\n> what's the login code they sent?\r\n> Did the bank text you?",
-	"Ref 482913\n> earlier words here\nYour code, see above.",
-	"Account 123456789012 [number ••1177]\n> q\nverification code 4829 13",
-	"card 4111 1111 1111 1111\n> x\nOTP: 1234",
-	"00000 0000A00000000000000000000000000 000000  Code",
-	"[code]\n> " + strings.Repeat("quoted words ", 5) + "\n482913",
-	"Use the login code.\n\nFrom: Bank <b1234@bank.example>\nSent: Monday, January 5, 2026 9:00 AM\nTo: me@example.test\nSubject: Your code 482913\n\nYour code is 482913.",
-	// A mark longer than the code it hides pushed the next code out of the window.
-	"Code 1234\n> Earlier message about the account in the first few days\nNext one: 567890",
+// stripThenRedactSeeds are the replies whose redaction after a quote was taken out was found
+// wrong while the order was reversed, a sender's own "[code]", and cut replies above a quote.
+var stripThenRedactSeeds = []string{
+	"Here it is 482913\n> what's the login code they sent?",
+	"Code 1234\n> q\nNext one: 567890",
 	"Your code: 4417 or 8812\n> Could you resend it please? It never arrived.\n906513",
-	// A number rule had already joined what origin/main's order reads as codes.
 	"Your code\n> " + strings.Repeat("q", 60) + "\n12345\u00a06789, 482913",
-	// A link mark shortened the text the code rule measured.
-	"Code http://000000A0\"000000A000@0000000A0000 0000",
 	"Code http://000000A0\"000000A000@0000000A0000 0000\n> quoted",
-	// A run hidden inside a word splits it: "A[code]" shows "A", which "A1111" showed.
-	"A1111 1111\n>\nOTP",
-	"Code\n>\n0000A0000 0000",
-	"A1111A0 1111\n>\nOTP",
+	"00000 0000A00000000000000000000000000 000000  Code\n> quoted",
+	"[code] here\n> " + strings.Repeat("quoted words ", 5) + "\n482913",
+	"Ref 2026-12-11 4539 1488 0343 6467\n> old message \uE000",
+	"Sounds good, see you at 3.\n\nOn Mon, Jan 5, 2026 at 9:00 AM Bob <bob@example.test> wrote:\n> " + strings.Repeat("old text ", 30),
+	"Thanks!\n\nFrom: Bob\nSent: Monday\nSubject: Re: plan\n\n" + strings.Repeat("old text ", 30),
+	"> earlier\n\n" + strings.Repeat("new words ", 30) + "your code 4829",
 }
 
-// Here it is 482913 above a quoted "login code" reads [code]: the quote's words count for the
-// reply's numbers, as they did before quotes were taken out.
-func TestStrippedQuoteWordsCount(t *testing.T) {
-	got := (job{Source: strippedSeeds[1], Strip: true, Redact: true}).run().Text
-	if got != "Here it is [code]\r\n\r\n> [quoted text omitted]" {
-		t.Errorf("%q", got)
-	}
-}
-
-func TestRedactAfterStrip(t *testing.T) {
-	for _, in := range slices.Concat(strippedSeeds, redactSeeds, redactShapes(t)) {
-		checkStripped(t, in)
-	}
-	for _, r := range mainHid {
-		checkStripped(t, r.in)
+// With Strip and Redact both set, job.run takes the quotes out and redacts what is left, as
+// origin/main does, and a cut that a quote ending the text holds goes with the quote.
+func TestStripThenRedact(t *testing.T) {
+	for _, in := range slices.Concat(stripThenRedactSeeds, redactSeeds) {
+		for _, cut := range []bool{false, true} {
+			got := job{Source: in, Strip: true, Redact: true, Cut: cut}.run().Text
+			text, bodyCut := bodyText(in, false)
+			s, _ := stripQuoted(text)
+			if want := redactCut(s, (cut || bodyCut) && !endsInQuote(text)); got != want {
+				t.Errorf("%q (cut %v):\n got  %q\n want %q", in, cut, got, want)
+			}
+		}
 	}
 }
 
@@ -737,12 +651,14 @@ func strippedReply(r *rand.Rand) string {
 	return strings.Join(lines, "\n")
 }
 
-// strippedReplies is how many generated replies TestRedactAfterStripGenerated checks, split
+// strippedReplies is how many generated replies TestStripThenRedactAgainstMain checks, split
 // between workers that each draw their own from a fixed seed. Under the race detector, which
 // makes it some ten times slower, it checks a tenth of them.
 const strippedReplies = 300_000
 
-func TestRedactAfterStripGenerated(t *testing.T) {
+// A reply with its quotes taken out never shows a run that origin/main's redaction of the
+// same stripped text hides.
+func TestStripThenRedactAgainstMain(t *testing.T) {
 	if testing.Short() {
 		t.Skip("300,000 replies")
 	}
@@ -752,72 +668,30 @@ func TestRedactAfterStripGenerated(t *testing.T) {
 	}
 	defer debug.SetGCPercent(debug.SetGCPercent(800))
 	workers := runtime.GOMAXPROCS(0)
-	var quoted, hidden atomic.Int64
+	var quoted, differ atomic.Int64
 	var wg sync.WaitGroup
 	for w := range workers {
 		wg.Go(func() {
 			r := rand.New(rand.NewPCG(13, uint64(w)))
 			for i := w; i < n; i += workers {
 				in := strippedReply(r)
-				got, quote := redactStripped(in, false, true)
-				if !quote {
-					t.Errorf("%q: no quote taken out", in)
-					return
+				res := job{Source: in, Strip: true, Redact: true}.run()
+				if res.Quote {
+					quoted.Add(1)
 				}
-				quoted.Add(1)
-				first, _ := stripQuoted(redactCut(in, false))
-				if got != first {
-					hidden.Add(1)
-				}
-				stripped, _ := stripQuoted(in)
+				text, _ := bodyText(in, false)
+				stripped, _ := stripQuoted(text)
 				ref := mainRedact(stripped)
-				if more := slices.Concat(shownMoreStripped(got, first), shownMoreStripped(got, ref)); len(more) > 0 {
-					t.Errorf("%q:\n got   %q\n first %q\n main  %q\n shows %v", in, got, first, ref, more)
+				if res.Text != ref {
+					differ.Add(1)
+				}
+				if more := shownMore(res.Text, ref); len(more) > 0 {
+					t.Errorf("%q:\n got  %q\n main %q\n shows %v", in, res.Text, ref, more)
 					return
 				}
 			}
 		})
 	}
 	wg.Wait()
-	t.Logf("%d replies, %d with a quote taken out, %d where stripping hid more", n, quoted.Load(), hidden.Load())
-}
-
-// A 512 KiB reply of distinct codes and quotes takes time linear in its size.
-func TestRedactAfterStripCost(t *testing.T) {
-	build := func(n int) string {
-		var b strings.Builder
-		for i := 0; b.Len() < n; i++ {
-			fmt.Fprintf(&b, "code %06d\n> quoted %d\n%07d\n", i, i, i)
-		}
-		return b.String()
-	}
-	took := func(in string) time.Duration {
-		best := time.Hour
-		for range 3 {
-			start := time.Now()
-			redactStripped(in, false, true)
-			best = min(best, time.Since(start))
-		}
-		return best
-	}
-	small, large := took(build(64<<10)), took(build(512<<10))
-	t.Logf("64 KiB %v, 512 KiB %v", small, large)
-	if large > 16*small+20*time.Millisecond {
-		t.Errorf("512 KiB took %v against %v for 64 KiB", large, small)
-	}
-}
-
-func FuzzRedactAfterStrip(f *testing.F) {
-	for _, s := range slices.Concat(strippedSeeds, redactSeeds, redactShapes(f)) {
-		f.Add(s)
-	}
-	for _, r := range mainHid {
-		f.Add(r.in)
-	}
-	f.Fuzz(func(t *testing.T, in string) {
-		if len(in) > 16<<10 {
-			return
-		}
-		checkStripped(t, in)
-	})
+	t.Logf("%d replies, %d with a quote taken out, %d that differ from origin/main's", n, quoted.Load(), differ.Load())
 }

@@ -79,36 +79,17 @@ type result struct {
 func (j job) run() result {
 	var r result
 	r.Text, r.Cut = bodyText(j.Source, j.HTML)
-	// Redacting first lets a quote's words count for the reply's numbers, and the cut's end,
-	// trimmed by redactCut, falls in the quoted history when a quote longer than cutReach ends
-	// the text; a shorter one leaves the trim in the reply.
-	if j.Redact {
-		r.Text, r.Quote = redactStripped(r.Text, j.Cut || r.Cut, j.Strip)
-	} else if j.Strip {
+	cut := j.Cut || r.Cut
+	if j.Strip {
+		// The quote that ends a reply goes whole, so the reply above it ends where it was
+		// written, and the cut's end, if any, went with the quote.
+		cut = cut && !endsInQuote(r.Text)
 		r.Text, r.Quote = stripQuoted(r.Text)
 	}
+	if j.Redact {
+		r.Text = redactCut(r.Text, cut)
+	}
 	return r
-}
-
-// redactStripped redacts text, cut or not, and with strip takes its quotes out after. Taking a
-// quote out can bring a code word and a number together ("Your code:", a quoted line,
-// "482913"), which the redaction before it did not see. So when a quote was taken out, the
-// text is also stripped first and redacted, the order origin/main used, and every run of digits
-// a code rule hides there is hidden wherever it stands in the result. No rule runs on text a
-// rule has already redacted.
-func redactStripped(text string, cut, strip bool) (string, bool) {
-	out := redactCut(text, cut)
-	if !strip {
-		return out, false
-	}
-	out, quote := stripQuoted(out)
-	if !quote {
-		return out, false
-	}
-	first, _ := stripQuoted(text)
-	codes := digitRuns{}
-	redactCodesInto(first, codes)
-	return codes.hide(out), true
 }
 
 var conversions slots

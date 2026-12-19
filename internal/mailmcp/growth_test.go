@@ -198,8 +198,10 @@ func measure(body string, html bool) cost {
 // proportion to the body: text at most textGrowth times as long, allocation at most
 // allocGrowth times. Slow, and timing-sensitive, so it runs only with POSTBOX_GROWTH=1; it
 // prints each shape's cost at the 512 KiB the server reads.
-// textGrowth is compose's bound on text, 8 times the body and 64 KiB; allocGrowth is about
-// half again the most a shape allocates.
+// textGrowth is compose's bound on text, 8 times the body and 64 KiB. allocGrowth bounds the
+// bytes a read allocates in total, not its live heap, as a multiple of the body's bytes: at
+// 512 KiB, "open href then p" allocates 205 MB in total with a peak heap of about 32 MB, and
+// 600 times 512 KiB (300 MB) is about half again that total.
 const (
 	textGrowth  = 9
 	allocGrowth = 600

@@ -162,10 +162,8 @@ func TestCutIsData(t *testing.T) {
 	}
 }
 
-// A body is redacted before its quotes are taken out: a quote's words count for the reply's
-// numbers, and the cut's handling trims inside the quoted history, so a reply above a quote
-// longer than cutReach that reaches the cut comes back whole. A shorter quote leaves the trim in
-// the attribution or the reply. When the reply's own text reaches the cut, the cut's handling
+// A reply above a quote that reaches the cut comes back whole: the cut's end went with the
+// quote, however short the quote. When the reply's own text reaches the cut, the cut's handling
 // applies to it.
 func TestCutReplyAboveQuote(t *testing.T) {
 	body := "Sounds good, see you at 3.\n\nOn Mon, Jan 5, 2026 at 9:00 AM Bob <bob@example.test> wrote:\n> " + strings.Repeat("old text ", 30)
@@ -175,7 +173,7 @@ func TestCutReplyAboveQuote(t *testing.T) {
 		t.Errorf("cut %q, whole %q", cut.Text, whole.Text)
 	}
 	short := "Thanks, let's go ahead and schedule it for Tuesday.\n\nOn Mon, Jan 5, 2026 at 9:00 AM Bob <bob@example.test> wrote:\n> " + strings.Repeat("q", 150)
-	if r := (job{Source: short, Strip: true, Redact: true, Cut: true}).run(); r.Text != "Thanks, let's go ahead and schedule it for Tuesday.\n\nOn Mon, Jan 5, 2026 a" || r.Quote {
+	if r := (job{Source: short, Strip: true, Redact: true, Cut: true}).run(); r.Text != "Thanks, let's go ahead and schedule it for Tuesday.\n\n"+quoteOmitted || !r.Quote {
 		t.Errorf("short quote: %q, quote %v", r.Text, r.Quote)
 	}
 	outlook := "Thanks!\n\nFrom: Bob\nSent: Monday\nSubject: Re: plan\n\n" + strings.Repeat("old text ", 30)
@@ -186,35 +184,16 @@ func TestCutReplyAboveQuote(t *testing.T) {
 	if r := (job{Source: own, Strip: true, Redact: true, Cut: true}).run(); strings.Contains(r.Text, "4829") || !strings.Contains(r.Text, "new words") {
 		t.Errorf("reply reaching the cut: %q", r.Text)
 	}
-	// The code word is in the quote.
+	// A code word only the quote holds does not count for the reply's numbers, as on
+	// origin/main (open question 11 of the spec).
 	asked := "Here it is 482913\r\n\r\n> what's the login code they sent?\r\n> Did the bank text you?"
-	if r := (job{Source: asked, Strip: true, Redact: true}).run(); strings.Contains(r.Text, "4829") || !strings.HasPrefix(r.Text, "Here it is [code]") || !r.Quote {
+	if r := (job{Source: asked, Strip: true, Redact: true}).run(); r.Text != "Here it is 482913\r\n\r\n"+quoteOmitted || !r.Quote {
 		t.Errorf("code word in the quote: %q", r.Text)
 	}
 	// Stripping the quote brings the code word and the number together.
 	joined := "Your code:\n> " + strings.Repeat("quoted words ", 5) + "\n482913"
 	if r := (job{Source: joined, Strip: true, Redact: true}).run(); strings.Contains(r.Text, "4829") || !r.Quote {
 		t.Errorf("code after a stripped quote: %q", r.Text)
-	}
-	// The text goes on after the quote the cut fell in.
-	src := "Ref 482913\n> earlier words here\nYour code, see above."
-	at := strings.Index(src, "words")
-	if r := (job{Source: src[:at], Strip: true, Redact: true, Cut: true}).run(); strings.Contains(r.Text, "4829") {
-		t.Errorf("cut inside a quote: %q", r.Text)
-	}
-}
-
-// Quotes are still found in redacted text: an attribution whose date, time and address hold
-// digits near a code word, and Outlook's header block.
-func TestStripRedacted(t *testing.T) {
-	for in, want := range map[string]string{
-		"Your sign-in code is in the app.\n\nOn Mon, Jan 5, 2026 at 09:00, Bank Codes <codes1234@bank.example> wrote:\n> Your code is 482913\n":                                 "Your sign-in code is in the app.\n\n" + quoteOmitted,
-		"Your verification code is attached.\n\nOn 2026-01-05 09:00, Bank <codes@bank.example> wrote:\n> code 482913\n":                                                         "Your verification code is attached.\n\n" + quoteOmitted,
-		"Use the login code.\n\nFrom: Bank <b1234@bank.example>\nSent: Monday, January 5, 2026 9:00 AM\nTo: me@example.test\nSubject: Your code 482913\n\nYour code is 482913.": "Use the login code.",
-	} {
-		if r := (job{Source: in, Strip: true, Redact: true}).run(); r.Text != want {
-			t.Errorf("%q:\n got %q\nwant %q", in, r.Text, want)
-		}
 	}
 }
 
