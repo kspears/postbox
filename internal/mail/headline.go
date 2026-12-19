@@ -6,6 +6,7 @@ import (
 	"maps"
 	"mime"
 	netmail "net/mail"
+	"slices"
 	"strings"
 	"time"
 
@@ -130,29 +131,36 @@ func headerPart(offset, size int64, names ...string) *imap.FetchItemBodySection 
 	}
 }
 
-// stamps fetches the flags, arrival and header length of uids in the open folder. A UID that is
-// gone is left out.
+// stampChunk is how many UIDs one command names at most where a call can name any number:
+// sorted, a thousand UIDs fit the server's 64 KiB line, and what a fetch of them holds is
+// bounded.
+const stampChunk = 1000
+
+// stamps fetches the flags, arrival and header length of uids in the open folder, stampChunk
+// at a time, keeping only the stamps. A UID that is gone is left out.
 func (c *Conn) stamps(uids []imap.UID) (map[imap.UID]stamp, error) {
 	probes := make([]*imap.FetchItemBodySection, len(headerSteps))
 	for i, n := range headerSteps {
 		probes[i] = headerPart(n, 1)
 	}
-	bufs, err := c.Fetch(imap.UIDSetNum(uids...), &imap.FetchOptions{
-		UID: true, Flags: true, InternalDate: true, RFC822Size: true, BodySection: probes,
-	}).Collect()
-	if err != nil {
-		return nil, err
-	}
-	out := make(map[imap.UID]stamp, len(bufs))
-	for _, b := range bufs {
-		s := stamp{flags: b.Flags, arrived: b.InternalDate, header: maxFilteredHeader + 1, size: b.RFC822Size}
-		for i, p := range probes {
-			if len(b.FindBodySection(p)) == 0 {
-				s.header = headerSteps[i]
-				break
-			}
+	out := make(map[imap.UID]stamp, len(uids))
+	for chunk := range slices.Chunk(slices.Compact(slices.Sorted(slices.Values(uids))), stampChunk) {
+		bufs, err := c.Fetch(imap.UIDSetNum(chunk...), &imap.FetchOptions{
+			UID: true, Flags: true, InternalDate: true, RFC822Size: true, BodySection: probes,
+		}).Collect()
+		if err != nil {
+			return nil, err
 		}
-		out[b.UID] = s
+		for _, b := range bufs {
+			s := stamp{flags: b.Flags, arrived: b.InternalDate, header: maxFilteredHeader + 1, size: b.RFC822Size}
+			for i, p := range probes {
+				if len(b.FindBodySection(p)) == 0 {
+					s.header = headerSteps[i]
+					break
+				}
+			}
+			out[b.UID] = s
+		}
 	}
 	return out, nil
 }

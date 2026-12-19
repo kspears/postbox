@@ -163,33 +163,29 @@ func (c *Conn) Headers(folder string, uids []imap.UID, names ...string) (map[ima
 // have their fields held at once.
 func (c *Conn) fields(uids []imap.UID, names []string, each func(imap.UID, textproto.MIMEHeader)) error {
 	uids = slices.Compact(slices.Sorted(slices.Values(uids)))
-	// The lengths are asked for a thousand at a time, so no command names more UIDs than fit
-	// the server's line.
-	for chunk := range slices.Chunk(uids, 1000) {
-		stamps, err := c.stamps(chunk)
-		if err != nil {
+	stamps, err := c.stamps(uids)
+	if err != nil {
+		return err
+	}
+	var safe []imap.UID
+	for _, uid := range uids {
+		if s, ok := stamps[uid]; ok && s.header <= maxFilteredHeader {
+			safe = append(safe, uid)
+		}
+	}
+	cost := func(uid imap.UID) int64 { return min(stamps[uid].header, maxEnvelopeBytes) }
+	var batch []imap.UID
+	var weight int64
+	for i, uid := range safe {
+		batch = append(batch, uid)
+		weight += cost(uid)
+		if i+1 < len(safe) && len(batch) < maxBatch && weight+cost(safe[i+1]) <= envelopeBudget {
+			continue
+		}
+		if err := c.fieldBatch(batch, weight, names, each); err != nil {
 			return err
 		}
-		var safe []imap.UID
-		for _, uid := range chunk {
-			if s, ok := stamps[uid]; ok && s.header <= maxFilteredHeader {
-				safe = append(safe, uid)
-			}
-		}
-		cost := func(uid imap.UID) int64 { return min(stamps[uid].header, maxEnvelopeBytes) }
-		var batch []imap.UID
-		var weight int64
-		for i, uid := range safe {
-			batch = append(batch, uid)
-			weight += cost(uid)
-			if i+1 < len(safe) && len(batch) < maxBatch && weight+cost(safe[i+1]) <= envelopeBudget {
-				continue
-			}
-			if err := c.fieldBatch(batch, weight, names, each); err != nil {
-				return err
-			}
-			batch, weight = batch[:0], 0
-		}
+		batch, weight = batch[:0], 0
 	}
 	return nil
 }

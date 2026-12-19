@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -477,12 +478,29 @@ func TestNewestHits(t *testing.T) {
 		uids[i] = imap.UID(i + 1)
 	}
 	r := newestHits(uids)
-	if r.found != 5000 || len(r.newest) != maxReplyHits || cap(r.newest) != maxReplyHits || r.newest[0] != 5000 || r.newest[maxReplyHits-1] != 4001 {
-		t.Errorf("found %d, kept %d (cap %d), %d to %d", r.found, len(r.newest), cap(r.newest), r.newest[0], r.newest[len(r.newest)-1])
+	if r.found != 5000 || len(r.newest) != maxReplyHits || r.newest[0] != 5000 || r.newest[maxReplyHits-1] != 4001 {
+		t.Errorf("found %d, kept %d, %d to %d", r.found, len(r.newest), r.newest[0], r.newest[len(r.newest)-1])
 	}
 	if uids[0] != 1 {
 		t.Error("the server's answer was changed")
 	}
+	// What is kept holds no more memory than its own hits: of 4,000,000 hits (16 MB, and as
+	// much again sorted), what stays reachable is about 4 KB.
+	big := make([]imap.UID, 4_000_000)
+	for i := range big {
+		big[i] = imap.UID(i + 1)
+	}
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	kept := newestHits(big)
+	big = nil
+	runtime.GC()
+	runtime.ReadMemStats(&after)
+	if grown := int64(after.HeapAlloc) - int64(before.HeapAlloc) + 16_000_000; grown > 1<<20 {
+		t.Errorf("keeping %d hits holds %d bytes", len(kept.newest), grown)
+	}
+	runtime.KeepAlive(kept)
 }
 
 // A panic while a batch of reply hits is read gives its weight back.
@@ -515,4 +533,40 @@ func TestReplyReadingReleased(t *testing.T) {
 		t.Fatal("a panic kept reply reading's weight")
 	}
 	headerReading.Release(maxHeaderReading)
+}
+
+// A page whose threads hold thousands of scattered UIDs, and a conversation of thousands, are
+// read a thousand UIDs a command at most, so no command passes the server's line and the
+// arrival dates and header lengths are not held for all of them at once.
+func TestHugeThreads(t *testing.T) {
+	msgs := map[imap.UID]fakeMsg{}
+	var thread []imap.UID
+	for i := range 5000 {
+		u := imap.UID(100_000_000 + 2*i)
+		msgs[u] = plainMsg("Hi", fmt.Sprintf("h%d@example.test", i), []person{{"Alice", "alice"}}, nil)
+		thread = append(thread, u)
+	}
+	most := func(s *headerServer) int {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		n := 0
+		for _, l := range s.log {
+			n = max(n, len(l.uids))
+		}
+		return n
+	}
+	s := newHeaderServer(t, msgs)
+	if convs := s.summarise(t, [][]imap.UID{thread}); len(convs) != 1 || most(s) > 1000 {
+		t.Errorf("summarise: %d conversations, %d UIDs in one FETCH", len(convs), most(s))
+	}
+	s = newMailServer(t, msgs, map[imap.UID]fakeMsg{})
+	var got []Message
+	var left int
+	err := s.pool.Do(context.Background(), acct("pw"), func(c *Conn) (err error) {
+		got, left, err = c.Conversation("INBOX", thread[0], "Sent", 100)
+		return err
+	})
+	if err != nil || len(got) != 100 || left != 4900 || most(s) > 1000 {
+		t.Errorf("conversation: %v, %d messages, %d left, %d UIDs in one FETCH", err, len(got), left, most(s))
+	}
 }

@@ -177,7 +177,7 @@ func newestHits(uids []imap.UID) replyResult {
 	sorted := slices.Clone(uids)
 	slices.Sort(sorted)
 	slices.Reverse(sorted)
-	return replyResult{found: len(uids), newest: slices.Clip(sorted[:min(len(sorted), maxReplyHits)])}
+	return replyResult{found: len(uids), newest: slices.Clone(sorted[:min(len(sorted), maxReplyHits)])}
 }
 
 // answering returns the messages of the folder sent, opened read-only, whose fields (In-Reply-To,

@@ -229,17 +229,27 @@ func (c *Conn) Conversation(folder string, id imap.UID, sent string, limit int) 
 // newest returns the limit of uids, in the open folder, that arrived last, and how many of
 // the rest are still there.
 func (c *Conn) newest(uids []imap.UID, limit int) ([]imap.UID, int, error) {
-	bufs, err := c.Fetch(imap.UIDSetNum(uids...), &imap.FetchOptions{UID: true, InternalDate: true}).Collect()
-	if err != nil {
-		return nil, 0, err
+	type arrival struct {
+		uid     imap.UID
+		arrived time.Time
 	}
-	slices.SortFunc(bufs, func(a, b *imapclient.FetchMessageBuffer) int {
-		return cmp.Or(a.InternalDate.Compare(b.InternalDate), cmp.Compare(a.UID, b.UID))
+	var all []arrival
+	for chunk := range slices.Chunk(slices.Compact(slices.Sorted(slices.Values(uids))), stampChunk) {
+		bufs, err := c.Fetch(imap.UIDSetNum(chunk...), &imap.FetchOptions{UID: true, InternalDate: true}).Collect()
+		if err != nil {
+			return nil, 0, err
+		}
+		for _, b := range bufs {
+			all = append(all, arrival{b.UID, b.InternalDate})
+		}
+	}
+	slices.SortFunc(all, func(a, b arrival) int {
+		return cmp.Or(a.arrived.Compare(b.arrived), cmp.Compare(a.uid, b.uid))
 	})
-	left := max(0, len(bufs)-limit)
+	left := max(0, len(all)-limit)
 	out := make([]imap.UID, 0, limit)
-	for _, b := range bufs[left:] {
-		out = append(out, b.UID)
+	for _, a := range all[left:] {
+		out = append(out, a.uid)
 	}
 	return out, left, nil
 }
