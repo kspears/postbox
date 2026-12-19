@@ -172,3 +172,26 @@ func TestPeopleMore(t *testing.T) {
 		}
 	}
 }
+
+// A logged subject is cut at white space, so the cut splits no link or number that activity
+// would then fail to redact.
+func TestLoggedSubjectCutAtSpace(t *testing.T) {
+	link := "https://user:hunterpw@login.example/reset/a8f3k2m9x7q4w1z6b5n0"
+	// The limit falls inside the password, before its "@".
+	pad := strings.Repeat("x", maxHeaderSubject-len("Reset  https://user:hunter"))
+	m := pbmail.Message{Subject: "Reset " + pad + " " + link + " now"}
+	e := newEntry(time.Now(), actMoved)
+	e.describe(m)
+	d := compose.NewDraft(compose.Person{Email: "me@example.test"})
+	d.Subject = m.Subject
+	f := newEntry(time.Now(), actDraftSaved)
+	f.describeDraft(d)
+	for _, s := range []string{e.Subject, f.Subject} {
+		if want := "Reset " + pad + " " + cutMark; s != want {
+			t.Errorf("subject cut to %q", s[len(s)-40:])
+		}
+		if out := subjectOut(s); strings.Contains(out, "hunter") {
+			t.Errorf("activity shows %q", out[len(out)-40:])
+		}
+	}
+}
