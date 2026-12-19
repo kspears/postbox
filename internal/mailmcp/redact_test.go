@@ -522,3 +522,21 @@ func TestRedactLinksTime(t *testing.T) {
 		}
 	}
 }
+
+// Step two's compound code words take its space class, as its numbers do; step one's are
+// origin/main's.
+func TestCompoundCodeWordSpaces(t *testing.T) {
+	for _, in := range []string{
+		"Your one\u00a0time password is 482913",
+		"Your two\u2009factor code: 482913",
+		"Sign\u00a0in with 482913",
+		"Log\u202fin using 482913",
+	} {
+		if got := redact(in); strings.Contains(got, "482913") {
+			t.Errorf("%q: %q", in, got)
+		}
+	}
+	if mainRules.codeWord.String() != mainReCodeWord.String() {
+		t.Errorf("step one's code words changed: %s", mainRules.codeWord)
+	}
+}

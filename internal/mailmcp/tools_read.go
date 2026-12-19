@@ -138,17 +138,8 @@ const (
 )
 
 // clip cuts v to at most limit characters, on a character boundary, ending it in cutMark when
-// anything was cut.
-func clip(v string, limit int) string {
-	n := 0
-	for i := range v {
-		if n == limit {
-			return v[:i] + cutMark
-		}
-		n++
-	}
-	return v
-}
+// anything was cut, as clipCut does: every display cut goes through clipCut.
+func clip(v string, limit int) string { return clipCut(v, false, limit, cutMark) }
 
 // peopleOut is a list of people for a result: the first maxPeople, each cut, and then one
 // with no address saying how many more there were.

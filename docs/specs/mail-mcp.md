@@ -574,7 +574,9 @@ shows what the redaction before this server's hardening hid in the same text:
    space, `<`, `>`, a quote, a parenthesis or a bracket.
 2. The code, card, SSN and number rules again over what step 1 wrote, reading any Unicode
    space separator (a no-break space, a thin space, an ideographic space) as a space, so
-   `4111\u00a01111\u00a01111\u00a01111` becomes `[card ••1111]`. A mark step 1 wrote is never
+   `4111\u00a01111\u00a01111\u00a01111` becomes `[card ••1111]`, and in the compound code words
+   (`one time`, `two factor`, `sign in`, `log in`), so `one\u00a0time password` names a code.
+   A mark step 1 wrote is never
    reopened. This step masks only a number that is whole words, with no letter or digit of any
    script glued to it, and keeps the last four digits in its mark only when they are a group
    of their own (`[number]` otherwise), so it writes no word the text did not show.

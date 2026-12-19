@@ -38,6 +38,8 @@ func redact(s string) string {
 // numberRules are the patterns the number, card, SSN and code rules find with.
 type numberRules struct {
 	date, digits, code, notSecret, notSecretAll *regexp.Regexp
+	// codeWord finds a word that names a one-time code.
+	codeWord *regexp.Regexp
 	// wholeWords masks only a number that is whole words of the text, with no letter or digit
 	// of any script glued to either end, and keeps its last four digits in the mark only when
 	// they are a group of their own. So the step writes no word the text did not show, and
@@ -127,8 +129,6 @@ var (
 	reRun  = regexp.MustCompile(`^(?:\[(?:card|number) ••\d{4}\]|[^\s<>])*`)
 	reUser = regexp.MustCompile(`//[^/]*@`)
 	reSSN  = regexp.MustCompile(`\b\d{3}-\d{2}-\d{4}\b`)
-	// reCodeWord finds a word that names a one-time code.
-	reCodeWord = regexp.MustCompile(`(?i)\b(?:code|codes|otp|passcode|pin|verification|verify|one[- ]time|2fa|mfa|two[- ]factor|security|sign[- ]in|login|log[- ]in|authenticat\w*)\b`)
 )
 
 // mainRules are origin/main's: a space is U+0020. spaceRules are the same with any Unicode space
@@ -151,6 +151,8 @@ var (
 //     led by a currency sign or written with thousands or one or two decimals. Codes joined by a
 //     comma or a dot ("12345678,23456789") are none of these. notSecretAll matches a whole
 //     string that notSecret would find.
+//   - codeWord finds a word that names a one-time code; sp separates the parts of a compound
+//     word ("one time").
 func newNumberRules(sp string, wholeWords bool) numberRules {
 	notSecret := `(?:\b(?:1[` + sp + `.-])?\d{3}[` + sp + `.-]|\(\d{3}\)[` + sp + `]?)\d{3}[` + sp + `.-]\d{4}\b` +
 		`|\b\d{5}-\d{4}\b` +
@@ -164,7 +166,9 @@ func newNumberRules(sp string, wholeWords bool) numberRules {
 		code:         regexp.MustCompile(`\b(?:\d{4,8}|\d{3,4}[` + sp + `-]\d{3,4})\b`),
 		notSecret:    regexp.MustCompile(notSecret),
 		notSecretAll: regexp.MustCompile(`^(?:` + notSecret + `)$`),
-		wholeWords:   wholeWords,
+		codeWord: regexp.MustCompile(`(?i)\b(?:code|codes|otp|passcode|pin|verification|verify|one[-` + sp + `]time|2fa|mfa|` +
+			`two[-` + sp + `]factor|security|sign[-` + sp + `]in|login|log[-` + sp + `]in|authenticat\w*)\b`),
+		wholeWords: wholeWords,
 	}
 }
 
@@ -184,7 +188,7 @@ const codeWindow = 40
 // The code words, kept numbers and short numbers are each found in order and do not overlap,
 // so one pass over all three decides every number: the work grows with the text's length.
 func redactCodes(s string, r numberRules) string {
-	words := reCodeWord.FindAllStringIndex(s, -1)
+	words := r.codeWord.FindAllStringIndex(s, -1)
 	if r.wholeWords {
 		// The word of a [code] mark an earlier step wrote names no code; any other word in
 		// brackets is the sender's and does.

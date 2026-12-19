@@ -265,3 +265,24 @@ func TestClipCutEnd(t *testing.T) {
 		t.Errorf("cut: %q", got)
 	}
 }
+
+// Every display cut ends its cut mark straight after a word and never splits a mark: a
+// subject, a name, a log entry's fields, as a snippet.
+func TestClipDisplayCuts(t *testing.T) {
+	pre := strings.Repeat("a", maxHeaderSubject-6)
+	for in, want := range map[string]string{
+		pre + "Card 4111 1111 1111 1111": pre + "Card" + cutMark,
+		pre + " code 482913 here":        pre + " code" + cutMark,
+		pre + "word   and more":          pre + "word" + cutMark,
+	} {
+		if got := subjectOut(in, false); got != want {
+			t.Errorf("subject %q:\n got %q\nwant %q", in[len(pre):], got, want)
+		}
+		if got := logSubject(in, false); got != want {
+			t.Errorf("log %q:\n got %q\nwant %q", in[len(pre):], got, want)
+		}
+	}
+	if got := clip(strings.Repeat("b", maxName-2)+"  c", maxName); got != strings.Repeat("b", maxName-2)+cutMark {
+		t.Errorf("name: %q", got)
+	}
+}
