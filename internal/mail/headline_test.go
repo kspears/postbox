@@ -880,8 +880,14 @@ func TestSummariseExpunged(t *testing.T) {
 		m.gone = true
 		msgs[u] = m
 	}
+	// 7 was expunged before its flags were read: the thread still names it.
+	msgs[8] = plainMsg("Subject 8", "8@example.test", []person{{"Alice", "alice"}}, nil)
 	s := newHeaderServer(t, msgs)
-	convs := s.summarise(t, [][]imap.UID{{1, 2, 3}, {4}, {5, 6}})
+	convs := s.summarise(t, [][]imap.UID{{1, 2, 3}, {4}, {5, 6}, {7, 8}})
+	if len(convs) != 3 || convs[2].ID != 8 || fmt.Sprint(convs[2].UIDs) != "[8]" {
+		t.Errorf("thread of 7 and 8: %+v", convs[len(convs)-1])
+	}
+	convs = convs[:min(len(convs), 2)]
 	if len(convs) != 2 {
 		t.Fatalf("%d conversations: %+v", len(convs), convs)
 	}
@@ -925,3 +931,4 @@ func TestConversationNewest(t *testing.T) {
 		}
 	}
 }
+

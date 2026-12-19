@@ -193,7 +193,8 @@ func (c *Conn) summarise(threads [][]imap.UID) ([]Conversation, error) {
 		slices.SortFunc(found, func(a, b imap.UID) int {
 			return cmp.Or(stamps[a].arrived.Compare(stamps[b].arrived), cmp.Compare(a, b))
 		})
-		conv := Conversation{ID: slices.Min(t), UIDs: found, Count: len(found), Participants: []Person{}, Flags: map[imap.UID][]imap.Flag{}}
+		// The id names a message still there, as below, so the conversation can be opened by it.
+		conv := Conversation{ID: slices.Min(found), UIDs: found, Count: len(found), Participants: []Person{}, Flags: map[imap.UID][]imap.Flag{}}
 		for _, uid := range found {
 			owner[uid] = len(convs)
 			flags := stamps[uid].flags
