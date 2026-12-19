@@ -159,11 +159,31 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	sess := &session{mailbox: mailbox, password: password, caller: caller, done: r.Context().Done()}
-	if outcome := h.signIn(r.Context(), sess); outcome != "" {
+	pair := h.throttle.pair(mailbox, password)
+	a, ok := h.throttle.admit(mailbox, caller, pair)
+	if !ok {
+		h.logf(caller, mailbox, "sign-in", "blocked")
+		plain(w, http.StatusTooManyRequests, msgThrottled)
+		return
+	}
+	// A pair already known to be good is counted before it waits for a connection in pool.Do,
+	// so its holder cannot pile up requests, and connections under the server's cap, waiting
+	// there. Any other pair is held by the throttle's own limits until it signs in, and counted
+	// only then, so a wrong password cannot use up the owner's requests.
+	var release func()
+	if a.good {
+		if release, ok = h.inFlight.start(mailbox); !ok {
+			h.logf(caller, mailbox, "request", "too many at once")
+			plain(w, http.StatusTooManyRequests, msgBusy)
+			return
+		}
+	}
+	if outcome := h.signIn(r.Context(), sess, a); outcome != "" {
+		if release != nil {
+			release()
+		}
 		h.logf(caller, mailbox, "sign-in", outcome)
 		switch outcome {
-		case "blocked":
-			plain(w, http.StatusTooManyRequests, msgThrottled)
 		case "refused":
 			plain(w, http.StatusUnauthorized, msgRefused)
 		default:
@@ -171,12 +191,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	// Counted once signed in, so a wrong password cannot use up the owner's requests.
-	release, ok := h.inFlight.start(mailbox)
-	if !ok {
-		h.logf(caller, mailbox, "request", "too many at once")
-		plain(w, http.StatusTooManyRequests, msgBusy)
-		return
+	if release == nil {
+		if release, ok = h.inFlight.start(mailbox); !ok {
+			h.logf(caller, mailbox, "request", "too many at once")
+			plain(w, http.StatusTooManyRequests, msgBusy)
+			return
+		}
 	}
 	defer release()
 	// The body is read only now, so a signed-in caller holds at most maxInFlight connections
@@ -203,13 +223,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 // signIn makes sure the pool holds a working login for the session's pair, logging in when it
-// holds none. The result is empty on success, otherwise "blocked", "refused" or "unreachable".
-func (h *Handler) signIn(ctx context.Context, s *session) string {
-	pair := h.throttle.pair(s.mailbox, s.password)
-	a, ok := h.throttle.admit(s.mailbox, s.caller, pair)
-	if !ok {
-		return "blocked"
-	}
+// holds none, for an attempt the throttle admitted. The result is empty on success, otherwise
+// "refused" or "unreachable".
+func (h *Handler) signIn(ctx context.Context, s *session, a *attempt) string {
 	// Apart from the request, so a caller that gives up before dovecot answers is still
 	// counted: dovecot received the login either way. Pool.Do bounds how long it waits.
 	err := h.pool.Do(context.WithoutCancel(ctx), s.account(), func(c *pbmail.Conn) error {

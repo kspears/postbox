@@ -240,8 +240,16 @@ All new:
   batches are not accepted." The SDK would otherwise run a batch's calls at once whenever the
   request names no protocol version or one older than 2025-06-18, past the limit below.
 - A signed-in mailbox has at most 4 requests in progress at once. Another is HTTP 429 with the
-  body "Too many requests at once for this mailbox. Try again when one has finished." It is
-  counted only after sign-in, so a wrong password cannot use up the owner's requests.
+  body "Too many requests at once for this mailbox. Try again when one has finished." A
+  request whose mailbox and password have already signed in since the server started is
+  counted before it waits for one of that pair's two IMAP connections, so the fifth is refused
+  at once instead of waiting up to 30 seconds and holding a connection under the cap below.
+  Any other request is counted only after it signs in, so a wrong password cannot use up the
+  owner's requests. A password revoked after it signed in is still taken as good while the
+  pool's connections from before keep working (dovecot keeps them after a password change), at
+  most 10 minutes, the age at which a connection is logged in afresh; that login is refused,
+  the request's place is given back, it is HTTP 401, and the pair counts as a failed sign-in
+  and waits under the throttle from then on, uncounted.
 - At most 1,024 connections are open at once; another waits to be accepted until one closes.
   An idle or header-only connection costs about 20 KB, so they hold about 20 MB of the 256 MB
   container, far above the proxy's pool of idle connections and the requests in progress that

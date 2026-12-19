@@ -2,18 +2,25 @@ package mailmcp
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/emersion/go-imap/v2"
 
 	"github.com/kspears/postbox/internal/clock"
+	pbmail "github.com/kspears/postbox/internal/mail"
+	"github.com/kspears/postbox/internal/mail/mailtest"
 )
 
 // Every free-text argument is refused past its cap before any work that grows with its length:
@@ -213,5 +220,111 @@ func TestFolderRefused(t *testing.T) {
 	other := errors.New("connection reset")
 	if folderRefused("Bills", other) != other || folderRefused("Bills", nil) != nil {
 		t.Error("an error that is not a refusal changed")
+	}
+}
+
+// A pair the throttle already knows is good is counted before it waits for an IMAP connection,
+// so a password holder that keeps its own connections busy cannot pile up requests waiting in
+// pool.Do: past the mailbox's cap they are refused at once.
+func TestKnownPairCountedBeforeWaiting(t *testing.T) {
+	srv, _ := testHandler(t)
+	h := srv.Config.Handler.(*Handler)
+	if status, _ := post(t, srv.URL+"/mcp/a@example.test", "Bearer "+goodPW); status != http.StatusOK {
+		t.Fatalf("sign-in: %d", status)
+	}
+	hold, held := make(chan struct{}), make(chan struct{})
+	var wg sync.WaitGroup
+	for range 2 {
+		wg.Go(func() {
+			h.pool.Do(context.Background(), pbmail.Account{Name: "a@example.test", Password: goodPW}, func(*pbmail.Conn) error {
+				held <- struct{}{}
+				<-hold
+				return nil
+			})
+		})
+	}
+	<-held
+	<-held
+	defer wg.Wait()
+	defer close(hold)
+	client := &http.Client{Timeout: 5 * time.Second}
+	send := func() (int, time.Duration) {
+		req, _ := http.NewRequest(http.MethodPost, srv.URL+"/mcp/a@example.test", strings.NewReader(initialize))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		req.Header.Set("Authorization", "Bearer "+goodPW)
+		start := time.Now()
+		resp, err := client.Do(req)
+		if err != nil {
+			return 0, time.Since(start)
+		}
+		resp.Body.Close()
+		return resp.StatusCode, time.Since(start)
+	}
+
+	// Both connections held by requests of the mailbox's own: its four places are taken.
+	for range maxInFlight {
+		release, _ := h.inFlight.start("a@example.test")
+		defer release()
+	}
+	var refused, slow atomic.Int32
+	var reqs sync.WaitGroup
+	for range 100 {
+		reqs.Go(func() {
+			status, took := send()
+			if status == http.StatusTooManyRequests {
+				refused.Add(1)
+			}
+			if took > time.Second {
+				slow.Add(1)
+			}
+		})
+	}
+	reqs.Wait()
+	if refused.Load() != 100 || slow.Load() != 0 {
+		t.Errorf("of 100 requests past the cap, %d refused with 429 and %d took over a second", refused.Load(), slow.Load())
+	}
+}
+
+// A pair known to be good whose password has since been revoked is counted while it signs in
+// again; once the mail server refuses it, its place is given back, it loses its standing, and
+// its later requests wait under the throttle, uncounted, like any wrong password.
+func TestRevokedKnownPair(t *testing.T) {
+	var revoked atomic.Bool
+	addr := mailtest.Listen(t, "* OK ready\r\n", func(tag, verb, line string) (string, bool) {
+		switch verb {
+		case "LOGIN":
+			if revoked.Load() {
+				return tag + " NO [AUTHENTICATIONFAILED] no\r\n", false
+			}
+			return tag + " OK logged in\r\n", false
+		case "LOGOUT":
+			return "* BYE\r\n" + tag + " OK\r\n", true
+		}
+		return tag + " OK\r\n", false
+	})
+	clk := &clock.Clock{}
+	server := &pbmail.Server{IMAPAddr: addr, TLS: &tls.Config{InsecureSkipVerify: true}}
+	pool := pbmail.NewPairPool(t.Context(), server, clk.Now, "postbox-mcp")
+	h := NewHandler(t.Context(), Config{Folder: DefaultFolder}, pool, clk)
+	srv := httptest.NewServer(h)
+	t.Cleanup(srv.Close)
+
+	if status, _ := post(t, srv.URL+"/mcp/a@example.test", "Bearer "+goodPW); status != http.StatusOK {
+		t.Fatalf("sign-in: %d", status)
+	}
+	revoked.Store(true)
+	clk.Advance(11 * time.Minute) // past the pool's maxAge: the next request logs in afresh
+	if status, body := post(t, srv.URL+"/mcp/a@example.test", "Bearer "+goodPW); status != http.StatusUnauthorized || body != msgRefused {
+		t.Errorf("revoked: %d %q", status, body)
+	}
+	h.inFlight.mu.Lock()
+	left := len(h.inFlight.n)
+	h.inFlight.mu.Unlock()
+	if left != 0 {
+		t.Errorf("the refused request kept its place: %v", h.inFlight.n)
+	}
+	if a, ok := h.throttle.admit("a@example.test", netip.Addr{}, h.throttle.pair("a@example.test", goodPW)); !ok || a.good {
+		t.Errorf("the revoked pair is still known good (admitted %v)", ok)
 	}
 }
