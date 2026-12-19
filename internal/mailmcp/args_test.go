@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -351,17 +352,27 @@ func TestDroppedWriteHoldsItsPlace(t *testing.T) {
 	before := runtime.NumGoroutine()
 	call := fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"save_draft","arguments":{"to":["b@example.test"],"subject":"s","body":%q}}}`,
 		strings.Repeat("\U0001F600", maxDraftBody))
-	var refused atomic.Int32
+	// A refusal closes the connection before the body is read, so a client still sending its
+	// body may see the connection reset instead of the 429: either is a refusal. Only the
+	// requests whose tools wait run into the client's deadline.
+	var refused, waited atomic.Int32
 	var wg sync.WaitGroup
 	for range 500 {
 		wg.Go(func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+			// Long enough for every refusal to arrive, even on a loaded machine.
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			defer cancel()
 			req, _ := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL+"/mcp/"+mailbox, strings.NewReader(call))
 			req.Header.Set("Content-Type", "application/json")
 			req.Header.Set("Accept", "application/json, text/event-stream")
 			req.Header.Set("Authorization", "Bearer "+goodPW)
-			if resp, err := http.DefaultClient.Do(req); err == nil {
+			resp, err := http.DefaultClient.Do(req)
+			switch {
+			case errors.Is(err, context.DeadlineExceeded):
+				waited.Add(1)
+			case err != nil:
+				refused.Add(1)
+			default:
 				if resp.StatusCode == http.StatusTooManyRequests {
 					refused.Add(1)
 				}
@@ -375,8 +386,8 @@ func TestDroppedWriteHoldsItsPlace(t *testing.T) {
 		defer h.inFlight.mu.Unlock()
 		return h.inFlight.n[mailbox]
 	}
-	if n := places(); n != maxInFlight || refused.Load() != 500-maxInFlight {
-		t.Errorf("with the clients gone: %d places held, %d of 500 refused", n, refused.Load())
+	if n := places(); n != maxInFlight || waited.Load() != maxInFlight || refused.Load() != 500-maxInFlight {
+		t.Errorf("with the clients gone: %d places held, %d of 500 waited, %d refused", n, waited.Load(), refused.Load())
 	}
 	settled := time.Now().Add(3 * time.Second)
 	for runtime.NumGoroutine() > before+5*maxInFlight && time.Now().Before(settled) {
@@ -404,7 +415,8 @@ func TestSignInPanicReleases(t *testing.T) {
 	if status, _ := post(t, srv.URL+"/mcp/"+mailbox, "Bearer "+goodPW); status != http.StatusOK {
 		t.Fatalf("sign-in: %d", status)
 	}
-	h.pool = nil // Pool.Do panics
+	h.pool = nil                                     // Pool.Do panics
+	srv.Config.ErrorLog = log.New(io.Discard, "", 0) // net/http logs each recovered panic
 	for _, pw := range []string{goodPW, "bcde-fghi-jklm-nopq"} {
 		req, _ := http.NewRequest(http.MethodPost, srv.URL+"/mcp/"+mailbox, strings.NewReader(initialize))
 		req.Header.Set("Content-Type", "application/json")
