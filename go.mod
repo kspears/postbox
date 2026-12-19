@@ -53,3 +53,7 @@ require (
 )
 
 tool golang.org/x/vuln/cmd/govulncheck
+
+// go-message v0.18.2 with comments in Message-ID fields parsed in linear time; see
+// third_party/go-message/POSTBOX.md for when to drop it.
+replace github.com/emersion/go-message => ./third_party/go-message

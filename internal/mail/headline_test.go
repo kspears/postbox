@@ -27,6 +27,8 @@ type fakeMsg struct {
 	size     int  // RFC822.SIZE; 0 for the header and a short body
 	broken   bool // the server refuses any FETCH of its BODYSTRUCTURE
 	gone     bool // expunged after its flags were read: no FETCH without FLAGS gives it
+	// structure is the BODYSTRUCTURE the server gives; empty for a short text/plain body.
+	structure string
 }
 
 // person is a test address as an ENVELOPE address and as a header address.
@@ -247,7 +249,7 @@ func (s *headerServer) fetch(line string, msgs map[imap.UID]fakeMsg) (string, bo
 			b.WriteString(" ENVELOPE " + m.envelope)
 		}
 		if strings.Contains(items, "BODYSTRUCTURE") {
-			b.WriteString(` BODYSTRUCTURE ("text" "plain" ("charset" "utf-8") NIL NIL "7bit" 2 1 NIL NIL NIL NIL)`)
+			b.WriteString(" BODYSTRUCTURE " + cmp.Or(m.structure, `("text" "plain" ("charset" "utf-8") NIL NIL "7bit" 2 1 NIL NIL NIL NIL)`))
 		}
 		for _, sec := range reSection.FindAllStringSubmatch(items, -1) {
 			data := "Hi"
@@ -1057,5 +1059,35 @@ func TestLongIDsNotEnvelope(t *testing.T) {
 	}
 	if len(msgsRead) != 2 || msgsRead[0].messageID != "long@example.test" || msgsRead[0].Subject != "Long id" {
 		t.Errorf("messages read: %+v", msgsRead)
+	}
+}
+
+// BODYSTRUCTURE gives the envelope of every attached message, whose Message-ID and In-Reply-To
+// go-imap parses with go-message whatever their length: ten attached messages, each with a
+// 60 KiB comment in both, list in well under a second. go-message v0.18.2 took about a second
+// a field.
+func TestAttachedEnvelopeCommentsLinear(t *testing.T) {
+	alice, bob := []person{{"Alice", "alice"}}, []person{{"Bob", "bob"}}
+	comment := " (" + strings.Repeat("c", 60<<10) + ")"
+	var parts strings.Builder
+	parts.WriteString(`("text" "plain" ("charset" "utf-8") NIL NIL "7bit" 2 1 NIL NIL NIL NIL)`)
+	for n := range 10 {
+		env := fmt.Sprintf(`(NIL "inner" NIL NIL NIL NIL NIL NIL "<p%d@example.org>%s" "<inner%d@example.org>%s")`, n, comment, n, comment)
+		fmt.Fprintf(&parts, `("message" "rfc822" NIL NIL NIL "7bit" 100 %s ("text" "plain" ("charset" "utf-8") NIL NIL "7bit" 2 1 NIL NIL NIL NIL) 5 NIL NIL NIL NIL)`, env)
+	}
+	att := plainMsg("Attached", "att@example.test", alice, bob)
+	att.structure = "(" + parts.String() + ` "mixed" ("boundary" "b") NIL NIL NIL)`
+	s := newHeaderServer(t, map[imap.UID]fakeMsg{1: att, 2: plainMsg("Lunch", "2@example.test", bob, alice)})
+	start := time.Now()
+	convs := s.summarise(t, [][]imap.UID{{1}, {2}})
+	took := time.Since(start)
+	if read, _ := s.asked("BODYSTRUCTURE"); !read[1] {
+		t.Fatal("the structure was not read")
+	}
+	if len(convs) != 2 {
+		t.Fatalf("%d conversations", len(convs))
+	}
+	if took > 2*time.Second {
+		t.Errorf("listing took %v", took)
 	}
 }
