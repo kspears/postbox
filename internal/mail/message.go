@@ -325,7 +325,7 @@ func (c *Conn) Body(folder string, uid imap.UID, remoteImages bool) (render.Resu
 		}
 	}
 	text := decodeBody(bufs[0].FindBodySection(body), l.bodyPart)
-	if strings.EqualFold(l.bodyPart.Subtype, "html") {
+	if isHTML(l.bodyPart, text) {
 		return render.HTML(text, opts), nil
 	}
 	return render.Text(text), nil

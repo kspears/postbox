@@ -3,7 +3,6 @@ package mail
 import (
 	"cmp"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/emersion/go-imap/v2"
@@ -155,8 +154,9 @@ func (c *Conn) Messages(folder string, uids []imap.UID) ([]Message, error) {
 func (m Message) MessageID() string { return m.messageID }
 
 // BodySource returns the text of one message's body part, decoded, before any rendering, and
-// whether it is HTML. It reads at most maxBodyBytes and never marks the message read. It
-// reports ErrNotFound when the message is gone; a message with no body part has empty text.
+// whether it is HTML, by its label or its content. It reads at most maxBodyBytes and never
+// marks the message read. It reports ErrNotFound when the message is gone; a message with no
+// body part has empty text.
 func (c *Conn) BodySource(folder string, uid imap.UID) (text string, html bool, err error) {
 	l, err := c.bodyLayout(folder, uid)
 	if err != nil || l.bodyPart == nil {
@@ -170,5 +170,6 @@ func (c *Conn) BodySource(folder string, uid imap.UID) (text string, html bool, 
 	if len(bufs) == 0 {
 		return "", false, ErrNotFound
 	}
-	return decodeBody(bufs[0].FindBodySection(body), l.bodyPart), strings.EqualFold(l.bodyPart.Subtype, "html"), nil
+	text = decodeBody(bufs[0].FindBodySection(body), l.bodyPart)
+	return text, isHTML(l.bodyPart, text), nil
 }

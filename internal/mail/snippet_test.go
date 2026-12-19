@@ -9,7 +9,7 @@ import (
 )
 
 func part(subtype, encoding, charset string) *imap.BodyStructureSinglePart {
-	return &imap.BodyStructureSinglePart{Type: "text", Subtype: subtype, Encoding: encoding, Params: map[string]string{"charset": charset}}
+	return &imap.BodyStructureSinglePart{Type: "text", Subtype: subtype, Encoding: encoding, Params: map[string]string{"charset": charset}, Size: 100}
 }
 
 func TestSnippet(t *testing.T) {
@@ -55,6 +55,11 @@ func TestSnippet(t *testing.T) {
 		{"long html is cut", longHTML, html, strings.TrimSpace(strings.Repeat("word ", 100)[:snippetRunes]) + "…"},
 		{"long text is cut", long, plain, strings.TrimSpace(long[:snippetRunes]) + "…"},
 		{"invalid UTF-8 removed", "ok \xff\xfe there", part("plain", "8bit", "utf-8"), "ok there"},
+		{"paragraphs in a plain part", "<p>Dear Kevin,</p>\r\n<p>Thank you for booking.</p>", plain, "Dear Kevin, Thank you for booking."},
+		{"line breaks and a link in a plain part", "Hello,<br/><br/>See <a href=\"https://example.com/x\">this page</a> &amp; reply.", plain, "Hello, See this page & reply."},
+		{"table in a plain part", "Canceled <table style=\"width: 100%\"><tr><td>Order ID</td><td align=\"right\">6ae8</td></tr></table>", plain, "Canceled Order ID 6ae8"},
+		{"addresses in a plain part kept", "From: Ann <a@example.com>\r\nTo: <p.jones@example.com>\r\n<p>Hi</p><br>", plain, "From: Ann <a@example.com> To: <p.jones@example.com> Hi"},
+		{"one tag in a plain part kept", "Use <br> to break a line &amp; more", plain, "Use <br> to break a line &amp; more"},
 	}
 	for _, tt := range tests {
 		if got := snippet([]byte(tt.raw), tt.part); got != tt.want {
@@ -78,5 +83,11 @@ func TestTextPart(t *testing.T) {
 	onlyHTML := &imap.BodyStructureMultiPart{Subtype: "mixed", Children: []imap.BodyStructure{attached, html}}
 	if path, p := textPart(onlyHTML); p != html || len(path) != 1 || path[0] != 2 {
 		t.Errorf("html with a text attachment: %v %v", path, p)
+	}
+	empty := part("plain", "7bit", "utf-8")
+	empty.Size = 0
+	emptyAlt := &imap.BodyStructureMultiPart{Subtype: "alternative", Children: []imap.BodyStructure{empty, html}}
+	if path, p := textPart(emptyAlt); p != html || len(path) != 1 || path[0] != 2 {
+		t.Errorf("empty plain beside html: %v %v", path, p)
 	}
 }

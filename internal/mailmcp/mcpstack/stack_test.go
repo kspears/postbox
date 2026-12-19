@@ -23,6 +23,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	pbmail "github.com/kspears/postbox/internal/mail"
+	"github.com/kspears/postbox/internal/render"
 )
 
 func env(t *testing.T, name string) string {
@@ -324,6 +325,53 @@ func TestReadHTMLMessage(t *testing.T) {
 	again, _ := inbox(t, cs, "")
 	if j := slices.IndexFunc(again, func(c conv) bool { return c.Subject == "Quarterly figures enclosed" }); j < 0 || !again[j].Unread {
 		t.Error("the message is no longer unread")
+	}
+}
+
+// A plain part is not taken at its word: an HTML document labelled text/plain reads as text in
+// its snippet, through read_conversation and in webmail's reader, and an empty plain part beside
+// an HTML one takes its snippet from the HTML.
+func TestPlainLabelNotTrusted(t *testing.T) {
+	cs := connect(t, "mcpread@example.test", env(t, "MCP_READ_PW"), "198.51.100.14")
+	var list struct {
+		Conversations []struct {
+			UIDs    []uint32 `json:"uids"`
+			Subject string   `json:"subject"`
+			Snippet string   `json:"snippet"`
+		} `json:"conversations"`
+	}
+	call(t, cs, "list_conversations", map[string]any{"folder": "INBOX"}, &list)
+	snippets, uids := map[string]string{}, map[string]uint32{}
+	for _, c := range list.Conversations {
+		snippets[c.Subject], uids[c.Subject] = c.Snippet, c.UIDs[0]
+	}
+	const labelled, empty = "Labelled plain, sent as HTML", "Empty plain beside HTML"
+	if got := snippets[labelled]; got != "Your order has shipped. It arrives Friday." {
+		t.Errorf("labelled snippet: %q", got)
+	}
+	if got := snippets[empty]; got != "Your deposit is complete." {
+		t.Errorf("empty-plain snippet: %q", got)
+	}
+
+	var read struct {
+		Messages []struct {
+			Body string `json:"body"`
+		} `json:"messages"`
+	}
+	call(t, cs, "read_conversation", map[string]any{"folder": "INBOX", "uid": uids[labelled]}, &read)
+	if len(read.Messages) != 1 || !strings.Contains(read.Messages[0].Body, "It arrives Friday.") ||
+		strings.Contains(read.Messages[0].Body, "<") || strings.Contains(read.Messages[0].Body, "color:red") {
+		t.Errorf("read: %+v", read.Messages)
+	}
+
+	pool, acct := owner(t, "mcpread@example.test")
+	var res render.Result
+	err := pool.Do(t.Context(), acct, func(c *pbmail.Conn) (err error) {
+		res, err = c.Body("INBOX", imap.UID(uids[labelled]), false)
+		return err
+	})
+	if err != nil || !strings.Contains(res.HTML, "<p>Your order has shipped.</p>") || strings.Contains(res.HTML, "&lt;") {
+		t.Errorf("reader: %q %v", res.HTML, err)
 	}
 }
 
