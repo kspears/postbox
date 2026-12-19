@@ -163,7 +163,7 @@ func (c *Conn) Headers(folder string, uids []imap.UID, names ...string) (map[ima
 // have their fields held at once.
 func (c *Conn) fields(uids []imap.UID, names []string, each func(imap.UID, textproto.MIMEHeader)) error {
 	uids = slices.Compact(slices.Sorted(slices.Values(uids)))
-	stamps, err := c.stamps(uids)
+	stamps, err := c.stamps(uids, true)
 	if err != nil {
 		return err
 	}

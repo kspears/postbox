@@ -67,6 +67,8 @@ func scriptedAnswer(html, messageID string) func(tag, verb, line string) (string
 				`ENVELOPE ("Wed, 16 Dec 2026 10:00:00 +0000" "Long news" (("Alice" NIL "alice" "example.test")) NIL NIL ` +
 				`(("Bob" NIL "bob" "example.test")) NIL NIL NIL "<` + messageID + `>") BODYSTRUCTURE ` + structure + ")\r\n" +
 				tag + " OK done\r\n", false
+		case strings.Contains(line, "RFC822.SIZE"):
+			return fmt.Sprintf(`* 1 FETCH (UID 7 FLAGS (\Seen) INTERNALDATE "16-Dec-2026 10:00:00 +0000" RFC822.SIZE %d)`, len(html)+200) + "\r\n" + tag + " OK done\r\n", false
 		case strings.Contains(line, "BODY.PEEK[HEADER]<"): // the header is short
 			return `* 1 FETCH (UID 7 FLAGS (\Seen) INTERNALDATE "16-Dec-2026 10:00:00 +0000")` + "\r\n" + tag + " OK done\r\n", false
 		case strings.Contains(line, "HEADER.FIELDS"):
@@ -187,6 +189,8 @@ func TestReplyLongHeader(t *testing.T) {
 			return tag + " OK\r\n", false
 		case strings.Contains(line, "HEADER.FIELDS"):
 			t.Errorf("asked for header fields: %s", line)
+		case strings.Contains(line, "RFC822.SIZE"): // a message large enough to be probed
+			return `* 1 FETCH (UID 7 FLAGS () INTERNALDATE "16-Dec-2026 10:00:00 +0000" RFC822.SIZE 2000000)` + "\r\n" + tag + " OK done\r\n", false
 		case probe.MatchString(line):
 			var b strings.Builder
 			b.WriteString(`* 1 FETCH (UID 7 FLAGS () INTERNALDATE "16-Dec-2026 10:00:00 +0000"`)

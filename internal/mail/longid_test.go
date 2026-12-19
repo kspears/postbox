@@ -1,7 +1,10 @@
 package mail
 
 import (
+	"bytes"
+	"cmp"
 	"context"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"runtime"
@@ -568,5 +571,126 @@ func TestHugeThreads(t *testing.T) {
 	})
 	if err != nil || len(got) != 100 || left != 4900 || most(s) > 1000 {
 		t.Errorf("conversation: %v, %d messages, %d left, %d UIDs in one FETCH", err, len(got), left, most(s))
+	}
+}
+
+// A conversation's every message gets the cheap stamp, so its count, unread, flagged and date
+// stay exact, but only its oldest message and its newest listNewest by arrival have their
+// header probed and their header fields and structure read: the subject comes from the oldest,
+// the snippet from the newest, and the participants and Message-IDs from those.
+func TestListReadsOldestAndNewest(t *testing.T) {
+	msgs := map[imap.UID]fakeMsg{}
+	var thread []imap.UID
+	for u := imap.UID(1); u <= 2000; u++ {
+		m := plainMsg(fmt.Sprintf("Subject %d", u), fmt.Sprintf("m%d@example.test", u), []person{{fmt.Sprintf("P%d", u), fmt.Sprintf("p%d", u)}}, nil)
+		m.size = 40 << 10 // larger than maxEnvelopeBytes, so its header is probed
+		msgs[u] = m
+		thread = append(thread, u)
+	}
+	// The fake server's arrival, as its INTERNALDATE gives it, then the UID.
+	arrival := func(u imap.UID) int { return int((10+u/60%14)*60 + u%60) }
+	byArrival := slices.Clone(thread)
+	slices.SortFunc(byArrival, func(a, b imap.UID) int { return cmp.Or(cmp.Compare(arrival(a), arrival(b)), cmp.Compare(a, b)) })
+	want := map[imap.UID]bool{byArrival[0]: true}
+	for _, u := range byArrival[len(byArrival)-listNewest:] {
+		want[u] = true
+	}
+
+	s := newHeaderServer(t, msgs)
+	convs := s.summarise(t, [][]imap.UID{thread})
+	if len(convs) != 1 {
+		t.Fatalf("%d conversations", len(convs))
+	}
+	c := convs[0]
+	if c.Count != 2000 || len(c.UIDs) != 2000 || len(c.Flags) != 2000 {
+		t.Errorf("count %d, %d UIDs, %d flags; want 2000", c.Count, len(c.UIDs), len(c.Flags))
+	}
+	if c.Subject != fmt.Sprintf("Subject %d", byArrival[0]) {
+		t.Errorf("subject %q, want the oldest's", c.Subject)
+	}
+	if flagged, _ := s.asked("FLAGS"); len(flagged) != 2000 {
+		t.Errorf("flags read for %d messages", len(flagged))
+	}
+	for _, item := range []string{"HEADER]<4096", "ENVELOPE"} {
+		if got, _ := s.asked(item); !maps.Equal(got, want) {
+			t.Errorf("%s read for %d messages, want the oldest and newest %d", item, len(got), listNewest)
+		}
+	}
+	var people []string
+	for u := range want {
+		people = append(people, fmt.Sprintf("p%d@example.test", u))
+	}
+	var got []string
+	for _, p := range c.Participants {
+		got = append(got, p.Email)
+	}
+	slices.Sort(people)
+	slices.Sort(got)
+	if !slices.Equal(got, people) {
+		t.Errorf("%d participants, want the %d of the oldest and newest", len(got), len(people))
+	}
+	if len(c.MessageIDs) != len(want) {
+		t.Errorf("%d Message-IDs, want %d", len(c.MessageIDs), len(want))
+	}
+}
+
+// A conversation of listNewest+1 messages or fewer is read whole, as before the bound.
+func TestListSmallConversationsWhole(t *testing.T) {
+	msgs := map[imap.UID]fakeMsg{}
+	var threads [][]imap.UID
+	u := imap.UID(1)
+	for _, n := range []int{1, 2, 50, listNewest, listNewest + 1} {
+		var th []imap.UID
+		for range n {
+			msgs[u] = plainMsg(fmt.Sprintf("S%d", u), fmt.Sprintf("m%d@example.test", u), []person{{fmt.Sprintf("P%d", u), fmt.Sprintf("p%d", u)}}, nil)
+			th = append(th, u)
+			u++
+		}
+		threads = append(threads, th)
+	}
+	bounded := newHeaderServer(t, msgs).summarise(t, threads)
+	defer func(n int) { listNewest = n }(listNewest)
+	listNewest = 1 << 30
+	whole := newHeaderServer(t, msgs).summarise(t, threads)
+	a, _ := json.Marshal(bounded)
+	b, _ := json.Marshal(whole)
+	if !bytes.Equal(a, b) {
+		t.Errorf("bounded and whole differ:\n%s\n%s", a, b)
+	}
+}
+
+// Only a message larger than maxEnvelopeBytes has its header probed; a smaller one's header is
+// placed by its size, and read as ENVELOPE either way.
+func TestSmallMessagesNotProbed(t *testing.T) {
+	msgs := map[imap.UID]fakeMsg{}
+	var uids []imap.UID
+	for u := imap.UID(1); u <= 40; u++ {
+		m := plainMsg("Hi", fmt.Sprintf("m%d@example.test", u), []person{{"A", "a"}}, nil)
+		if u%2 == 0 {
+			m.size = maxEnvelopeBytes + 1
+		}
+		msgs[u] = m
+		uids = append(uids, u)
+	}
+	s := newHeaderServer(t, msgs)
+	var stamps map[imap.UID]stamp
+	err := s.pool.Do(context.Background(), acct("pw"), func(c *Conn) (err error) {
+		if _, err := c.Client.Select("INBOX", nil).Wait(); err != nil {
+			return err
+		}
+		stamps, err = c.stamps(uids, true)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	probed, _ := s.asked("HEADER]<4096")
+	for _, u := range uids {
+		if probed[u] != (u%2 == 0) {
+			t.Errorf("UID %d (size %d) probed: %v", u, msgs[u].size, probed[u])
+		}
+		if stamps[u].header != 4096 {
+			t.Errorf("UID %d: header at %d, want 4096", u, stamps[u].header)
+		}
 	}
 }

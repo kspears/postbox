@@ -136,23 +136,48 @@ func headerPart(offset, size int64, names ...string) *imap.FetchItemBodySection 
 // bounded.
 const stampChunk = 1000
 
-// stamps fetches the flags, arrival and header length of uids in the open folder, stampChunk
-// at a time, keeping only the stamps. A UID that is gone is left out.
-func (c *Conn) stamps(uids []imap.UID) (map[imap.UID]stamp, error) {
-	probes := make([]*imap.FetchItemBodySection, len(headerSteps))
-	for i, n := range headerSteps {
-		probes[i] = headerPart(n, 1)
-	}
+// stamps fetches the flags, arrival and size of uids in the open folder, and with probe the
+// header's length too, stampChunk at a time, keeping only the stamps. A UID that is gone is left
+// out. The server answers the flags, arrival and size from its index, but reads the message to
+// find its header's length, at about 2 ms each, so only a message larger than maxEnvelopeBytes
+// is probed: a smaller one's header is no longer than the message, which places it at the first
+// of headerSteps at least as long, an upper bound that is exact up to 4 KiB.
+func (c *Conn) stamps(uids []imap.UID, probe bool) (map[imap.UID]stamp, error) {
 	out := make(map[imap.UID]stamp, len(uids))
+	var large []imap.UID
 	for chunk := range slices.Chunk(slices.Compact(slices.Sorted(slices.Values(uids))), stampChunk) {
 		bufs, err := c.Fetch(imap.UIDSetNum(chunk...), &imap.FetchOptions{
-			UID: true, Flags: true, InternalDate: true, RFC822Size: true, BodySection: probes,
+			UID: true, Flags: true, InternalDate: true, RFC822Size: true,
 		}).Collect()
 		if err != nil {
 			return nil, err
 		}
 		for _, b := range bufs {
 			s := stamp{flags: b.Flags, arrived: b.InternalDate, header: maxFilteredHeader + 1, size: b.RFC822Size}
+			if probe {
+				if i := slices.IndexFunc(headerSteps, func(n int64) bool { return s.size <= n }); i >= 0 && s.size <= maxEnvelopeBytes {
+					s.header = headerSteps[i]
+				} else {
+					large = append(large, b.UID)
+				}
+			}
+			out[b.UID] = s
+		}
+	}
+	probes := make([]*imap.FetchItemBodySection, len(headerSteps))
+	for i, n := range headerSteps {
+		probes[i] = headerPart(n, 1)
+	}
+	for chunk := range slices.Chunk(large, stampChunk) {
+		bufs, err := c.Fetch(imap.UIDSetNum(chunk...), &imap.FetchOptions{UID: true, BodySection: probes}).Collect()
+		if err != nil {
+			return nil, err
+		}
+		for _, b := range bufs {
+			s, ok := out[b.UID]
+			if !ok {
+				continue
+			}
 			for i, p := range probes {
 				if len(b.FindBodySection(p)) == 0 {
 					s.header = headerSteps[i]

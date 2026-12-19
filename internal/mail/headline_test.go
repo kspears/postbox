@@ -397,6 +397,8 @@ func TestMessagesHostileHeader(t *testing.T) {
 
 // ENVELOPE is read in batches, so a long conversation does not hold every message's at once.
 func TestHeadlineBatches(t *testing.T) {
+	defer func(n int) { listNewest = n }(listNewest)
+	listNewest = 1 << 30 // every message read, to test the batches
 	msgs := map[imap.UID]fakeMsg{}
 	var thread []imap.UID
 	for u := imap.UID(1); u <= 100; u++ {
@@ -432,6 +434,8 @@ func TestHeadlineBatches(t *testing.T) {
 
 // The participants list takes time in proportion to the senders, not their square.
 func TestParticipantsLinear(t *testing.T) {
+	defer func(n int) { listNewest = n }(listNewest)
+	listNewest = 1 << 30 // every message read, to time the participants of all
 	run := func(n int) time.Duration {
 		msgs := map[imap.UID]fakeMsg{}
 		var thread []imap.UID
@@ -779,7 +783,7 @@ func TestHeaderReadingReleased(t *testing.T) {
 		func() {
 			defer func() { recover() }()
 			s.pool.Do(context.Background(), acct("pw"), func(c *Conn) error {
-				stamps, err := c.stamps(uids)
+				stamps, err := c.stamps(uids, true)
 				if err != nil {
 					return err
 				}

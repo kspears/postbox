@@ -169,15 +169,25 @@ func flatten(data []imapclient.ThreadData) [][]imap.UID {
 	return threads
 }
 
-// summarise fetches what the list shows for each thread: the flags and arrival of every
-// message in one round trip, their headers and structure in batches (see headlines), and the
-// snippets in one more.
+// listNewest is how many of a conversation's newest messages the list reads, besides its
+// oldest: their headers and structure give the participants, the attachment flag and the
+// Message-IDs.
+var listNewest = 100
+
+// summarise fetches what the list shows for each thread: the flags, arrival and size of every
+// message, stampChunk at a time, which the server answers from its index; then, for each
+// conversation's oldest message and its newest listNewest by arrival only, the header's length,
+// the header fields and the structure in batches (see headlines), and the snippets in one more.
+// Count, unread, flagged and date come from every message; the subject from the oldest, the
+// snippet from the newest, and the participants, attachment flag and Message-IDs from those
+// read. Probing a header costs the server about 2 ms a message, so a page of 25 threads of 800
+// messages, probed whole, took longer than a request may.
 func (c *Conn) summarise(threads [][]imap.UID) ([]Conversation, error) {
 	var all []imap.UID
 	for _, t := range threads {
 		all = append(all, t...)
 	}
-	stamps, err := c.stamps(all)
+	stamps, err := c.stamps(all, false)
 	if err != nil {
 		return nil, err
 	}
@@ -208,7 +218,23 @@ func (c *Conn) summarise(threads [][]imap.UID) ([]Conversation, error) {
 		}
 		conv.Date = stamps[found[len(found)-1]].arrived
 		convs = append(convs, conv)
+		if len(found) > listNewest+1 {
+			found = append(found[:1:1], found[len(found)-listNewest:]...)
+		}
 		order = append(order, found...)
+	}
+	probed, err := c.stamps(order, true)
+	if err != nil {
+		return nil, err
+	}
+	read := make(map[imap.UID]bool, len(order))
+	for _, uid := range order {
+		read[uid] = true
+		if p, ok := probed[uid]; ok {
+			s := stamps[uid]
+			s.header = p.header
+			stamps[uid] = s
+		}
 	}
 
 	// Each batch is reduced to the conversation before the next is read: the participants,
@@ -261,12 +287,12 @@ func (c *Conn) summarise(threads [][]imap.UID) ([]Conversation, error) {
 		return nil, err
 	}
 
-	// A message expunged after its flags were read leaves its conversation, and a
+	// A message read, and expunged after its flags were read, leaves its conversation, and a
 	// conversation with none left is not listed.
 	kept := convs[:0]
 	var withText []textAt
 	for i, conv := range convs {
-		conv.UIDs = slices.DeleteFunc(conv.UIDs, func(uid imap.UID) bool { return !got[uid] })
+		conv.UIDs = slices.DeleteFunc(conv.UIDs, func(uid imap.UID) bool { return read[uid] && !got[uid] })
 		if len(conv.UIDs) == 0 {
 			continue
 		}
@@ -274,7 +300,7 @@ func (c *Conn) summarise(threads [][]imap.UID) ([]Conversation, error) {
 			// The id names a message still there, so the conversation can be opened by it.
 			conv.ID = slices.Min(conv.UIDs)
 			conv.Count, conv.Unread, conv.Flagged = len(conv.UIDs), false, false
-			maps.DeleteFunc(conv.Flags, func(uid imap.UID, _ []imap.Flag) bool { return !got[uid] })
+			maps.DeleteFunc(conv.Flags, func(uid imap.UID, _ []imap.Flag) bool { return read[uid] && !got[uid] })
 			for _, flags := range conv.Flags {
 				conv.Unread = conv.Unread || !slices.Contains(flags, imap.FlagSeen)
 				conv.Flagged = conv.Flagged || slices.Contains(flags, imap.FlagFlagged)

@@ -344,7 +344,7 @@ func (c *Conn) BodySource(folder string, uid imap.UID, limit int, header ...stri
 	var sections []*imap.FetchItemBodySection
 	var head, body *imap.FetchItemBodySection
 	if len(header) > 0 {
-		stamps, err := c.stamps([]imap.UID{uid})
+		stamps, err := c.stamps([]imap.UID{uid}, true)
 		if err != nil {
 			return Source{}, err
 		}

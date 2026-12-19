@@ -257,7 +257,7 @@ func (c *Conn) newest(uids []imap.UID, limit int) ([]imap.UID, int, error) {
 // messages fetches the headers and structure of uids in the open folder, in batches (see
 // headlines), in the order of their UIDs.
 func (c *Conn) messages(folder string, uids []imap.UID) ([]Message, error) {
-	stamps, err := c.stamps(uids)
+	stamps, err := c.stamps(uids, true)
 	if err != nil {
 		return nil, err
 	}
