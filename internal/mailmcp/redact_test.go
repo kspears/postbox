@@ -579,9 +579,9 @@ func checkStripped(t *testing.T, in string) {
 
 // shownMoreStripped is shownMore for a stripped reply, whose digit runs hidden by the stripped
 // text's redaction become [code] wherever they stand, inside a word too: "A1111" becomes
-// "A[code]", and "0000A0000" "[code]A[code]", which show the run "A" alone. A run glued to such
-// marks is not counted when the other text shows a longer run made of it and digits on the
-// sides where it touches a mark.
+// "A[code]", and "A1111A0" "A[code]A0", which show the runs "A" and "A0" alone. A run glued
+// to such marks is not counted when the other text shows it inside a longer run, with digits
+// next to it on each side where it touches a mark: the digits the mark replaced.
 func shownMoreStripped(got, ref string) []string {
 	more := shownMore(got, ref)
 	if len(more) == 0 {
@@ -595,13 +595,13 @@ func shownMoreStripped(got, ref string) []string {
 	for _, m := range reAfterMark.FindAllStringSubmatch(got, -1) {
 		after[m[1]] = true
 	}
-	digits := func(v string) bool { return strings.Trim(v, "0123456789") == "" }
+	digit := func(b byte) bool { return '0' <= b && b <= '9' }
 	runs := reWord.FindAllString(markWords.Replace(ref), -1)
 	split := func(w string) bool {
 		for _, r := range runs {
 			for i := strings.Index(r, w); i >= 0 && len(r) > len(w); {
 				head, tail := r[:i], r[i+len(w):]
-				if digits(head) && digits(tail) && (head == "" || after[w]) && (tail == "" || before[w]) {
+				if (head == "" || after[w] && digit(head[len(head)-1])) && (tail == "" || before[w] && digit(tail[0])) {
 					return true
 				}
 				j := strings.Index(r[i+1:], w)
@@ -641,6 +641,7 @@ var strippedSeeds = []string{
 	// A run hidden inside a word splits it: "A[code]" shows "A", which "A1111" showed.
 	"A1111 1111\n>\nOTP",
 	"Code\n>\n0000A0000 0000",
+	"A1111A0 1111\n>\nOTP",
 }
 
 // Here it is 482913 above a quoted "login code" reads [code]: the quote's words count for the
