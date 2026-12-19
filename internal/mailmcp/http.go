@@ -112,6 +112,18 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if testRoute(h, w, r) {
 		return
 	}
+	// Until a request is signed in and counted, its answer closes the connection at once.
+	// After the handler, net/http reads the rest of an unread body, up to 256 KiB, before it
+	// closes or reuses the connection, so a body sent slowly would hold the connection, under
+	// the cap on open connections, for as long as the server's ReadTimeout, with no password at
+	// all. "Connection: close" alone does not stop that read; a read deadline already past does.
+	w.Header().Set("Connection", "close")
+	counted := false
+	defer func() {
+		if !counted {
+			endRead(w)
+		}
+	}()
 	if r.URL.Path == "/healthz" {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.Write([]byte("ok"))
@@ -167,6 +179,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer release()
+	// The body is read only now, so a signed-in caller holds at most maxInFlight connections
+	// of a mailbox with slow bodies.
+	counted = true
+	w.Header().Del("Connection")
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBody))
 	if err != nil {
 		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
@@ -279,11 +295,19 @@ func (h *Handler) logf(caller netip.Addr, mailbox, what, outcome string) {
 	log.Printf("caller=%s mailbox=%s %s: %s", caller, mailbox, what, outcome)
 }
 
+// plain answers a refusal, which closes the connection (see ServeHTTP).
 func plain(w http.ResponseWriter, status int, body string) {
+	endRead(w)
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(status)
 	w.Write([]byte(body))
+}
+
+// endRead makes the answer close the connection without reading what is left of the request.
+func endRead(w http.ResponseWriter) {
+	w.Header().Set("Connection", "close")
+	http.NewResponseController(w).SetReadDeadline(time.Now())
 }
 
 // NewHandler returns the server's HTTP handler and starts sweeping the throttle until ctx

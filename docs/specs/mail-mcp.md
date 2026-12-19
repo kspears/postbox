@@ -244,8 +244,16 @@ All new:
   counted only after sign-in, so a wrong password cannot use up the owner's requests.
 - At most 1,024 connections are open at once; another waits to be accepted until one closes.
   An idle or header-only connection costs about 20 KB, so they hold about 20 MB of the 256 MB
-  container (12,000 ran it out of memory), far above the proxy's pool of idle connections and
-  the requests in progress that ordinary use needs.
+  container, far above the proxy's pool of idle connections and the requests in progress that
+  ordinary use needs (origin/main, with no cap, held 12,000 such connections at 232 to 238 MiB
+  three times and was killed for memory at 14,000 and 16,000). A slot is held by a header not
+  yet finished for up to 10 seconds and by an idle kept-alive connection for up to 2 minutes,
+  both only for a client that reaches the server directly, not through the proxy. Every answer
+  before a request is signed in and counted, and every refusal after, closes its connection
+  without reading the rest of the body, so a slowly sent body holds a slot only once signed in:
+  at most 4 a mailbox, since the body is read after the in-progress count. While a flood of
+  connections lasts, a legitimate request can wait as long as the flood does (13 to 60 s were
+  seen).
 - `GET /healthz` returns `200` with body `ok` when the process is up. It does not check the
   mail server.
 - Every other path returns `404`.

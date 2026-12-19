@@ -220,3 +220,25 @@ func TestSignInPreparesTheFolder(t *testing.T) {
 		}
 	}
 }
+
+// A refusal closes its connection, a wrong password's included; a signed-in request keeps it.
+func TestRefusalCloses(t *testing.T) {
+	srv, _ := testHandler(t)
+	for auth, wantClose := range map[string]bool{"": true, "Bearer aaaa-bbbb-cccc-dddd": true, "Bearer " + goodPW: false} {
+		req, _ := http.NewRequest(http.MethodPost, srv.URL+"/mcp/a@example.test", strings.NewReader(initialize))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		if auth != "" {
+			req.Header.Set("Authorization", auth)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+		if resp.Close != wantClose {
+			t.Errorf("%q: %d, close %v", auth, resp.StatusCode, resp.Close)
+		}
+	}
+}
