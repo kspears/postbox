@@ -75,8 +75,8 @@ func (c *Conn) snippets(msgs []*imapclient.FetchMessageBuffer) (map[imap.UID]str
 	return out, nil
 }
 
-// textPart picks the part a person would read first: the first text/plain part that is not an
-// attachment, else the first such text/html part. path is nil for a single-part message.
+// textPart picks the part a person would read first: the first non-empty text/plain part that
+// is not an attachment, else the first such text/html part. path is nil for a single-part message.
 func textPart(bs imap.BodyStructure) (path []int, part *imap.BodyStructureSinglePart) {
 	if bs == nil {
 		return nil, nil
@@ -93,7 +93,10 @@ func textPart(bs imap.BodyStructure) (path []int, part *imap.BodyStructureSingle
 		}
 		switch strings.ToLower(single.MediaType()) {
 		case "text/plain":
-			path, part = slices.Clone(p), single
+			// Some senders send an empty plain part beside the HTML one.
+			if single.Size > 0 {
+				path, part = slices.Clone(p), single
+			}
 		case "text/html":
 			if htmlPart == nil {
 				htmlPath, htmlPart = slices.Clone(p), single
@@ -112,6 +115,22 @@ func textPart(bs imap.BodyStructure) (path []int, part *imap.BodyStructureSingle
 }
 
 var quotedLines = regexp.MustCompile(`(?m)^\s*>.*$`)
+
+// markup finds a common HTML tag, as some senders leave in a plain part: a paragraph, a line
+// break, a link, a table cell. The name must end at a space, a slash or the bracket, so an
+// address in angle brackets (<a@example.com>) is not a tag, and the attributes must close on
+// the same line within 1000 characters (room for a tracking link), so a stray "<a few" does not
+// swallow what follows.
+var markup = regexp.MustCompile(`(?i)</?(?:a|b|br|div|em|font|h[1-6]|hr|i|img|li|ol|p|span|strong|table|tbody|td|th|tr|u|ul)(?:\s[^<>\n]{0,1000})?/?>`)
+
+// plainMarkup drops the tags from a plain part that holds two or more, and decodes its
+// entities. A single tag may be one the sender wrote about, so it stays.
+func plainMarkup(text string) string {
+	if len(markup.FindAllStringIndex(text, 2)) < 2 {
+		return text
+	}
+	return nethtml.UnescapeString(markup.ReplaceAllString(text, " "))
+}
 
 // htmlText reduces the start of an HTML document to its text, leaving out the elements whose
 // text is never content (render.NotContent), and stops once it has more than a snippet's
@@ -163,6 +182,12 @@ func htmlText(doc string) string {
 // headElements are the elements a head may hold.
 var headElements = []string{"base", "link", "meta", "noscript", "script", "style", "template", "title"}
 
+// isHTML reports whether a body part's text is to be read as HTML: it says so, or its text is
+// an HTML document whatever its label.
+func isHTML(part *imap.BodyStructureSinglePart, text string) bool {
+	return strings.EqualFold(part.Subtype, "html") || looksLikeHTML(text)
+}
+
 // looksLikeHTML reports a document that is HTML whatever its part says: some senders label
 // their HTML text/plain.
 func looksLikeHTML(text string) bool {
@@ -174,8 +199,15 @@ func looksLikeHTML(text string) bool {
 		return false
 	}
 	doc = strings.ToLower(doc)
-	return strings.Contains(doc, "<head") || strings.Contains(doc, "<body")
+	// An XML document is HTML only when it is XHTML.
+	if starts("<?xml") && !strings.Contains(doc, "<html") {
+		return false
+	}
+	return headOrBody.MatchString(doc)
 }
+
+// headOrBody finds a head or body start tag, not a <header>.
+var headOrBody = regexp.MustCompile(`<(?:head|body)[\s/>]`)
 
 // invisible reports a word made only of the zero-width characters bulk mail pads its preview
 // text with. Such characters inside a word (a Persian ZWNJ, an emoji ZWJ sequence) stay.
@@ -211,10 +243,10 @@ func snippet(raw []byte, part *imap.BodyStructureSinglePart) string {
 	decoded, _ := io.ReadAll(textDecoder(bytes.NewReader(raw), part)) // keep what decoded
 
 	text := string(decoded)
-	if strings.EqualFold(part.Subtype, "html") || looksLikeHTML(text) {
+	if isHTML(part, text) {
 		text = htmlText(text)
 	} else {
-		text = quotedLines.ReplaceAllString(text, "")
+		text = plainMarkup(quotedLines.ReplaceAllString(text, ""))
 	}
 	text = strings.ToValidUTF8(text, "")
 	// Fields splits on every Unicode space, the non-breaking one included.

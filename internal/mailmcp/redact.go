@@ -20,7 +20,7 @@ func redact(s string) string {
 	s = reURL.ReplaceAllStringFunc(s, redactURL)
 	s, dates := setDatesAside(s)
 	s = reSSN.ReplaceAllString(s, "[ssn]")
-	s = reDigits.ReplaceAllStringFunc(s, redactNumber)
+	s = redactNumbers(s)
 	s = redactCodes(s)
 	return putDatesBack(s, dates)
 }
@@ -168,8 +168,72 @@ func isYear(v string) bool {
 	return len(v) == 4 && (strings.HasPrefix(v, "19") || strings.HasPrefix(v, "20"))
 }
 
+// redactNumbers masks each long number reDigits finds, except the digits after the decimal
+// point of a number standing on its own ("0.123456789 SOL"), which are a fraction, not an
+// account. Inside a path or an identifier ("signup/1718880.123456789") they are still masked.
+func redactNumbers(s string) string {
+	var b strings.Builder
+	last := 0
+	for _, m := range reDigits.FindAllStringIndex(s, -1) {
+		v := s[m[0]:m[1]]
+		// Only an unbroken run of digits that ends the number is a fraction; a run with more
+		// groups after it ("$1.00 4111 1111 1111 1111", "0.1234567890.5678") is masked whole,
+		// as is a card number.
+		if fraction(s[:m[0]]) && !joinedNumber(s[m[1]:]) && !strings.ContainsAny(v, " -") && !card(v) {
+			continue
+		}
+		b.WriteString(s[last:m[0]])
+		b.WriteString(redactNumber(v))
+		last = m[1]
+	}
+	if last == 0 {
+		return s
+	}
+	b.WriteString(s[last:])
+	return b.String()
+}
+
+// fraction reports whether before ends in a whole number of at most 3 digits and a decimal
+// point, the number, with its sign if any, starting the text or set off by a space not
+// preceded by a digit, "(" or a currency sign. "id-42." inside a path is not a number of its
+// own.
+func fraction(before string) bool {
+	if !strings.HasSuffix(before, ".") {
+		return false
+	}
+	whole := strings.TrimRight(before[:len(before)-1], "0123456789")
+	if len(whole) == len(before)-1 {
+		return false // no digit before the point
+	}
+	if len(before)-1-len(whole) > 3 {
+		return false // a whole part over 3 digits ("12345.") is likely an identifier
+	}
+	whole = strings.TrimRight(whole, "+-~≈")
+	r, _ := utf8.DecodeLastRuneInString(whole)
+	if unicode.IsSpace(r) {
+		// "10 2.123456789" may be one number written in groups.
+		prev := whole[:len(whole)-utf8.RuneLen(r)]
+		return prev == "" || !isDigit(prev[len(prev)-1])
+	}
+	return whole == "" || strings.ContainsRune("($€£¥", r)
+}
+
+// joinedNumber reports whether s starts with a date set aside, or with one character that is
+// not a letter (a space of any kind, a dot, a comma, a slash) and then a digit or a date set
+// aside: more numbers run on.
+func joinedNumber(s string) bool {
+	if strings.HasPrefix(s, datePlaceholder) {
+		return true
+	}
+	r, n := utf8.DecodeRuneInString(s)
+	rest := s[n:]
+	return n > 0 && !unicode.IsLetter(r) && (rest != "" && isDigit(rest[0]) || strings.HasPrefix(rest, datePlaceholder))
+}
+
 // redactNumber masks a long number: a card number when it passes the Luhn check, otherwise any
-// number of 9 digits or more, keeping the last 4 so a person can still tell accounts apart.
+// number of 9 digits or more, keeping the last 4 so a person can still tell accounts apart. A
+// dashed phone number or ZIP+4 code followed by a number of at most 3 digits ("Call
+// 555-123-4567 24 hours"), or such a number followed by a dashed phone number, stays.
 func redactNumber(v string) string {
 	digits := strings.Map(func(r rune) rune {
 		if unicode.IsDigit(r) {
@@ -177,18 +241,39 @@ func redactNumber(v string) string {
 		}
 		return -1
 	}, v)
-	if reNotSecretAll.MatchString(v) {
+	if len(digits) < 9 || reNotSecretAll.MatchString(v) {
 		return v
 	}
 	last4 := digits[len(digits)-4:]
-	if len(digits) >= 13 && len(digits) <= 19 && luhn(digits) {
+	if card(digits) {
 		return "[card ••" + last4 + "]"
 	}
-	if len(digits) >= 9 {
-		return "[number ••" + last4 + "]"
+	for i := range len(v) {
+		if v[i] != ' ' {
+			continue
+		}
+		before, after := v[:i], v[i+1:]
+		// A short number may follow a code ("555-123-4567 24 hours") or lead a phone number
+		// ("Press 1 555-123-4567"), but not a ZIP+4 code, where it reads as an account number.
+		if dashed(before) && short(after) || short(before) && dashed(after) && strings.Count(after, "-") >= 2 {
+			return v
+		}
 	}
-	return v
+	return "[number ••" + last4 + "]"
 }
+
+// dashed reports a phone number or ZIP+4 code written with dashes alone ("555-123-4567",
+// "62704-1234"). Groups split by spaces ("123 456 7890 1234", "923 015 907-9634") could as well
+// be an account number.
+func dashed(v string) bool {
+	return !strings.Contains(v, " ") && strings.Contains(v, "-") && reNotSecretAll.MatchString(v)
+}
+
+// short reports a single group of at most 3 digits, such as the "24" of "24 hours".
+func short(v string) bool { return len(v) <= 3 && !strings.ContainsAny(v, " -") }
+
+// card reports whether digits, digits only, could be a card number.
+func card(digits string) bool { return len(digits) >= 13 && len(digits) <= 19 && luhn(digits) }
 
 func luhn(digits string) bool {
 	sum := 0
