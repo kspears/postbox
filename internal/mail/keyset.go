@@ -2,6 +2,7 @@ package mail
 
 import (
 	"cmp"
+	"iter"
 	"slices"
 	"strings"
 	"time"
@@ -94,9 +95,43 @@ func (c *Conn) ConversationsBefore(folder string, before *Cursor) (convs []Conve
 	return convs, next, err
 }
 
+// maxMessageIDLen is the longest Message-ID, without its angle brackets, that the searches for
+// replies name: the most that fits RFC 5322's line of 998 characters as "Message-ID: <id>". A
+// Message-ID cannot be folded, so a longer one is not a real one and nothing answers it.
+const maxMessageIDLen = 998 - len("Message-ID: <>")
+
+// maxSearchIDBytes bounds the Message-IDs one search names. repliesIn names each twice, so a
+// search stays under about 26 KiB, well inside dovecot's 64 KiB command line.
+const maxSearchIDBytes = 12 << 10
+
+// idBatches yields ids, bracketed, twenty at most and maxSearchIDBytes at most at a time,
+// leaving out any longer than maxMessageIDLen.
+func idBatches(ids []string) iter.Seq[[]string] {
+	return func(yield func([]string) bool) {
+		var batch []string
+		size := 0
+		for _, id := range ids {
+			if len(id) > maxMessageIDLen {
+				continue
+			}
+			if len(batch) == 20 || size+len(id) > maxSearchIDBytes {
+				if !yield(batch) {
+					return
+				}
+				batch, size = nil, 0
+			}
+			batch = append(batch, "<"+id+">")
+			size += len(id)
+		}
+		if len(batch) > 0 {
+			yield(batch)
+		}
+	}
+}
+
 // AnsweredIn returns which of ids (Message-IDs without angle brackets) a message in the folder
-// sent answers, by its In-Reply-To. Searches carry twenty ids each, the size repliesIn keeps to.
-// A missing sent folder answers none.
+// sent answers, by its In-Reply-To. Searches carry the ids in batches (see idBatches); an id
+// too long to be real is answered by none. A missing sent folder answers none.
 func (c *Conn) AnsweredIn(sent string, ids []string) (map[string]bool, error) {
 	out := map[string]bool{}
 	if sent == "" || len(ids) == 0 {
@@ -113,12 +148,8 @@ func (c *Conn) AnsweredIn(sent string, ids []string) (map[string]bool, error) {
 		want[id] = true
 	}
 	var hits []imap.UID
-	for batch := range slices.Chunk(ids, 20) {
-		bracketed := make([]string, len(batch))
-		for i, id := range batch {
-			bracketed[i] = "<" + id + ">"
-		}
-		found, err := c.UIDSearch(anyHeader([]string{"In-Reply-To"}, bracketed), nil).Wait()
+	for batch := range idBatches(ids) {
+		found, err := c.UIDSearch(anyHeader([]string{"In-Reply-To"}, batch), nil).Wait()
 		if err != nil {
 			return nil, err
 		}

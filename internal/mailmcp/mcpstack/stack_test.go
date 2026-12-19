@@ -506,3 +506,53 @@ func TestLongConversation(t *testing.T) {
 		}
 	}
 }
+
+// Message-IDs too long to be real ones (three of about 24,000 characters) leave the folder
+// listed and the conversation readable, with the owner's reply from Sent, at dovecot.
+func TestLongMessageIDs(t *testing.T) {
+	pool, acct := owner(t, "mcpread@example.test")
+	cs := connect(t, "mcpread@example.test", env(t, "MCP_READ_PW"), "198.51.100.14")
+	const root = "Message-ID: <longid-root@example.org>\r\n"
+	const parent = "In-Reply-To: <longid-root@example.org>\r\nReferences: <longid-root@example.org>\r\n"
+	headers := []string{"From: Alice <alice@example.org>\r\nSubject: Long ids\r\n" + root}
+	for i := range 3 {
+		headers = append(headers, fmt.Sprintf("From: Alice <alice@example.org>\r\nSubject: Re: Long ids\r\n"+
+			"Message-ID: <%d%s@example.org>\r\n", i, strings.Repeat("z", 24_000))+parent)
+	}
+	fill(t, pool, acct, "LongIDs", headers)
+	err := pool.Do(t.Context(), acct, func(c *pbmail.Conn) error {
+		raw := "From: Owner <mcpread@example.test>\r\nSubject: Re: Long ids\r\n" +
+			"Message-ID: <longid-reply@example.test>\r\n" + parent + "\r\nBody.\r\n"
+		cmd := c.Client.Append("Sent", int64(len(raw)), nil)
+		if _, err := cmd.Write([]byte(raw)); err != nil {
+			return err
+		}
+		if err := cmd.Close(); err != nil {
+			return err
+		}
+		_, err := cmd.Wait()
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var list struct {
+		Conversations []struct {
+			conv
+			Replied bool `json:"replied"`
+		} `json:"conversations"`
+	}
+	call(t, cs, "list_conversations", map[string]any{"folder": "LongIDs"}, &list)
+	if len(list.Conversations) != 1 || len(list.Conversations[0].UIDs) != 4 || !list.Conversations[0].Replied {
+		t.Fatalf("list_conversations: %+v", list.Conversations)
+	}
+	var out struct {
+		Messages []struct {
+			Folder string `json:"folder"`
+		} `json:"messages"`
+	}
+	call(t, cs, "read_conversation", map[string]any{"folder": "LongIDs", "id": list.Conversations[0].ID}, &out)
+	if len(out.Messages) != 5 || out.Messages[len(out.Messages)-1].Folder != "Sent" {
+		t.Errorf("read_conversation: %+v", out.Messages)
+	}
+}

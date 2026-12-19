@@ -312,19 +312,18 @@ func anyHeader(fields, values []string) *imap.SearchCriteria {
 func (c *Conn) repliesIn(sent string, msgs []Message) ([]Message, error) {
 	var ids []string
 	for _, m := range msgs {
-		if m.messageID != "" {
-			ids = append(ids, "<"+m.messageID+">")
+		if m.messageID != "" && len(m.messageID) <= maxMessageIDLen {
+			ids = append(ids, m.messageID)
 		}
 	}
 	if len(ids) == 0 {
 		return nil, nil
 	}
 	// A reply names its parent in In-Reply-To and its ancestors in References. The newest
-	// twenty are enough to catch every reply in practice and keep the search small.
+	// twenty are enough to catch every reply in practice and keep the searches small.
 	if len(ids) > 20 {
 		ids = ids[len(ids)-20:]
 	}
-	criteria := anyHeader([]string{"In-Reply-To", "References"}, ids)
 
 	if _, err := c.Client.Select(sent, nil).Wait(); err != nil {
 		if isClientNo(err) {
@@ -332,11 +331,16 @@ func (c *Conn) repliesIn(sent string, msgs []Message) ([]Message, error) {
 		}
 		return nil, err
 	}
-	found, err := c.UIDSearch(criteria, nil).Wait()
-	if err != nil {
-		return nil, err
+	var uids []imap.UID
+	for batch := range idBatches(ids) {
+		found, err := c.UIDSearch(anyHeader([]string{"In-Reply-To", "References"}, batch), nil).Wait()
+		if err != nil {
+			return nil, err
+		}
+		uids = append(uids, found.AllUIDs()...)
 	}
-	uids := found.AllUIDs()
+	slices.Sort(uids)
+	uids = slices.Compact(uids)
 	if len(uids) == 0 {
 		return nil, nil
 	}

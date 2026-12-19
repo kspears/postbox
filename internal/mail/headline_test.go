@@ -83,11 +83,17 @@ var (
 )
 
 // headerServer serves msgs in INBOX and records each UID FETCH, with the UIDs it asked for.
+// Given a Sent folder it serves that too; without one, any folder is INBOX. Like dovecot, it
+// drops the connection on a command line past 64 KiB.
 type headerServer struct {
-	pool *Pool
-	mu   sync.Mutex
-	log  []fetchLog
+	pool     *Pool
+	mu       sync.Mutex
+	log      []fetchLog
+	searches []int // the length of each UID SEARCH line
 }
+
+// maxCommandLine is dovecot's limit on a command line (imap_max_line_length, 64 KiB).
+const maxCommandLine = 64 << 10
 
 type fetchLog struct {
 	items string
@@ -96,13 +102,40 @@ type fetchLog struct {
 
 func newHeaderServer(t *testing.T, msgs map[imap.UID]fakeMsg) *headerServer {
 	t.Helper()
+	return newMailServer(t, msgs, nil)
+}
+
+func newMailServer(t *testing.T, inbox, sent map[imap.UID]fakeMsg) *headerServer {
+	t.Helper()
 	s := &headerServer{}
+	selected := inbox // the folder last selected, on any connection: tests use one at a time
 	addr := mailtest.Listen(t, "* OK ready\r\n", func(tag, verb, line string) (string, bool) {
+		s.mu.Lock()
+		msgs := selected
+		s.mu.Unlock()
+		if len(line) > maxCommandLine {
+			return "* BYE Too long argument.\r\n", true
+		}
 		switch {
 		case verb == "LOGOUT":
 			return "* BYE\r\n" + tag + " OK\r\n", true
-		case verb == "SELECT":
+		case verb == "SELECT" || verb == "EXAMINE":
+			msgs = inbox
+			if name := strings.Trim(strings.SplitN(line, " ", 3)[2], `"`); sent != nil && name != "INBOX" {
+				if name != "Sent" {
+					return tag + " NO [NONEXISTENT] no such mailbox\r\n", false
+				}
+				msgs = sent
+			}
+			s.mu.Lock()
+			selected = msgs
+			s.mu.Unlock()
 			return fmt.Sprintf("* %d EXISTS\r\n* OK [UIDVALIDITY 1] ok\r\n", len(msgs)) + tag + " OK [READ-WRITE] done\r\n", false
+		case verb == "UID" && strings.Contains(line, " SEARCH "):
+			s.mu.Lock()
+			s.searches = append(s.searches, len(line))
+			s.mu.Unlock()
+			return "* SEARCH" + search(line, msgs) + "\r\n" + tag + " OK\r\n", false
 		case verb == "UID" && strings.Contains(line, " THREAD "):
 			// One thread of every message, oldest first.
 			var uids []string
@@ -129,6 +162,20 @@ func newHeaderServer(t *testing.T, msgs map[imap.UID]fakeMsg) *headerServer {
 	clk := &clock.Clock{}
 	s.pool = NewPool(t.Context(), testServer(addr), clk.Now)
 	return s
+}
+
+// search answers a search of In-Reply-To and References for quoted Message-IDs: the UIDs of
+// msgs whose fields hold any of them, each led by a space.
+func search(line string, msgs map[imap.UID]fakeMsg) string {
+	ids := regexp.MustCompile(`"(<[^"]*>)"`).FindAllStringSubmatch(line, -1)
+	var out strings.Builder
+	for u, m := range msgs {
+		fields := pick(m.header, []string{"In-Reply-To", "References"})
+		if slices.ContainsFunc(ids, func(id []string) bool { return strings.Contains(fields, id[1]) }) {
+			fmt.Fprintf(&out, " %d", u)
+		}
+	}
+	return out.String()
 }
 
 func parseUIDs(set string) []imap.UID {
