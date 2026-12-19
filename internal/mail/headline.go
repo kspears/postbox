@@ -378,9 +378,7 @@ func shortHeadline(raw []byte) (subject string, subjCut bool, messageID string, 
 		subject += CutMark
 	}
 	if id != "" {
-		var h gomail.Header
-		h.Set("Message-Id", id)
-		messageID, _ = h.MessageID()
+		messageID = readMessageID(id)
 	}
 	date, _ = netmail.ParseDate(d)
 	return subject, subjCut, messageID, date

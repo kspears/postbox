@@ -13,7 +13,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/emersion/go-imap/v2"
-	gomail "github.com/emersion/go-message/mail"
 )
 
 // Cursor places a conversation in a folder's newest-first order: the arrival time and UID of
@@ -291,10 +290,7 @@ func (c *Conn) replyWeighed(batch []imap.UID, section *imap.FetchItemBodySection
 		for _, f := range fields {
 			for _, v := range h.Values(f) {
 				// The list up to a malformed id is kept, as go-imap reads ENVELOPE's In-Reply-To.
-				var parsed gomail.Header
-				parsed.Set(f, v)
-				named, _ := parsed.MsgIDList(f)
-				for _, id := range named {
+				for _, id := range readMsgIDList(v) {
 					if w, ok := want[id]; ok {
 						each(m.UID, w)
 					}
