@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 func TestRedact(t *testing.T) {
@@ -77,7 +79,7 @@ func TestRedact(t *testing.T) {
 		{"Your verification code is 482\u00a0913.", "Your verification code is [code]."},
 		{"Card 4111\u202f1111\u202f1111\u202f1111 was charged", "Card [card ••1111] was charged"},
 		{"Account 0001\u20072345\u20076789 is overdrawn", "Account [number ••6789] is overdrawn"},
-		{"Call 555\u00a0123\u00a04567 to log in", "Call 555\u00a0123\u00a04567 to log in"},
+		{"Call 555\u00a0123\u00a04567 to log in", "Call 555 123 4567 to log in"}, // spaces become plain
 	}
 	for _, c := range cases {
 		if got := redact(c.in); got != c.want {
@@ -242,8 +244,8 @@ func TestRedactKeepsWhatMainHid(t *testing.T) {
 	}
 }
 
-// linkSeeds are the links earlier rounds found redacted wrongly, one way or the other.
-var linkSeeds = []string{
+// redactSeeds are the inputs earlier rounds found redacted wrongly, one way or the other.
+var redactSeeds = []string{
 	"[https://example.test/magic/AbCdEfGhIjKlMnOpQrStUv][reset-link]",
 	"see (https://x.example/reset/AbCdEfGhIjKlMnOpQrStUv).Next",
 	`https://x.example/r/AbCdEfGhIjKlMnOpQrStUv"x.y`,
@@ -259,6 +261,7 @@ var linkSeeds = []string{
 	"https://a.test/x?q=1,https://user:hunter6pw@b.test/y?t=SECRET12",
 	"https://a.example/AbCdEfGhIjKlMnOpQrStK.?]''",
 	"http:///000000000000000000A!#0",
+	"http:///00AAAAAAAAaAaAaAaAaA.#o",
 	`Go https://x.example/a"1?token=S3CRETxyz now`,
 	"Go https://x.example/a[1]?token=S3CRETxyz now",
 	"Go https://x.example/a(1)?token=S3CRETxyz now",
@@ -269,37 +272,90 @@ var linkSeeds = []string{
 	"https://x.example/a(1)https://user:hunterpw@b.example/y?t=S3CRETxyz",
 	`https://x.example/AbCdEfGhIjKlMnOpQrStUv"x?t=S3CRETxyz`,
 	"(see https://a.test/x)?really",
+	// Hidden by a later rule on origin/main, from text a link step hiding more removed.
+	"Confirm: https://shop.test/c?f[otp]=1 482913",
+	"https://a.test/x(1)?code 482913",
+	`https://a.test/r?id="12345 6789012`,
+	`"https://a.test/x"?t=12345 6789012`,
+	"https://a.test/x?q=[code] 482913",
+	"https://a.test/x?d=(2026-01-15) 1234567890",
+	"https://shop.test/a(b)?pin 482913",
+	"482913\u00a04111 1111 1111 111177",
+	"Verify: https://shop.test/c?otp=1 482913",
+	"Your one\u00a0time code: 482913",
+	// Joined links whose first path segment is a token.
+	"https://a.test/report-123456789012345,https://user:hunterpw@b.test/y",
+	"https://a.test/AbCdEfGhIjKlMnOpQrStUv,https://user:hunterpw@b.test/y",
+	"https://a.test/plain,https://user:hunterpw@b.test/y",
+	"https://a.test/a8f3k2m9x7q4w1z6b5n0/https://user:hunterpw@b.test/y",
+	strings.Repeat("x", 285) + " card 4111 1111 1111 1111 ok",
+	strings.Repeat("(https://a.test/x)", 50),
+	strings.Repeat("http://a(", 40),
+	strings.Repeat("http://a[", 40) + "?x",
 }
 
-// wordsShown returns the runs of letters and digits of in that ref hid and got shows. The
-// word in got's own marks ("[token]") is not one of in's.
-func wordsShown(in, ref, got string) []string {
-	got = strings.ReplaceAll(got, "[token]", "[]")
-	var shown []string
-	for _, w := range regexp.MustCompile(`[A-Za-z0-9]+`).FindAllString(in, -1) {
-		if !strings.Contains(ref, w) && strings.Contains(got, w) {
-			shown = append(shown, w)
+// markWords are the words of the marks redact writes, which are not the mail's.
+var markWords = strings.NewReplacer("[token]", "[]", "[code]", "[]", "[ssn]", "[]", "[card ••", "[••", "[number ••", "[••")
+
+var reWord = regexp.MustCompile(`[\p{L}\p{N}]+`)
+
+// shownMore returns the runs of letters and digits that got shows more times than ref does.
+// Counting, not looking for each word, catches a word hidden in one place and shown in
+// another, and a hidden word that is part of a shown one.
+func shownMore(got, ref string) []string {
+	count := map[string]int{}
+	for _, w := range reWord.FindAllString(markWords.Replace(ref), -1) {
+		count[w]++
+	}
+	var more []string
+	for _, w := range reWord.FindAllString(markWords.Replace(got), -1) {
+		if count[w]--; count[w] < 0 {
+			more = append(more, w)
 		}
 	}
-	return shown
+	return more
 }
 
-// The links redacted wrongly before are redacted at least as origin/main redacted them.
-func TestRedactLinkSeeds(t *testing.T) {
-	for _, in := range linkSeeds {
-		if shown := wordsShown(in, referenceRedactLinks(in), redactLinks(in)); len(shown) > 0 {
-			t.Errorf("%q: %q shows %v", in, redactLinks(in), shown)
+// spaced is in with each Unicode space separator replaced by a plain space: redact reads every
+// one as origin/main's rules read U+0020, so that is the input the reference is given.
+func spaced(in string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.Is(unicode.Zs, r) {
+			return ' '
 		}
+		return r
+	}, in)
+}
+
+// checkAgainstMain fails when redact shows a run of letters and digits more often than
+// origin/main's redact does.
+func checkAgainstMain(t *testing.T, in string) {
+	t.Helper()
+	got, ref := redact(in), mainRedact(spaced(in))
+	if more := shownMore(got, ref); len(more) > 0 {
+		t.Errorf("%q:\n got  %q\n main %q\n shows %v", in, got, ref, more)
 	}
-	// A query runs on through brackets and quotes to white space.
+}
+
+// Nothing origin/main's redact hid shows for the inputs found wrong before.
+func TestRedactSeeds(t *testing.T) {
+	for _, in := range redactSeeds {
+		checkAgainstMain(t, in)
+	}
+	for _, r := range mainHid {
+		checkAgainstMain(t, r.in)
+	}
 	for in, hidden := range map[string]string{
 		"https://bank.example/reset?user[email]=a@example.test&user[token]=SECRET13": "SECRET13",
 		`https://example.test/a?t=SE"CRET6`:                                          "CRET6",
 		"(https://example.test/a?t=(SECRET14))":                                      "SECRET14",
 		"https://x.example/a(1)?token=SECRET15":                                      "SECRET15",
 		"https://x.example/a(1)https://user:hunterpw@b.example/y":                    "hunterpw",
+		"https://a.test/report-123456789012345,https://user:hunterpw@b.test/y":       "hunterpw",
+		"Confirm: https://shop.test/c?f[otp]=1 482913":                               "482913",
+		`https://a.test/r?id="12345 6789012`:                                         "6789012",
 	} {
-		if got := redactLinks(in); strings.Contains(got, hidden) {
+		if got := redact(in); strings.Contains(got, hidden) {
 			t.Errorf("%q: %q shows %q", in, got, hidden)
 		}
 	}
@@ -317,17 +373,16 @@ func TestRedactKeepsTextAfterLink(t *testing.T) {
 		"[a](https://a.test/x(1)?t=SECRET4) words":                         "[a](https://a.test/x(1)?[…]) words",
 		"(see https://a.test/x)? Really":                                   "(see https://a.test/x)? Really",
 	} {
-		if got := redactLinks(in); got != want {
+		if got := redact(in); got != want {
 			t.Errorf("%q:\n got %q\nwant %q", in, got, want)
 		}
 	}
 }
 
-// FuzzRedactLinks builds text from links, brackets, quotes, punctuation, tokens, credentials
-// and queries, and fails when a run of letters and digits origin/main's link redaction hid is
-// shown by the branch's.
-func FuzzRedactLinks(f *testing.F) {
-	for _, s := range linkSeeds {
+// FuzzRedact fails when redact shows a run of letters and digits more often than
+// origin/main's redact (redact_reference_test.go) does for the same text.
+func FuzzRedact(f *testing.F) {
+	for _, s := range redactSeeds {
 		f.Add(s)
 	}
 	for _, r := range mainHid {
@@ -335,30 +390,56 @@ func FuzzRedactLinks(f *testing.F) {
 	}
 	f.Add("https://example.test/magic/AbCdEfGhIjKlMnOpQrStUv")
 	f.Fuzz(func(t *testing.T, in string) {
-		if len(in) > 4<<10 {
+		if len(in) > 4<<10 || !utf8.ValidString(in) {
 			return
 		}
-		if shown := wordsShown(in, referenceRedactLinks(in), redactLinks(in)); len(shown) > 0 {
-			t.Errorf("%q: %q shows %v (origin/main: %q)", in, redactLinks(in), shown, referenceRedactLinks(in))
-		}
+		checkAgainstMain(t, in)
 	})
 }
 
-// The same, over text assembled from the pieces links are made of.
-func TestRedactLinksAssembled(t *testing.T) {
+// The same, over text assembled from the pieces links, codes and numbers are made of.
+func TestRedactAssembled(t *testing.T) {
 	pieces := []string{"https://", "http://", "HTTPS://", "a.example", "b.test", "/", "/x", "?", "#", "&", "=",
 		"t=", "user:hunterpw@", "u@", "AbCdEfGhIjKlMnOpQrStUv", "a8f3k2m9x7q4w1z6b5n0", "SECRET", "[", "]",
 		"(", ")", `"`, "'", ".", ",", ";", ":", "!", "-", "_", "~", "%", "@", " ", "words", "<", ">", "[label]",
-		"Tok3nAbCdEf9XyQw2Er5K", "AbCdEfGhIjKlMnOpQrStK"}
+		"Tok3nAbCdEf9XyQw2Er5K", "AbCdEfGhIjKlMnOpQrStK", "482913", "12345", "6789", "4111 1111 1111 1111",
+		" code ", "otp", "\u00a0", "2026-01-15", " 07:15", "123-45-6789"}
 	r := rand.New(rand.NewPCG(7, 8))
-	for range 400_000 {
+	for range 100_000 {
 		var b strings.Builder
 		for range 1 + r.IntN(16) {
 			b.WriteString(pieces[r.IntN(len(pieces))])
 		}
 		in := b.String()
-		if shown := wordsShown(in, referenceRedactLinks(in), redactLinks(in)); len(shown) > 0 {
-			t.Fatalf("%q: %q shows %v (origin/main: %q)", in, redactLinks(in), shown, referenceRedactLinks(in))
+		got, ref := redact(in), mainRedact(spaced(in))
+		if more := shownMore(got, ref); len(more) > 0 {
+			t.Fatalf("%q:\n got  %q\n main %q\n shows %v", in, got, ref, more)
+		}
+	}
+}
+
+// A link step that looked for each link's run end from the link on took quadratic time on
+// links that a bracket or quote ends with no space between: 1 MB of "http://a(" took 36 s
+// against origin/main's 0.25 s. Each shape must take a small multiple of origin/main's time,
+// and twice the text about twice the time.
+func TestRedactLinksTime(t *testing.T) {
+	timed := func(f func(string) string, in string) time.Duration {
+		start := time.Now()
+		f(in)
+		return time.Since(start)
+	}
+	for _, unit := range []string{"http://a(", "http://a[", "http://a'", `"http://a`} {
+		for _, end := range []string{"", "?x"} {
+			half := strings.Repeat(unit, (512<<10)/len(unit)) + end
+			full := strings.Repeat(unit, (1<<20)/len(unit)) + end
+			ref := timed(mainRedact, full)
+			got := timed(redact, full)
+			if got > 4*ref+100*time.Millisecond {
+				t.Errorf("%q%s, 1 MB: %v, origin/main %v", unit, end, got, ref)
+			}
+			if h := timed(redact, half); got > 3*h+50*time.Millisecond {
+				t.Errorf("%q%s: 512 KB %v, 1 MB %v", unit, end, h, got)
+			}
 		}
 	}
 }

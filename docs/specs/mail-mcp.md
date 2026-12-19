@@ -314,7 +314,8 @@ one of the server's own messages, `server_message` (`summary`).
 Header values a sender writes are cut in every result and log entry, on a character boundary,
 with `[…]` at the end of a cut value: a subject at 300 characters (in a log entry, at the last
 white space within them, so the cut splits no link or number that `activity` then redacts), a person's name or an
-attachment's name or type at 200, an address at 320 and a Message-ID at 250. A list of people
+attachment's name or type at 200 (an attachment's name is redacted from its first 1,024 bytes
+only), an address at 320 and a Message-ID at 250. A list of people
 (`participants`, `from`, `to`, `cc`) shows its first 20 and an attachment list its first 50,
 then one entry with no address whose name is `[…] <n> more`, or `[…] more` when the number is
 not known: the list's header was cut (see below), or the list is `participants`. The server
@@ -499,8 +500,8 @@ and drafts keep the original. Redaction is best effort:
 - A run of 13 to 19 digits, spaces or dashes allowed between them, that passes the Luhn check
   becomes `[card ••1234]`, keeping the last four.
 - `###-##-####` becomes `[ssn]`.
-- In the code, number and date rules, any Unicode space separator, such as a no-break space,
-  separates digits as a space does.
+- Any Unicode space separator, such as a no-break space, becomes a plain space first, so it
+  separates digits, code words and links as a space does.
 - Any other run of 9 or more digits becomes `[number ••1234]`, except a North American phone
   number written with separators (the area code in parentheses or not), a ZIP+4 code and an
   amount.
@@ -511,21 +512,21 @@ and drafts keep the original. Redaction is best effort:
   counts as a date. A number of 8 digits or fewer beside a date is therefore shown, as it
   would be anywhere else away from a code word.
 - A link loses its query and fragment, written `?[…]`, and any user name and password, written
-  `[…]@`. A link starts at `http://` or `https://` and runs to white space, `<`, `>`, a quote,
-  a parenthesis or a bracket; sentence punctuation at its end stays in the text. Two rules
-  extend this. Once a link has a `?` or `#`, its query or fragment runs on to the next white
-  space, `<` or `>`, whatever brackets, parentheses or quotes are in it, and all of it is hidden
-  (`…/reset?user[email]=a&user[token]=…` becomes `…/reset?[…]`), joined links included, as a
-  redirect's target is; a closing bracket, parenthesis or quote the query does not open, and
-  sentence punctuation, at its very end stay in the text. And a further `http://` or `https://`
-  in a link before any `?` or `#` (`a.test/x,https://user:pw@b.test/y`) loses its own user name
-  and password. When a bracket, parenthesis or quote ends the link before the first `?` or `#`
-  up to the next white space, `<` or `>` (`https://x.test/a(1)?token=…`), the link is
-  redacted as it is alone, the text between it and the `?` or `#` is shown as it is, and from
-  the `?` or `#` on is hidden as a query, with the same give-back at its very end, unless
-  another `http://` or `https://` starts before it, which is then a link of its own. So a
-  question mark and a word straight after a closed link (`(see https://a.test/x)?really`)
-  hide the word.
+  `[…]@`. These rules run in two steps. First the rules above and this one as they stood
+  before this server's hardening, unchanged: a link runs from `http://` or `https://` to white
+  space, `<`, `>`, a quote, a parenthesis or a bracket, sentence punctuation at its end staying
+  in the text. Then one last pass over that result, which only removes text or puts a fixed
+  mark in its place, so it can never show what the first step hid. In it a link's run goes on
+  to the next white space, `<` or `>` (a `[card ••1234]` or `[number ••1234]` mark that starts
+  in it is taken whole), and from the run's first `?` or `#` to its end becomes `?[…]`, through
+  any bracket, parenthesis or quote (`…/reset?user[email]=a&user[token]=…`,
+  `https://x.test/a(1)?token=…`, a redirect's target), but for a closing bracket, parenthesis
+  or quote the hidden part does not open and sentence punctuation at its very end; a `?` that
+  is only such punctuation stays. Before that `?` or `#`, each `//` that still shows a user
+  name (`a.test/x,https://user:pw@b.test/y`) becomes `//[…]@`. What this gives up: a mark the
+  first step wrote glued to a query is hidden with it (`…/c?f[otp]=1 482913` gives
+  `…/c?[…] [code]`), and a question mark and a word straight after a closed link
+  (`(see https://a.test/x)?really`) hide the word.
   A path segment of 20 or more characters that mixes letters with at least 3 digits,
   or that has no `-`, `_`, `.` or `~` and whose letters are each at least a quarter upper and
   a quarter lower case, becomes `[token]`; a run-together title of short words can match. Unsubscribe reads headers, not body links, so it is unaffected.

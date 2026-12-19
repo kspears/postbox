@@ -171,8 +171,24 @@ func peopleOut(ps []pbmail.Person, left int) []pbmail.Person {
 	return out
 }
 
-// subjectOut is a subject for a result: redacted, then cut.
+// subjectOut is a subject for a result: redacted, then cut. A subject is at most 32 KiB, as
+// the mail package reads header fields (maxEnvelopeBytes), which bounds what redact reads here.
 func subjectOut(v string) string { return clip(redact(v), maxHeaderSubject) }
+
+// maxNameRedacted is how much of an attachment's name is redacted before it is cut to maxName:
+// redact runs in the server's own process, and a name past 1,024 bytes is no file name.
+const maxNameRedacted = 1024
+
+// firstBytes is v cut to at most n bytes, at a character boundary.
+func firstBytes(v string, n int) string {
+	if len(v) <= n {
+		return v
+	}
+	for n > 0 && !utf8.RuneStart(v[n]) {
+		n--
+	}
+	return v[:n]
+}
 
 // isKept reports whether move will refuse a message (spec, "Kept messages").
 func isKept(folder string, flags []imap.Flag) bool {
@@ -536,7 +552,8 @@ func messageHeaders(m pbmail.Message) messageOut {
 		Kept: isKept(m.Folder, m.Flags), Attachments: []attachmentOut{},
 	}
 	for _, a := range m.Attachments[:min(len(m.Attachments), maxAttachments)] {
-		o.Attachments = append(o.Attachments, attachmentOut{Name: clip(redact(a.Name), maxName), Type: clip(a.Type, maxName), Size: a.Size})
+		name := clip(redact(firstBytes(a.Name, maxNameRedacted)), maxName)
+		o.Attachments = append(o.Attachments, attachmentOut{Name: name, Type: clip(a.Type, maxName), Size: a.Size})
 	}
 	if n := len(m.Attachments) - maxAttachments; n > 0 {
 		o.Attachments = append(o.Attachments, attachmentOut{Name: fmt.Sprintf("%s %d more", cutMark, n)})

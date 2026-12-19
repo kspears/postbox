@@ -195,3 +195,21 @@ func TestLoggedSubjectCutAtSpace(t *testing.T) {
 		}
 	}
 }
+
+// An attachment's name is redacted only up to 1,024 bytes, so 50 names of 1 MB cost no more
+// than 50 short ones; the result shows its first maxName characters as before.
+func TestAttachmentNameRedactedShort(t *testing.T) {
+	name := "é" + strings.Repeat("http://a(", (1<<20)/9)
+	var m pbmail.Message
+	for range 50 {
+		m.Attachments = append(m.Attachments, pbmail.Attachment{Name: name, Type: "application/octet-stream"})
+	}
+	start := time.Now()
+	o := messageHeaders(m)
+	if d := time.Since(start); d > time.Second {
+		t.Errorf("50 names of 1 MB took %v", d)
+	}
+	if got, want := o.Attachments[0].Name, clip(redact(name[:1024]), maxName); got != want {
+		t.Errorf("name %q, want %q", got[:40], want[:40])
+	}
+}

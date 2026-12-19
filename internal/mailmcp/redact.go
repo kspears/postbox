@@ -12,16 +12,31 @@ import (
 // effort, meant to catch what a person would not want sent to a model by accident; the owner
 // still reads the original in their mail app. It applies to what the model reads only: the
 // mailbox, the log and drafts keep the original text.
+//
+// It runs origin/main's rules, then hideQueries, which only removes: so it never shows what
+// origin/main's rules hid. Every Unicode space separator is first read as a plain space, as
+// those rules read U+0020, so a no-break space joins nothing a space would not.
 func redact(s string) string {
 	if s == "" {
 		return s
 	}
-	s = redactLinks(s)
+	s = plainSpaces(s)
+	s = reURL.ReplaceAllStringFunc(s, redactURL)
 	s, dates := setDatesAside(s)
 	s = reSSN.ReplaceAllString(s, "[ssn]")
 	s = reDigits.ReplaceAllStringFunc(s, redactNumber)
 	s = redactCodes(s)
-	return putDatesBack(s, dates)
+	return hideQueries(putDatesBack(s, dates))
+}
+
+// plainSpaces replaces each Unicode space separator in s with a plain space.
+func plainSpaces(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.Is(unicode.Zs, r) {
+			return ' '
+		}
+		return r
+	}, s)
 }
 
 // datePlaceholder stands in for a date while the number and code rules run. It has no digits,
@@ -88,10 +103,14 @@ func putDatesBack(s string, dates []string) string {
 }
 
 var (
-	// reURL finds a link, as origin/main did: it ends at white space, "<", ">", a quote, a
-	// parenthesis or a bracket (redactLinks runs a query on past the last four).
 	reURL = regexp.MustCompile(`(?i)\bhttps?://[^\s<>"'()\[\]]+`)
-	reSSN = regexp.MustCompile(`\b\d{3}-\d{2}-\d{4}\b`)
+	// reLink finds where hideQueries takes a link to start, as reURL does; reRun, the run of a
+	// link that starts a string, to white space, "<" or ">" outside a mark with a space inside;
+	// reUser, a "//" authority's user name and password.
+	reLink = regexp.MustCompile(`(?i)\bhttps?://`)
+	reRun  = regexp.MustCompile(`^(?:\[(?:card|number) ••\d{4}\]|[^\s<>])*`)
+	reUser = regexp.MustCompile(`//[^/]*@`)
+	reSSN  = regexp.MustCompile(`\b\d{3}-\d{2}-\d{4}\b`)
 	// reDate finds a date with a four-digit year, written year first (2026-12-11) or day or month
 	// first (11-12-2026), and the time after it, if any (07:15, 7:15:37.123).
 	reDate = regexp.MustCompile(`\b(?:` + year + `-` + month + `-` + day + `|` + day + `-` + day + `-` + year + `)` +
@@ -211,46 +230,31 @@ func luhn(digits string) bool {
 	return sum%10 == 0
 }
 
-// redactLinks redacts the links in s: each match of reURL as redactURL does, and a link's
-// query or fragment runs on to the next white space, "<" or ">", through any bracket,
-// parenthesis or quote, and is hidden whole ("?user[token]=…"); a closing bracket, parenthesis
-// or quote it does not open, and sentence punctuation, at its very end are given back to the
-// text. When a bracket, parenthesis or quote ended the match before the first "?" or "#" of
-// that run ("…/a(1)?token=…"), the match is redacted as it is alone, the text up to the "?" or
-// "#" stays as it is, and the rest is hidden as a query, unless another link starts first.
-func redactLinks(s string) string {
+// hideQueries removes from s, redact's output so far, what a link's query can still show. A
+// link's run goes from its http:// or https:// to the next white space, "<" or ">", taking in
+// a mark the number rules wrote with a space inside ("[card ••1111]") so none is left half.
+// From the first "?" or "#" of the run to its end becomes "?[…]", but for a closing bracket,
+// parenthesis or quote the hidden part does not open, and sentence punctuation, at the very
+// end; a "query" of only those stays. Before that, each "//" authority that still shows a user
+// name ("//user:pw@host", where a token mark took the scheme before it) becomes "//[…]@". It
+// only deletes text or puts a fixed mark in its place, and reads each run once.
+func hideQueries(s string) string {
 	var b strings.Builder
 	last := 0
-	matches := reURL.FindAllStringIndex(s, -1)
-	for n, m := range matches {
-		if m[0] < last {
-			continue // inside the query of the link before
+	for _, st := range reLink.FindAllStringIndex(s, -1) {
+		if st[0] < last {
+			continue // in the run of the link before
 		}
-		b.WriteString(s[last:m[0]])
-		match := s[m[0]:m[1]]
-		end := len(s) // where the run of the link's characters ends
-		if i := strings.IndexAny(s[m[0]:], " \t\n\f\r<>"); i >= 0 {
-			end = m[0] + i
+		run := reRun.FindString(s[st[0]:])
+		head, query := run, ""
+		if q := strings.IndexAny(run, "?#"); q >= 0 {
+			head, query = run[:q], run[q:]
 		}
-		last = m[1]
-		q := strings.IndexAny(s[m[0]:end], "?#")
-		if q < 0 || q > len(match) && n+1 < len(matches) && matches[n+1][0] < m[0]+q {
-			b.WriteString(redactURL(match))
-			continue
+		if hidden, trail := splitTrail(query); hidden != "" {
+			query = "?[…]" + trail
 		}
-		query, trail := splitTrail(s[m[0]+q : end])
-		if query == "" { // the "?" ends a sentence, and what follows it is not the link's
-			b.WriteString(redactURL(match) + s[m[1]:end])
-			last = end
-			continue
-		}
-		if q >= len(match) {
-			b.WriteString(redactURL(match) + s[m[1]:m[0]+q])
-		} else {
-			b.WriteString(redactLink(match[:q]))
-		}
-		b.WriteString("?[…]" + trail)
-		last = end
+		b.WriteString(s[last:st[0]] + reUser.ReplaceAllString(head, "//[…]@") + query)
+		last = st[0] + len(run)
 	}
 	b.WriteString(s[last:])
 	return b.String()
@@ -258,9 +262,7 @@ func redactLinks(s string) string {
 
 // redactURL drops a link's query and fragment, where sign-in, reset and tracking tokens live,
 // and masks path segments that look like tokens. The scheme, host and the rest of the path stay,
-// so the link still says where it goes. A further http:// or https:// in it is a link joined
-// on with nothing between ("a.test/x,https://user:pw@b.test/y"): that link's user name and
-// password are masked too.
+// so the link still says where it goes.
 func redactURL(u string) string {
 	// Trailing punctuation belongs to the sentence, not the link.
 	trail := ""
@@ -268,14 +270,10 @@ func redactURL(u string) string {
 		trail = u[len(u)-1:] + trail
 		u = u[:len(u)-1]
 	}
+	cut := false
 	if i := strings.IndexAny(u, "?#"); i >= 0 {
-		return redactLink(u[:i]) + "?[…]" + trail
+		u, cut = u[:i], true
 	}
-	return redactLink(u) + trail
-}
-
-// redactLink is redactURL for a link with no query or fragment and nothing after it.
-func redactLink(u string) string {
 	scheme, rest, _ := strings.Cut(u, "://")
 	host, path, hasPath := strings.Cut(rest, "/")
 	if i := strings.LastIndexByte(host, '@'); i >= 0 {
@@ -284,34 +282,17 @@ func redactLink(u string) string {
 	if hasPath {
 		segs := strings.Split(path, "/")
 		for i, seg := range segs {
-			before := host
-			if i >= 2 {
-				before = segs[i-2]
-			}
-			// Before a query, a segment's trailing punctuation may be the sentence's
-			// ("…/Tok3n.?"), as redactURL takes it, or the token's.
-			word := strings.TrimRight(seg, ".,;:!?")
-			switch {
-			case looksLikeToken(seg):
+			if looksLikeToken(seg) {
 				segs[i] = "[token]"
-			case looksLikeToken(word):
-				segs[i] = "[token]" + seg[len(word):]
-			case i >= 1 && segs[i-1] == "" && endsInScheme(before):
-				if j := strings.LastIndexByte(seg, '@'); j >= 0 {
-					segs[i] = "[…]" + seg[j:] // a joined link's user name and password
-				}
 			}
 		}
 		path = "/" + strings.Join(segs, "/")
 	}
-	return scheme + "://" + host + path
-}
-
-// endsInScheme reports whether s ends in "http:" or "https:", in any case: the "//" after it
-// starts a link's authority.
-func endsInScheme(s string) bool {
-	s = strings.ToLower(s)
-	return strings.HasSuffix(s, "http:") || strings.HasSuffix(s, "https:")
+	out := scheme + "://" + host + path
+	if cut {
+		out += "?[…]"
+	}
+	return out + trail
 }
 
 // splitTrail splits off the end of a query that belongs to the sentence, not the link:
