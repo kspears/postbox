@@ -177,8 +177,8 @@ const maxConversationReplies = 100
 // it left out: one fetch reads the arrival of every message of the thread, and only the kept
 // ones have their headers and structure read. Replies from sent are searched for every kept
 // message and come in addition, the maxConversationReplies with the highest UIDs (the last put
-// in Sent), picked from the search's result before any is read; any others are left out
-// uncounted.
+// in Sent), picked from the confirmed hits (see answering) before any is read; any others are
+// left out uncounted. A reply with the Message-ID of a folder's message is kept beside it.
 func (c *Conn) Conversation(folder string, id imap.UID, sent string, limit int) (msgs []Message, left int, err error) {
 	if _, err := c.Client.Select(folder, nil).Wait(); err != nil {
 		return nil, 0, err
@@ -211,8 +211,11 @@ func (c *Conn) Conversation(folder string, id imap.UID, sent string, limit int) 
 		if err != nil {
 			return nil, 0, err
 		}
+		// Webmail drops a reply whose Message-ID a message of the folder already has, a copy of
+		// it filed there. A limited read keeps both: a sender who received the reply knows its
+		// Message-ID and could otherwise put a forgery in its place.
 		for _, r := range replies {
-			if !slices.ContainsFunc(msgs, func(m Message) bool { return m.messageID != "" && m.messageID == r.messageID }) {
+			if limit > 0 || !slices.ContainsFunc(msgs, func(m Message) bool { return m.messageID != "" && m.messageID == r.messageID }) {
 				msgs = append(msgs, r)
 			}
 		}

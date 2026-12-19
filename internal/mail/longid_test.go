@@ -319,3 +319,36 @@ func TestRepliesManyHits(t *testing.T) {
 		s.mu.Unlock()
 	}
 }
+
+// A sender who received the owner's reply knows its Message-ID and can send a message that
+// carries it. A limited read keeps both, each under its own folder and uid, so the forgery
+// cannot stand in for the real reply. Webmail keeps the folder's message alone, as before.
+func TestConversationSameIDReply(t *testing.T) {
+	inbox := map[imap.UID]fakeMsg{
+		1: replyMsg("root@example.test", "", testDate),
+		2: replyMsg("mine@example.test", "root@example.test", testDate),
+	}
+	sent := map[imap.UID]fakeMsg{1: replyMsg("mine@example.test", "root@example.test", testDate)}
+	for _, tt := range []struct {
+		limit int
+		want  []string
+	}{{100, []string{"INBOX 1", "INBOX 2", "Sent 1"}}, {0, []string{"INBOX 1", "INBOX 2"}}} {
+		s := newMailServer(t, inbox, sent)
+		var got []Message
+		err := s.pool.Do(context.Background(), acct("pw"), func(c *Conn) (err error) {
+			got, _, err = c.Conversation("INBOX", 1, "Sent", tt.limit)
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var where []string
+		for _, m := range got {
+			where = append(where, fmt.Sprintf("%s %d", m.Folder, m.UID))
+		}
+		slices.Sort(where)
+		if !slices.Equal(where, tt.want) {
+			t.Errorf("limit %d: %v, want %v", tt.limit, where, tt.want)
+		}
+	}
+}

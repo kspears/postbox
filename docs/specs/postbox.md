@@ -699,6 +699,12 @@ performance panel, median of five tries.
    take webmail's memory and time. The mail MCP server converts in a child process with its
    own limits; webmail has no such process. Kevin chose on 2026-12-18 to give webmail its own
    conversion process in a follow-up change.
+6. A conversation drops a reply from Sent whose `Message-ID` a message of the open folder
+   already has, so a copy the user filed there is not shown twice. A sender who received the
+   user's reply knows its `Message-ID` and can send a message carrying it: the real reply then
+   disappears from the conversation and the sender's message stands in its place. The mail MCP
+   server keeps both; webmail keeps the present rule. Owner: Kevin, to decide whether webmail
+   should keep both too.
 
 ## Existing code touched
 
