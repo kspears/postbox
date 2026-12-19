@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -326,5 +327,101 @@ func TestRevokedKnownPair(t *testing.T) {
 	}
 	if a, ok := h.throttle.admit("a@example.test", netip.Addr{}, h.throttle.pair("a@example.test", goodPW)); !ok || a.good {
 		t.Errorf("the revoked pair is still known good (admitted %v)", ok)
+	}
+}
+
+// A write whose client has gone keeps its mailbox's place until the tool has finished: the SDK
+// closes a stateless request's session only once its handlers return. So 500 dropped save_draft
+// calls, stuck behind the mailbox's write lock, hold four places, the rest are refused at once,
+// and nothing piles up.
+func TestDroppedWriteHoldsItsPlace(t *testing.T) {
+	srv, _ := testHandler(t)
+	h := srv.Config.Handler.(*Handler)
+	const mailbox = "a@example.test"
+	if status, _ := post(t, srv.URL+"/mcp/"+mailbox, "Bearer "+goodPW); status != http.StatusOK {
+		t.Fatalf("sign-in: %d", status)
+	}
+	unlock := h.locks.lock(mailbox)
+	locked := true
+	defer func() {
+		if locked {
+			unlock()
+		}
+	}()
+	before := runtime.NumGoroutine()
+	call := fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"save_draft","arguments":{"to":["b@example.test"],"subject":"s","body":%q}}}`,
+		strings.Repeat("\U0001F600", maxDraftBody))
+	var refused atomic.Int32
+	var wg sync.WaitGroup
+	for range 500 {
+		wg.Go(func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+			defer cancel()
+			req, _ := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL+"/mcp/"+mailbox, strings.NewReader(call))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Accept", "application/json, text/event-stream")
+			req.Header.Set("Authorization", "Bearer "+goodPW)
+			if resp, err := http.DefaultClient.Do(req); err == nil {
+				if resp.StatusCode == http.StatusTooManyRequests {
+					refused.Add(1)
+				}
+				resp.Body.Close()
+			}
+		})
+	}
+	wg.Wait()
+	places := func() int {
+		h.inFlight.mu.Lock()
+		defer h.inFlight.mu.Unlock()
+		return h.inFlight.n[mailbox]
+	}
+	if n := places(); n != maxInFlight || refused.Load() != 500-maxInFlight {
+		t.Errorf("with the clients gone: %d places held, %d of 500 refused", n, refused.Load())
+	}
+	settled := time.Now().Add(3 * time.Second)
+	for runtime.NumGoroutine() > before+5*maxInFlight && time.Now().Before(settled) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if n := runtime.NumGoroutine(); n > before+5*maxInFlight {
+		t.Errorf("%d goroutines, from %d", n, before)
+	}
+	unlock()
+	locked = false
+	deadline := time.Now().Add(5 * time.Second)
+	for places() > 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if n := places(); n != 0 {
+		t.Errorf("%d places still held after the writes finished", n)
+	}
+}
+
+// A panic while signing in gives back the request's place and closes the throttle's attempt.
+func TestSignInPanicReleases(t *testing.T) {
+	srv, _ := testHandler(t)
+	h := srv.Config.Handler.(*Handler)
+	const mailbox = "a@example.test"
+	if status, _ := post(t, srv.URL+"/mcp/"+mailbox, "Bearer "+goodPW); status != http.StatusOK {
+		t.Fatalf("sign-in: %d", status)
+	}
+	h.pool = nil // Pool.Do panics
+	for _, pw := range []string{goodPW, "bcde-fghi-jklm-nopq"} {
+		req, _ := http.NewRequest(http.MethodPost, srv.URL+"/mcp/"+mailbox, strings.NewReader(initialize))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		req.Header.Set("Authorization", "Bearer "+pw)
+		if resp, err := http.DefaultClient.Do(req); err == nil {
+			resp.Body.Close()
+			t.Errorf("%s: answered %d, not cut by the panic", pw, resp.StatusCode)
+		}
+	}
+	h.inFlight.mu.Lock()
+	n := h.inFlight.n[mailbox]
+	h.inFlight.mu.Unlock()
+	h.throttle.mu.Lock()
+	w := h.throttle.mailbox[mailbox]
+	h.throttle.mu.Unlock()
+	if n != 0 || w == nil || w.inFlight != 0 {
+		t.Errorf("after the panics: %d places held, throttle window %+v", n, w)
 	}
 }

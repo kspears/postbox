@@ -206,7 +206,13 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// so its holder cannot pile up requests, and connections under the server's cap, waiting
 	// there. Any other pair is held by the throttle's own limits until it signs in, and counted
 	// only then, so a wrong password cannot use up the owner's requests.
+	// The place is given back however the request ends, a panic included.
 	var release func()
+	defer func() {
+		if release != nil {
+			release()
+		}
+	}()
 	if a.good {
 		if release, ok = h.inFlight.start(mailbox); !ok {
 			h.logf(caller, mailbox, "request", "too many at once")
@@ -215,9 +221,6 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if outcome := h.signIn(r.Context(), sess, a); outcome != "" {
-		if release != nil {
-			release()
-		}
 		h.logf(caller, mailbox, "sign-in", outcome)
 		switch outcome {
 		case "refused":
@@ -234,7 +237,6 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	defer release()
 	// The body is read only now, so a signed-in caller holds at most maxInFlight connections
 	// of a mailbox with slow bodies.
 	counted = true
@@ -262,6 +264,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // holds none, for an attempt the throttle admitted. The result is empty on success, otherwise
 // "refused" or "unreachable".
 func (h *Handler) signIn(ctx context.Context, s *session, a *attempt) string {
+	// The attempt is closed however sign-in ends; a panic counts as no answer.
+	outcome := noAnswer
+	defer func() { a.done(outcome) }()
 	// Apart from the request, so a caller that gives up before dovecot answers is still
 	// counted: dovecot received the login either way. Pool.Do bounds how long it waits.
 	err := h.pool.Do(context.WithoutCancel(ctx), s.account(), func(c *pbmail.Conn) error {
@@ -270,13 +275,12 @@ func (h *Handler) signIn(ctx context.Context, s *session, a *attempt) string {
 	})
 	switch {
 	case err == nil:
-		a.done(signedIn)
+		outcome = signedIn
 		return ""
 	case errors.Is(err, pbmail.ErrRefused):
-		a.done(refused)
+		outcome = refused
 		return "refused"
 	default:
-		a.done(noAnswer)
 		return "unreachable"
 	}
 }
