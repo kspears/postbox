@@ -44,8 +44,14 @@ func textOf(uid imap.UID, bs imap.BodyStructure) (textAt, bool) {
 	}}, true
 }
 
+// snippetText is the start of a message's text, and whether more of it followed.
+type snippetText struct {
+	text string
+	cut  bool
+}
+
 // snippets returns the start of each message's text, keyed by UID.
-func (c *Conn) snippets(texts []textAt) (map[imap.UID]string, error) {
+func (c *Conn) snippets(texts []textAt) (map[imap.UID]snippetText, error) {
 	type want struct {
 		part    *imap.BodyStructureSinglePart
 		section *imap.FetchItemBodySection
@@ -62,13 +68,15 @@ func (c *Conn) snippets(texts []textAt) (map[imap.UID]string, error) {
 		}
 		wanted[m.uid] = want{part: m.part, section: s}
 	}
-	out := map[imap.UID]string{}
+	out := map[imap.UID]snippetText{}
 	if len(wanted) == 0 {
 		return out, nil
 	}
-	runes, long := snippetRunes, false
+	// A pool that sets SnippetLength reads a snippet's cut from the flag; webmail reads it
+	// from the "…" a snippet cut by length ends in.
+	runes, marked := snippetRunes, true
 	if c.pool != nil {
-		runes, long = c.pool.snippetLength(), c.pool.SnippetLength > 0
+		runes, marked = c.pool.snippetLength(), c.pool.SnippetLength == 0
 	}
 
 	// One FETCH per distinct section, so no message is asked for a part it does not have. They
@@ -87,7 +95,8 @@ func (c *Conn) snippets(texts []textAt) (map[imap.UID]string, error) {
 		}
 		for _, b := range bufs {
 			raw := b.FindBodySection(s)
-			out[b.UID] = snippet(raw, wanted[b.UID].part, runes, long && len(raw) >= snippetFetch)
+			text, cut := snippet(raw, wanted[b.UID].part, runes, marked)
+			out[b.UID] = snippetText{text, cut}
 		}
 	}
 	return out, nil
@@ -209,9 +218,11 @@ func invisible(word string) bool {
 func invisibleRune(r rune) bool { return unicode.Is(unicode.Cf, r) || r == '\u034f' }
 
 // snippet turns the first bytes of a body part into a line of plain text, at most runes
-// characters and "…" when cut. more says the fetch stopped before the part ended, which also
-// ends the text in "…".
-func snippet(raw []byte, part *imap.BodyStructureSinglePart, runes int, more bool) string {
+// characters, and reports whether more of the text followed: it was cut at runes, the fetch
+// stopped before the part ended, or decoding failed part-way. With marked, a text cut at runes
+// ends in "…", as webmail shows it.
+func snippet(raw []byte, part *imap.BodyStructureSinglePart, runes int, marked bool) (string, bool) {
+	more := len(raw) >= snippetFetch
 	// The fetch stops part-way, possibly inside a base64 quantum or a "=XX" escape: trim to
 	// what decodes, then decode as a whole body would be.
 	switch strings.ToLower(part.Encoding) {
@@ -228,7 +239,8 @@ func snippet(raw []byte, part *imap.BodyStructureSinglePart, runes int, more boo
 			raw = raw[:i]
 		}
 	}
-	decoded, _ := io.ReadAll(textDecoder(bytes.NewReader(raw), part)) // keep what decoded
+	decoded, err := io.ReadAll(textDecoder(bytes.NewReader(raw), part)) // keep what decoded
+	more = more || err != nil
 
 	text := string(decoded)
 	if strings.EqualFold(part.Subtype, "html") || looksLikeHTML(text) {
@@ -246,9 +258,10 @@ func snippet(raw []byte, part *imap.BodyStructureSinglePart, runes int, more boo
 			_, size := utf8.DecodeRuneInString(text[cut:])
 			cut += size
 		}
-		text = strings.TrimSpace(text[:cut]) + "…"
-	} else if more && text != "" {
-		text += "…"
+		text, more = strings.TrimSpace(text[:cut]), true
+		if marked {
+			text += "…"
+		}
 	}
-	return text
+	return text, more && text != ""
 }

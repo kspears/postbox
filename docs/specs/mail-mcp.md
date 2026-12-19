@@ -315,8 +315,8 @@ one of the server's own messages, `server_message` (`summary`).
 - `kept_uids` are the messages `move` will refuse (see "Kept messages").
 
 Header values a sender writes are cut in every result and log entry, on a character boundary,
-with `[…]` at the end of a cut value: a subject at 300 characters (a log entry keeps a longer subject
-as the first 300 characters of its redacted text, so the cut splits no card number, code or
+with `[…]` at the end of a cut value: a subject at 300 characters (a log entry keeps a longer subject,
+or one the server cut at 32 KiB of header, as the first 300 characters of its redacted text, so the cut splits no card number, code or
 link that `activity` would then miss), a person's name or an attachment's name or type at 200
 (an attachment's name is redacted from its first 1,024 bytes only), an address at 320 and a Message-ID at 250. A list of people
 (`participants`, `from`, `to`, `cc`) shows its first 20 and an attachment list its first 50,
@@ -578,19 +578,31 @@ Text keeps its own space characters. The rules:
   or that has no `-`, `_`, `.` or `~` and whose letters are each at least a quarter upper and
   a quarter lower case, becomes `[token]`; a run-together title of short words can match. Unsubscribe reads headers, not body links, so it is unaffected.
 - Where text is cut before it is redacted, the end of what is shown is judged with what
-  follows it: a snippet (Postbox's is 160 characters; this server reads 320 and shows 160), an
-  attachment name read from its first 1,024 bytes, and a body read from its first 512 KiB or
-  cut by the conversion's work budget or a broken encoding. A rule can need what comes after a
-  match (the code word after a number, the rest of a spaced card number, the `@` after a
-  password), so from the end of the cut text's redaction the server drops a link that reaches
-  the end, from its `http`, then 128 characters, then back to white space when some is within
-  32 characters, never ending inside a mark, and marks the cut as that surface does (`…`,
-  `[…]`, or the body's last line). 128 comes from the patterns: a code word may stand 40 bytes
-  after a code of up to 9 characters, and a number runs up to 45 characters, so what could be
-  judged differently starts at most 49 characters before the cut; a mark is at most twice what
-  it replaces, so in the redacted text that is at most 98 characters. A body or name cut this
-  way shows up to 160 characters less than before; text with no white space is cut all the
-  same. Webmail's snippet is unchanged.
+  follows it: a snippet (Postbox's is 160 characters; this server reads 544 and shows 160), a
+  subject the server cut at 32 KiB of header, an attachment name read from its first 1,024
+  bytes, and a body read from its first 512 KiB or cut by the conversion's work budget or a
+  broken encoding. The mail package says which texts it cut, as data beside them; the server
+  never infers a cut from a text's own `…` or `[…]`, so a sender who ends a subject or message
+  that way loses nothing. A snippet is cut when it reached its length, when the fetch stopped
+  before the part ended, and when its transfer encoding failed part-way.
+  A rule can need up to 192 bytes after a match (the code word after a number, with the marks of
+  step 1 between them shorter than what they replace; the rest of a spaced card number), so the
+  server keeps only the start of the cut text's redaction that the rest could not change: it
+  also redacts the text without its last 192 bytes, and keeps what the two redactions share from
+  the start. From that start it drops a link whose run reaches the end, from its `http` (a path
+  segment or user name cut short cannot be judged; nothing before the link goes with it), a
+  mark cut short at the end, and trailing white space, then marks the cut as that surface does
+  (`…`, `[…]`, or the body's last line). A body or name cut this way loses at most what its
+  last 384 bytes redact to (usually what the last 192 do), plus a link that reaches the cut;
+  the snippet read of 544 characters (160 and twice 192) keeps 160 whenever no link reaches its
+  end. Where a reply's quote reached the cut and was taken out (a trailing quote,
+  or everything after an Outlook-style header), the reply above it is shown whole; where the
+  reply's own text reaches the cut, the cut's handling applies to it. Two shapes defeat this,
+  as origin/main's rules are written (origin/main had no handling of cut text at all): dates
+  between a code and its code word, since each is set aside as one character and a time may end
+  in any number of fraction digits (and text holding U+E000 sets none aside); and a long link
+  query between them, which step 1 shortens to `?[…]`. A code word past the cut in either shape
+  leaves the code shown. Webmail's snippet is unchanged.
 - Known limits, as before this server's hardening: a run of 24 or more digits with no
   separator is not masked; digits glued to letters (`ID123456789`, `otp482913`) are not; a link
   glued straight after a letter, digit or `_` (`Reset_https://…?token=…`,
@@ -1173,7 +1185,7 @@ Live, by hand, after the deploy:
 | Quoted history | Left out of every message of a conversation read but the oldest | The result already holds the messages quoted | Kevin, 2026-12-11 |
 | Redaction | Codes, card, SSN and long numbers, link tokens, before any result leaves the server | Keeps secrets in mail out of the model by default; best effort | Kevin, 2026-12-11 |
 | Redaction steps | main's rules on the text as written, then the number rules reading Unicode spaces as spaces on whole words only, then the query pass; spaces kept | Reading Unicode spaces as plain ones before main's rules showed what main hid in the same text (42 shapes); each step can only hide more | agent default |
-| Text cut before redaction | Snippets read at 320 characters and shown at 160; a cut text's redaction loses a link reaching its end, 128 characters and a part word | A code word, the rest of a card or a password's `@` past the cut left the end judged without them; 128 is twice the longest look-ahead (49) rounded up | agent default |
+| Text cut before redaction | Snippets read at 544 characters and shown at 160; a cut text keeps the start its redaction shares with the redaction of the text without its last 192 bytes, less a link reaching the end; cuts travel as flags, never read from the text | A code word, the rest of a card or a password's `@` past the cut left the end judged without them; 192 bytes is the longest look-ahead of the number and code rules (175) rounded up; comparing two redactions needs no mapping of offsets | agent default |
 | Times | UTC everywhere | The server knows no owner's time zone | agent default |
 | Throttling | Postbox's figures, new code, by mailbox and by caller, known pairs exempt | Postbox's is bound to its database and browser sign-in | agent default |
 | Process logs | No subjects, senders or content | That record belongs in the mailbox, encrypted | agent default |

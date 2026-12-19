@@ -54,8 +54,8 @@ type Pool struct {
 	LimitHeaderReading bool
 	// SnippetLength is the most characters of a conversation's snippet, for a program that
 	// cuts it again after redacting it with what follows; 0, as webmail reads, is 160. When
-	// set, a snippet whose fetch stopped before its text ended also ends in "…". Set it
-	// before the first Do.
+	// set, no snippet ends in "…": Conversation.SnippetCut says whether more text followed.
+	// Set it before the first Do.
 	SnippetLength int
 
 	mu       sync.Mutex

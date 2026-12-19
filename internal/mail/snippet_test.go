@@ -57,7 +57,7 @@ func TestSnippet(t *testing.T) {
 		{"invalid UTF-8 removed", "ok \xff\xfe there", part("plain", "8bit", "utf-8"), "ok there"},
 	}
 	for _, tt := range tests {
-		if got := snippet([]byte(tt.raw), tt.part, snippetRunes, false); got != tt.want {
+		if got, _ := snippet([]byte(tt.raw), tt.part, snippetRunes, true); got != tt.want {
 			t.Errorf("%s: got %q, want %q", tt.name, got, tt.want)
 		}
 	}
@@ -82,20 +82,36 @@ func TestTextPart(t *testing.T) {
 }
 
 // A pool may ask for longer snippets, for a program that cuts them again after reading the
-// rest of what it needs; it then also learns when the fetch stopped before the text ended.
-// Webmail's snippet is unchanged.
+// rest of what it needs. It learns whether more text followed from a flag, never from the text:
+// cut at the length, a fetch that stopped before the part ended, or a part that failed to
+// decode part-way. Webmail's snippet is unchanged.
 func TestSnippetLength(t *testing.T) {
 	plain := part("plain", "7bit", "utf-8")
 	long := strings.Repeat("word ", 100)
-	if got := snippet([]byte(long), plain, 320, false); got != strings.TrimSpace(long[:320])+"…" {
-		t.Errorf("320: %q", got)
+	if got, cut := snippet([]byte(long), plain, 320, false); got != strings.TrimSpace(long[:320]) || !cut {
+		t.Errorf("320: %q, cut %v", got, cut)
 	}
-	short := "Your code is"
-	if got := snippet([]byte(short), plain, 320, true); got != short+"…" {
-		t.Errorf("fetch cut: %q", got)
+	if got, cut := snippet([]byte(long), plain, snippetRunes, true); got != strings.TrimSpace(long[:snippetRunes])+"…" || !cut {
+		t.Errorf("webmail long: %q, cut %v", got, cut)
 	}
-	if got := snippet([]byte(short), plain, snippetRunes, false); got != short {
-		t.Errorf("webmail: %q", got)
+	full := "Your code is" + strings.Repeat(" ", snippetFetch)
+	if got, cut := snippet([]byte(full), plain, 320, false); got != "Your code is" || !cut {
+		t.Errorf("fetch cut: %q, cut %v", got, cut)
+	}
+	// A whole message that ends in "…" is not cut.
+	for _, whole := range []string{"Thanks, talk soon…", "Short and complete.", "Done [" + CutMark + "]"} {
+		if got, cut := snippet([]byte(whole), plain, 320, false); got != whole || cut {
+			t.Errorf("whole %q: %q, cut %v", whole, got, cut)
+		}
+		if got, _ := snippet([]byte(whole), plain, snippetRunes, true); got != whole {
+			t.Errorf("webmail %q: %q", whole, got)
+		}
+	}
+	// A transfer encoding damaged part-way ends the text at the fault, which is cut there.
+	b64 := part("plain", "base64", "utf-8")
+	damaged := base64.StdEncoding.EncodeToString([]byte("482913\nis y")) + "!!!!" + base64.StdEncoding.EncodeToString([]byte("our Example verification code."))
+	if got, cut := snippet([]byte(damaged), b64, 320, false); !cut || !strings.HasPrefix(got, "482913") || strings.Contains(got, "verification") {
+		t.Errorf("damaged: %q, cut %v", got, cut)
 	}
 	s := newHeaderServer(t, nil)
 	if s.pool.snippetLength() != snippetRunes {

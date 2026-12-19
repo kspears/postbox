@@ -504,7 +504,7 @@ func TestFallbackParity(t *testing.T) {
 		17: {{Mailbox: "a", Host: "example.org"}, {Mailbox: "b", Host: "example.org"}},                                                          // empty entries: dovecot makes MISSING_MAILBOX@MISSING_DOMAIN
 	}
 	for i, f := range envelopeFixtures {
-		subject, id, date := shortHeadline([]byte(pick(f.raw, shortFields)))
+		subject, subjCut, id, date := shortHeadline([]byte(pick(f.raw, shortFields)))
 		from, cut := addressField([]byte(pick(f.raw, fromField)), "From")
 		want, ok := differs[i]
 		if !ok {
@@ -514,7 +514,7 @@ func TestFallbackParity(t *testing.T) {
 		if !date.IsZero() {
 			got = date.Format(time.RFC3339)
 		}
-		if subject != f.subject || id != f.id || got != f.date || cut || !slices.Equal(from, want) {
+		if subject != f.subject || subjCut || id != f.id || got != f.date || cut || !slices.Equal(from, want) {
 			t.Errorf("%d %q:\n got %q %q %q %#v %v\nwant %q %q %q %#v", i, f.raw, subject, id, got, from, cut, f.subject, f.id, f.date, want)
 		}
 	}
@@ -524,22 +524,29 @@ func TestFallbackParity(t *testing.T) {
 // its whole addresses, each marked as cut; a cut Message-ID is left out.
 func TestFallbackCut(t *testing.T) {
 	cut := func(s string) []byte { return []byte(s[:maxEnvelopeBytes]) }
-	subject, id, _ := shortHeadline(cut("Message-ID: <a@example.test>\r\nSubject: " + strings.Repeat("=?UTF-8?Q?caf=C3=A9?= ", 5000)))
-	if id != "a@example.test" || !strings.HasSuffix(subject, "café"+CutMark) || strings.Contains(subject, "=?") {
+	subject, subjCut, id, _ := shortHeadline(cut("Message-ID: <a@example.test>\r\nSubject: " + strings.Repeat("=?UTF-8?Q?caf=C3=A9?= ", 5000)))
+	if id != "a@example.test" || !subjCut || !strings.HasSuffix(subject, "café"+CutMark) || strings.Contains(subject, "=?") {
 		t.Errorf("cut subject: %q…%q, id %q", subject[:20], subject[len(subject)-20:], id)
 	}
-	if _, id, _ := shortHeadline(cut("Subject: Hi\r\nMessage-ID: <" + strings.Repeat("a", maxEnvelopeBytes) + ">")); id != "" {
+	if _, _, id, _ := shortHeadline(cut("Subject: Hi\r\nMessage-ID: <" + strings.Repeat("a", maxEnvelopeBytes) + ">")); id != "" {
 		t.Errorf("cut Message-ID: %.20q", id)
 	}
 	// The last of a field given more than once counts, so an earlier one does not stand in for
 	// a last one that was cut.
-	_, id, _ = shortHeadline(cut("Message-ID: <early@example.test>\r\nDate: Mon, 14 Dec 2026 10:00:00 +0000\r\nSubject: Hi\r\nMessage-ID: <" + strings.Repeat("a", maxEnvelopeBytes) + ">"))
+	_, _, id, _ = shortHeadline(cut("Message-ID: <early@example.test>\r\nDate: Mon, 14 Dec 2026 10:00:00 +0000\r\nSubject: Hi\r\nMessage-ID: <" + strings.Repeat("a", maxEnvelopeBytes) + ">"))
 	if id != "" {
 		t.Errorf("an earlier Message-ID stood in for a cut last one: %q", id)
 	}
-	_, _, date := shortHeadline(cut("Date: Mon, 14 Dec 2026 10:00:00 +0000\r\nSubject: Hi\r\nDate: " + strings.Repeat("x", maxEnvelopeBytes)))
+	_, _, _, date := shortHeadline(cut("Date: Mon, 14 Dec 2026 10:00:00 +0000\r\nSubject: Hi\r\nDate: " + strings.Repeat("x", maxEnvelopeBytes)))
 	if !date.IsZero() {
 		t.Errorf("an earlier Date stood in for a cut last one: %v", date)
+	}
+	folded := "Subject:" + strings.Repeat("\r\n ", 10912) + " 482913 is your verification code\r\n"
+	if subject, subjCut, _, _ := shortHeadline(cut(folded)); !subjCut || subject != "482913 is your"+CutMark {
+		t.Errorf("folded subject: %q, cut %v", subject, subjCut)
+	}
+	if subject, subjCut, _, _ := shortHeadline([]byte("Subject: Hi " + CutMark + "\r\n")); subjCut || subject != "Hi "+CutMark {
+		t.Errorf("a subject written with the cut mark: %q, cut %v", subject, subjCut)
 	}
 	var list strings.Builder
 	for i := 0; list.Len() < 2*maxEnvelopeBytes; i++ {

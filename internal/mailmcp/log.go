@@ -94,18 +94,19 @@ func (e *entry) describe(m pbmail.Message) {
 			e.Sender = name + " <" + email + ">"
 		}
 	}
-	e.Subject = logSubject(m.Subject)
+	e.Subject = logSubject(m.Subject, m.SubjectCut)
 	e.MessageID = clip(m.MessageID(), maxMessageID)
 }
 
-// logSubject is a subject as the log keeps it: as it is when within maxHeaderSubject, or
-// else the cut of its redacted text. Cutting the original could split a card number, a code
-// from its word or a link from its password, which activity's redaction would then miss.
-func logSubject(v string) string {
-	if utf8.RuneCountInString(v) <= maxHeaderSubject {
+// logSubject is a subject as the log keeps it: as it is when whole and within
+// maxHeaderSubject, or else as subjectOut gives it. Cutting the original could split a card
+// number, a code from its word or a link from its password, which activity's redaction would
+// then miss; cut says the mail package already cut it.
+func logSubject(v string, cut bool) string {
+	if !cut && utf8.RuneCountInString(v) <= maxHeaderSubject {
 		return v
 	}
-	return clip(redact(v), maxHeaderSubject)
+	return subjectOut(v, cut)
 }
 
 // maxLogReason caps an entry's reason, in characters. Claude's reasons are shorter, but a
@@ -115,14 +116,14 @@ const maxLogReason = 1000
 // describeDraft fills in a saved draft's subject and recipients, cut as describe cuts. The
 // draft itself keeps every recipient.
 func (e *entry) describeDraft(d *compose.Draft) {
-	e.Subject = logSubject(d.Subject)
+	e.Subject = logSubject(d.Subject, false)
 	e.Reason = clip("to "+recipients(d.To), maxLogReason)
 }
 
 // entryOut is an entry as activity shows it: the subject redacted, and the values a sender
 // can write cut, for entries written before they were cut on the way in.
 func entryOut(e entry) entry {
-	e.Subject = subjectOut(e.Subject)
+	e.Subject = subjectOut(e.Subject, false)
 	e.Sender = clip(e.Sender, maxName+maxEmail+3)
 	e.Reason = clip(e.Reason, maxLogReason)
 	e.MessageID = clip(e.MessageID, maxMessageID)

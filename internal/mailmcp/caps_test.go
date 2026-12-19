@@ -193,7 +193,7 @@ func TestLoggedSubjectCut(t *testing.T) {
 		"Reset " + pad(274) + " https://user:hunterpw@login.example/reset/a8f3k2m9x7q4w1z6b5n0": "hunter",
 	} {
 		for _, s := range logged(subject) {
-			if out := subjectOut(s); strings.Contains(s, hidden) || strings.Contains(out, hidden) || !strings.HasSuffix(s, cutMark) {
+			if out := subjectOut(s, false); strings.Contains(s, hidden) || strings.Contains(out, hidden) || !strings.HasSuffix(s, cutMark) {
 				t.Errorf("logged %q, activity %q", s[270:], out[270:])
 			}
 		}

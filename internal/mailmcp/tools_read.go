@@ -173,19 +173,26 @@ func peopleOut(ps []pbmail.Person, left int) []pbmail.Person {
 
 // subjectOut is a subject for a result: redacted, then cut. A subject is at most 32 KiB, as
 // the mail package reads header fields (maxEnvelopeBytes), which bounds what redact reads here.
-func subjectOut(v string) string { return clip(redact(v), maxHeaderSubject) }
+// cut says the mail package cut it at that limit and ended it in cutMark, so its end is
+// redacted as redactCut does.
+func subjectOut(v string, cut bool) string {
+	if !cut {
+		return clip(redact(v), maxHeaderSubject)
+	}
+	return clipCut(redactCut(strings.TrimSuffix(v, cutMark), true), true, maxHeaderSubject, cutMark)
+}
 
 // maxSnippet is the most characters of a snippet in a result. The mail package reads
-// snippetRead, so that a snippet's end is redacted with what follows it (see redactCut).
+// snippetRead, so that maxSnippet characters survive redactCut: the comparison it makes can end
+// up to twice cutReach bytes before the cut, and a byte is at most a character.
 const (
 	maxSnippet  = 160
-	snippetRead = maxSnippet + cutMargin + cutSpaceReach
+	snippetRead = maxSnippet + 2*cutReach
 )
 
 // snippetOut is a snippet for a result: redacted, at most maxSnippet characters, and ending in
-// "…" when cut. The mail package ends a snippet it cut, or whose fetch stopped short, in "…".
-func snippetOut(v string) string {
-	v, cut := strings.CutSuffix(v, "…")
+// "…" when cut says the mail package read only the start of the text.
+func snippetOut(v string, cut bool) string {
 	return clipCut(redactCut(v, cut), cut, maxSnippet, "…")
 }
 
@@ -229,7 +236,7 @@ func isKept(folder string, flags []imap.Flag) bool {
 // in Sent answers.
 func conversationOut(folder string, c pbmail.Conversation, answered map[string]bool) convOut {
 	out := convOut{
-		ID: c.ID, UIDs: c.UIDs, Subject: subjectOut(c.Subject), Participants: peopleOut(c.Participants, 0), Snippet: snippetOut(c.Snippet),
+		ID: c.ID, UIDs: c.UIDs, Subject: subjectOut(c.Subject, c.SubjectCut), Participants: peopleOut(c.Participants, 0), Snippet: snippetOut(c.Snippet, c.SnippetCut),
 		Date: rfc3339(c.Date), Count: c.Count, Unread: c.Unread, Flagged: c.Flagged,
 		Attachments: c.Attachments, KeptUIDs: []imap.UID{},
 	}
@@ -578,7 +585,7 @@ func (h *Handler) readBodies(ctx context.Context, s *session, msgs []pbmail.Mess
 func messageHeaders(m pbmail.Message) messageOut {
 	o := messageOut{
 		Folder: m.Folder, UID: m.UID, From: peopleOut(m.From, m.FromLeft), To: peopleOut(m.To, m.ToLeft), Cc: peopleOut(m.Cc, m.CcLeft),
-		Date: rfc3339(m.Date), Subject: subjectOut(m.Subject), Unread: m.Unread, Flagged: m.Flagged,
+		Date: rfc3339(m.Date), Subject: subjectOut(m.Subject, m.SubjectCut), Unread: m.Unread, Flagged: m.Flagged,
 		Kept: isKept(m.Folder, m.Flags), Attachments: []attachmentOut{},
 	}
 	for _, a := range m.Attachments[:min(len(m.Attachments), maxAttachments)] {

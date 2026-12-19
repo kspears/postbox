@@ -16,15 +16,26 @@ type cutSecret struct{ text, hidden string }
 var cutSecrets = []cutSecret{
 	{"card 4539148803436467 charged", "453914880343"},
 	{"card 4539 1488 0343 6467 charged", "4539 1488 0343"},
+	{"card 4539-1488-0343-6467 charged", "4539-1488-0343"},
 	{"card 4539\u00a01488\u00a00343\u00a06467 charged", "4539\u00a01488\u00a00343"},
+	{"card 4539\u30001488\u30000343\u30006467 charged", "4539\u30001488\u30000343"},
+	{"account 1234 5678 9012 3456 789 closed", "1234 5678 9012 3456"},
 	{"SSN 212-67-4038 on file", "212-67-4038"},
+	{"SSN 212\u00a067\u00a04038 on file", "212\u00a067\u00a0403"},
 	{"use 482913 as your one-time passcode", "482913"},
 	{"use 571\u00a0396 as your sign-in code", "571\u00a0396"},
+	{"use 571\u3000396 as your sign-in code", "571\u3000396"},
+	{"code 482913", "482913"},
+	{"Your verification code is 739201 thanks", "739201"},
+	{"Your OTP: 571\u00a0396.", "571\u00a0396"},
+	{"[OTP] 266\u00a0491", "266\u00a0491"},
 	// A code word as far after the code as it may stand: 40 bytes.
 	{"use 615283 as the number to type in your passcode box", "615283"},
 	{"use 8304\u00a07162 as the number to type in your sign-in box", "8304\u00a07162"},
-	{"your verification code is 739201 thanks", "739201"},
-	{"sign in at https://user:pa55wordXyz@host.example/x today", "pa55wordXyz"},
+	// Step 1's marks between a spaced code and its word bring the word within reach.
+	{"use 8304\u00a07162 4111 1111 1111 1111 4012 8888 8888 1881 verification", "8304\u00a07162"},
+	{"Backup codes: 4821\u00a03907\u00a05516\u00a08264", "4821\u00a03907"},
+	{"sign in at https://user:[REDACTED]@host.example/x today", "pa55wordXyz"},
 	{"reset https://host.example/r/aB3dE5fG7hI9jK1lM3nO5pQ now", "aB3dE5fG7hI9jK1lM3nO5pQ"},
 	{"go https://host.example/r?token=Qz8SecretVal now", "Qz8SecretVal"},
 }
@@ -87,23 +98,86 @@ func TestRedactCutEveryPosition(t *testing.T) {
 	}
 }
 
-// Uncut text is redacted whole. Cut text loses what could change with the rest, back to white
-// space where there is some, and needs none: text with no spaces is cut all the same.
+// Uncut text is redacted whole. Cut text keeps the start of its redaction that the rest could
+// not change, and drops a link that reaches the end, but nothing before the link for its sake.
 func TestRedactCut(t *testing.T) {
 	if got := redactCut("code 482913 ok", false); got != "code [code] ok" {
 		t.Errorf("uncut: %q", got)
 	}
 	long := strings.Repeat("word ", 60)
 	got := redactCut(long+"https://user:pa55w", true)
-	if strings.Contains(got, "http") || strings.Contains(got, "pa55") || len([]rune(got)) > len(long)-cutMargin+1 {
+	if strings.Contains(got, "http") || strings.Contains(got, "pa55") || utf8.RuneCountInString(got) < len(long)-cutReach-1 {
 		t.Errorf("link at the end: %q", got)
 	}
-	if strings.HasSuffix(got, " ") || !strings.HasSuffix(got, "word") {
-		t.Errorf("not back to a whole word: %q", got[len(got)-20:])
-	}
 	jp := strings.Repeat("日本語のテキスト", 40)
-	if got := redactCut(jp, true); utf8.RuneCountInString(got) != utf8.RuneCountInString(jp)-cutMargin {
-		t.Errorf("no spaces: %d of %d characters", utf8.RuneCountInString(got), utf8.RuneCountInString(jp))
+	if got := redactCut(jp, true); !strings.HasPrefix(jp, got) || len(got) < len(jp)-cutReach-3 {
+		t.Errorf("no spaces: %d of %d bytes", len(got), len(jp))
+	}
+	// A "[" the sender wrote stays when it is not at the end.
+	for _, in := range []string{
+		"Hi team, see item [3 on the agenda. " + strings.Repeat("word ", 100),
+		"[ " + strings.Repeat("word ", 100),
+	} {
+		if got := redactCut(in, true); utf8.RuneCountInString(got) < len(in)-cutReach-1 {
+			t.Errorf("%.30q: kept %d of %d characters", in, utf8.RuneCountInString(got), len(in))
+		}
+	}
+	// A mark cut short at the end goes whole.
+	if got := redactCut("code 1234 5678 9012 3456"+strings.Repeat(" ", cutReach-3), true); strings.Contains(got, "[") || strings.Contains(got, "123") {
+		t.Errorf("mark at the end: %q", got)
+	}
+	// Mail that opens with a long link keeps the words before it.
+	view := "View this email in your browser: https://email.example.test/view/" + strings.Repeat("a1b2c3d4e5", 80)
+	if got := snippetOut(view[:snippetRead], true); got != "View this email in your browser:…" {
+		t.Errorf("view in browser: %q", got)
+	}
+}
+
+// What the cut's handling covers is told by the mail package, never read from the text: text a
+// sender ends in "…" or "[…]" loses nothing.
+func TestCutIsData(t *testing.T) {
+	for _, whole := range []string{"Let me check…", "Thanks, talk soon…", "Short and complete.", "Done " + cutMark} {
+		if got := snippetOut(whole, false); got != whole {
+			t.Errorf("snippet %q: %q", whole, got)
+		}
+		if got := subjectOut(whole, false); got != whole {
+			t.Errorf("subject %q: %q", whole, got)
+		}
+		if got := logSubject(whole, false); got != whole {
+			t.Errorf("logged subject %q: %q", whole, got)
+		}
+	}
+	// A subject the mail package cut at the header limit inside a code's sentence (see
+	// TestFallbackCut for the header that gives it).
+	c := pbmail.Conversation{Subject: "482913 is your" + cutMark, SubjectCut: true}
+	for _, got := range []string{conversationOut("INBOX", c, nil).Subject, logSubject(c.Subject, true),
+		messageHeaders(pbmail.Message{Subject: c.Subject, SubjectCut: true}).Subject} {
+		if strings.Contains(got, "4829") || !strings.HasSuffix(got, cutMark) {
+			t.Errorf("cut subject: %q", got)
+		}
+	}
+	// A snippet the fetch or a damaged encoding stopped short.
+	if got := snippetOut("482913", true); strings.Contains(got, "4829") {
+		t.Errorf("stopped snippet: %q", got)
+	}
+}
+
+// A reply above a quote that reaches the cut comes back whole: the cut's end went with the
+// quote. When the reply's own text reaches the cut, the cut's handling applies to it.
+func TestCutReplyAboveQuote(t *testing.T) {
+	body := "Sounds good, see you at 3.\n\nOn Mon, Jan 5, 2026 at 9:00 AM Bob <bob@example.test> wrote:\n> " + strings.Repeat("old text ", 30)
+	cut := job{Source: body, Strip: true, Redact: true, Cut: true}.run()
+	whole := job{Source: body, Strip: true, Redact: true}.run()
+	if cut.Text != whole.Text || !strings.HasPrefix(cut.Text, "Sounds good, see you at 3.") {
+		t.Errorf("cut %q, whole %q", cut.Text, whole.Text)
+	}
+	outlook := "Thanks!\n\nFrom: Bob\nSent: Monday\nSubject: Re: plan\n\n" + strings.Repeat("old text ", 30)
+	if r := (job{Source: outlook, Strip: true, Redact: true, Cut: true}).run(); r.Text != "Thanks!" {
+		t.Errorf("outlook: %q", r.Text)
+	}
+	own := "> earlier\n\n" + strings.Repeat("new words ", 30) + "your code 4829"
+	if r := (job{Source: own, Strip: true, Redact: true, Cut: true}).run(); strings.Contains(r.Text, "4829") || !strings.Contains(r.Text, "new words") {
+		t.Errorf("reply reaching the cut: %q", r.Text)
 	}
 }
 
@@ -113,10 +187,10 @@ func TestRedactCut(t *testing.T) {
 func TestCutThenRedactSurfaces(t *testing.T) {
 	pre := strings.Repeat("Hello, here is the note you asked for. ", 3)
 	for _, snip := range []string{
-		pre + "Enter 482913 to confirm, it is your…", // the code word is past the cut
-		pre + "Enter 482913 to confirm, it is your one-time passcode for the account settings page…",
+		pre + "Enter 482913 to confirm, it is your", // the code word is past the cut
+		pre + "Enter 482913 to confirm, it is your one-time passcode for the account settings page",
 	} {
-		c := conversationOut("INBOX", pbmail.Conversation{Snippet: snip}, nil)
+		c := conversationOut("INBOX", pbmail.Conversation{Snippet: snip, SnippetCut: true}, nil)
 		if strings.Contains(c.Snippet, "4829") || !strings.HasSuffix(c.Snippet, "…") || utf8.RuneCountInString(c.Snippet) > maxSnippet+1 {
 			t.Errorf("snippet: %q", c.Snippet)
 		}
@@ -140,5 +214,10 @@ func TestCutThenRedactSurfaces(t *testing.T) {
 	}
 	if r := (job{Source: "Charged to card 4539 1488", Redact: true}).run(); r.Text != "Charged to card 4539 1488" {
 		t.Errorf("whole body: %q", r.Text)
+	}
+	// A long body cut inside a link loses the link, not the text before it.
+	text := strings.Repeat("Words of the message. ", 100) + "Read more at https://example.test/" + strings.Repeat("path/", 200)
+	if r := (job{Source: text, Redact: true, Cut: true}).run(); !strings.HasSuffix(r.Text, "Read more at") {
+		t.Errorf("body cut in a link ends %q", r.Text[max(0, len(r.Text)-40):])
 	}
 }

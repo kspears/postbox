@@ -411,34 +411,77 @@ func looksLikeToken(seg string) bool {
 	return letters > 0 && (digits >= 3 || !separated && upper*4 >= letters && lower*4 >= letters)
 }
 
-// cutMargin is how many characters redactCut drops from the end of a cut text's redaction,
-// past a link that reaches the end. A rule can need what follows a match: a code word may stand
-// codeWindow (40) bytes after a code of up to 9 characters ("1234 5678"), and a card or account
-// number runs up to 45 characters (23 digits and the spaces or dashes between); so what is
-// judged differently without the rest starts at most 49 bytes, and so 49 characters, before
-// the cut. A mark is at most twice what it replaces ("1234" becomes "[code]", "123456789"
-// "[number ••6789]", "?x" "?[…]"), so in the redacted text that is at most 98 characters,
-// rounded up here.
-const cutMargin = 128
+// cutReach is how many bytes after a match redaction may read to decide it. A cut text's
+// redaction is then final up to cutReach bytes before the cut, as what followed the cut could
+// not have changed it. It is the most the code rules read, the longest reach of any rule but a
+// link's and a date's own:
+//
+//   - Step 1's code rule reads a code of up to 9 bytes ("1234-5678"), codeWindow (40) bytes after
+//     it and a code word of up to 12 ("verification"), and a byte past that for \b: 62 bytes.
+//   - Step 2's reads a code of up to 11 bytes ("1234\u30005678"), then codeWindow bytes of step
+//     1's output. Those can stand for more of the text, as step 1's marks are shorter than what
+//     they replace, by at most 45 to 19 ("[number ••1234]" for 23 digits and 22 spaces): 95 bytes.
+//     A step 1 code mark among them ("[code]" for "1234 5678") was decided by a code word up to
+//     53 bytes past its end; then step 2's own code word of 12 bytes, and a rune of 4 for glued:
+//     11 + 95 + 53 + 12 + 4 = 175.
+//   - A card, account or SSN run is shorter: 89 bytes in step 2 (23 digits, 22 three-byte
+//     spaces) and a rune.
+//
+// 175 is rounded up. Two shapes reach further, as origin/main's rules are written, and a sender
+// can build either to defeat the cut's handling (origin/main had none):
+//
+//   - A date is set aside as one placeholder character before the number rules run, and its
+//     time may end in any number of fraction digits, so dates between a code and its code word
+//     bring the word within codeWindow from further away; text already holding the placeholder
+//     (U+E000) sets no date aside at all.
+//   - Step 1 turns a link's query into "?[…]", whatever its length, so a code word after a long
+//     link can stand within codeWindow of a code before it.
+const cutReach = 192
 
-// cutSpaceReach is how far back from the margin redactCut looks for white space to end on.
-const cutSpaceReach = 32
+// longestMark is the length in bytes of the longest mark redaction writes, "[number ••1234]".
+const longestMark = len("[number ••1234]")
 
-// redactCut redacts text, which is the start of a longer text when cut. A cut text's end was
-// judged without what follows it, which could have made it a code, a card number or a link with
-// a password, so from its redaction it drops a link run that reaches the end (from its http),
-// then cutMargin characters, then back to white space when some is within cutSpaceReach, and
-// never ends inside a mark. White space is not needed: text with none is cut at the margin. The
-// caller marks the cut.
+// redactCut redacts text, which is the start of a longer text when cut. The end of a cut text
+// was judged without what followed it, which could have made it a code, a card number or part
+// of a link, so redactCut keeps only the start of the redaction that what followed could not
+// change. The caller marks the cut.
+//
+// The whole text's redaction decides everything before its last cutReach bytes as the longer
+// text's would. To find where that part ends in it without mapping offsets, the text without its
+// last cutReach bytes is redacted too, and only what the two redactions share from the start is
+// kept: where they first differ, a decision could have gone either way, and nothing after it is
+// kept. Then, from that start:
+//
+//   - a link whose run reaches the end goes, from its http: a path segment or user name cut short
+//     cannot be judged. Nothing before the link goes with it.
+//   - a "[" within longestMark of the end with no "]" after it starts a mark cut short; the text
+//     ends before it.
+//   - white space at the end goes.
 func redactCut(text string, cut bool) string {
 	s := redact(text)
 	if !cut {
 		return s
 	}
+	n := max(0, len(text)-cutReach)
+	for n > 0 && !utf8.RuneStart(text[n]) {
+		n--
+	}
+	s2 := redact(text[:n])
+	k := 0
+	for k < len(s) && k < len(s2) && s[k] == s2[k] {
+		k++
+	}
+	for k > 0 && k < len(s) && !utf8.RuneStart(s[k]) {
+		k--
+	}
+	s = s[:k]
+	if i := strings.LastIndexByte(s, '['); i >= 0 && i >= len(s)-longestMark && !strings.Contains(s[i:], "]") {
+		s = s[:i]
+	}
 	last := 0
 	for _, st := range reLink.FindAllStringIndex(s, -1) {
 		if st[0] < last {
-			continue
+			continue // in the run of the link before
 		}
 		run := reRun.FindString(s[st[0]:])
 		if st[0]+len(run) == len(s) {
@@ -446,18 +489,6 @@ func redactCut(text string, cut bool) string {
 			break
 		}
 		last = st[0] + len(run)
-	}
-	r := []rune(s)
-	r = r[:max(0, len(r)-cutMargin)]
-	for i := len(r) - 1; i >= 0 && i >= len(r)-cutSpaceReach; i-- {
-		if unicode.IsSpace(r[i]) {
-			r = r[:i]
-			break
-		}
-	}
-	s = string(r)
-	if i := strings.LastIndexByte(s, '['); i > strings.LastIndexByte(s, ']') {
-		s = s[:i]
 	}
 	return strings.TrimRightFunc(s, unicode.IsSpace)
 }

@@ -90,6 +90,7 @@ func (s stamp) cost() int64 {
 type headline struct {
 	uid                   imap.UID
 	subject, messageID    string
+	subjectCut            bool // the header limit cut the subject, which ends in CutMark
 	date                  time.Time
 	from, to, cc          []imap.Address
 	fromCut, toCut, ccCut bool // the header was cut inside the list
@@ -284,7 +285,7 @@ func (c *Conn) headlineBatch(uids []imap.UID, stamps map[imap.UID]stamp, recipie
 // short, and each address list from its own. To and Cc are read only for recipients.
 func readHeadline(uid imap.UID, structure imap.BodyStructure, recipients bool, short, from, to, cc []byte) headline {
 	h := headline{uid: uid, structure: structure}
-	h.subject, h.messageID, h.date = shortHeadline(short)
+	h.subject, h.subjectCut, h.messageID, h.date = shortHeadline(short)
 	h.from, h.fromCut = addressField(from, "From")
 	if recipients {
 		h.to, h.toCut = addressField(to, "To")
@@ -332,9 +333,9 @@ func splitFields(raw []byte) (fields []field, cut *field) {
 }
 
 // shortHeadline reads the subject, Message-ID and date. As in ENVELOPE, a field given more than
-// once counts the last time; a cut subject keeps its whole words and ends in CutMark, and a cut
-// Message-ID or date is left out.
-func shortHeadline(raw []byte) (subject, messageID string, date time.Time) {
+// once counts the last time; a cut subject keeps its whole words, ends in CutMark and is
+// reported cut, and a cut Message-ID or date is left out.
+func shortHeadline(raw []byte) (subject string, subjCut bool, messageID string, date time.Time) {
 	fields, cut := splitFields(raw)
 	var subj, id, d string
 	for _, f := range fields {
@@ -356,7 +357,7 @@ func shortHeadline(raw []byte) (subject, messageID string, date time.Time) {
 	case strings.EqualFold(cut.name, "Date"):
 		d = ""
 	}
-	subjCut := cut != nil && strings.EqualFold(cut.name, "Subject")
+	subjCut = cut != nil && strings.EqualFold(cut.name, "Subject")
 	if subjCut {
 		v := cut.value
 		if i := strings.LastIndexByte(v, ' '); i >= 0 {
@@ -374,7 +375,7 @@ func shortHeadline(raw []byte) (subject, messageID string, date time.Time) {
 		messageID, _ = h.MessageID()
 	}
 	date, _ = netmail.ParseDate(d)
-	return subject, messageID, date
+	return subject, subjCut, messageID, date
 }
 
 // decodeWords decodes encoded words as the IMAP library does for ENVELOPE, leaving the text as

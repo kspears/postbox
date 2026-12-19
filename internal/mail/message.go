@@ -58,6 +58,8 @@ type Message struct {
 	// Unreadable marks a message the server refused to give the header fields and structure
 	// of: it is shown with none, for the mail MCP server to say so.
 	Unreadable bool `json:"-"`
+	// SubjectCut says the header limit cut Subject, for the mail MCP server.
+	SubjectCut bool `json:"-"`
 	messageID  string
 }
 
@@ -271,6 +273,7 @@ func (c *Conn) messages(folder string, uids []imap.UID) ([]Message, error) {
 			FromLeft:    h.fromLeft, ToLeft: h.toLeft, CcLeft: h.ccLeft,
 			Unreadable: h.unreadable,
 			Subject:    h.subject,
+			SubjectCut: h.subjectCut,
 			messageID:  h.messageID,
 		}
 		if !h.date.IsZero() {

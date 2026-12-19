@@ -36,6 +36,10 @@ type Conversation struct {
 	// angle brackets), for the mail MCP server. Postbox's own API does not send them.
 	Flags      map[imap.UID][]imap.Flag `json:"-"`
 	MessageIDs []string                 `json:"-"`
+	// SubjectCut says the header limit cut Subject, and SnippetCut that Snippet is the start of
+	// a longer text, for the mail MCP server, which redacts a cut text's end apart.
+	SubjectCut bool `json:"-"`
+	SnippetCut bool `json:"-"`
 }
 
 // Page is one page of conversations. Next is the cursor for the page after it, or 0 at the end.
@@ -223,7 +227,7 @@ func (c *Conn) summarise(threads [][]imap.UID) ([]Conversation, error) {
 		got[h.uid] = true
 		if seen[i] == nil {
 			seen[i] = map[string]bool{}
-			conv.Subject = h.subject
+			conv.Subject, conv.SubjectCut = h.subject, h.subjectCut
 		}
 		// Only reply detection reads these, and it skips an id too long to be real.
 		if h.messageID != "" && len(h.messageID) <= maxMessageIDLen {
@@ -290,7 +294,8 @@ func (c *Conn) summarise(threads [][]imap.UID) ([]Conversation, error) {
 		return nil, err
 	}
 	for i := range convs {
-		convs[i].Snippet = snippets[convs[i].UIDs[len(convs[i].UIDs)-1]]
+		s := snippets[convs[i].UIDs[len(convs[i].UIDs)-1]]
+		convs[i].Snippet, convs[i].SnippetCut = s.text, s.cut
 	}
 	return convs, nil
 }
