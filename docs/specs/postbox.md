@@ -697,7 +697,8 @@ performance panel, median of five tries.
    rich mail, are bounded only by `compose`'s work budget, which cuts the costly shapes found
    so far but is not a proof that parsing is bounded: an input the budget counts too low can
    take webmail's memory and time. The mail MCP server converts in a child process with its
-   own limits; webmail has no such process. Owner: whoever takes it up as a follow-up.
+   own limits; webmail has no such process. Kevin chose on 2026-12-18 to give webmail its own
+   conversion process in a follow-up change.
 
 ## Existing code touched
 

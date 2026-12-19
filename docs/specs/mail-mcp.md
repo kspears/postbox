@@ -1112,6 +1112,14 @@ Live, by hand, after the deploy:
    Hence the made-up address per mailbox under "Sign-in" (Kevin's choice).
 3. **What a cloud scheduled task can be limited to** (Kevin, when creating the task). Confirm
    that a task can run with the two mail connectors and no web access.
+4. **Known limit: slow structures in a conversation list.** Accepted for now by Kevin on
+   2026-12-18. Listing a page of conversations that each end in a message with an attached
+   message carrying about 100 KB of bare-comma headers costs 18 to 30 s of the server's
+   processor for one `list_conversations` call, because the mail server returns about 13 MB of
+   structure for each such message. Memory stays bounded and other mailboxes keep answering,
+   but that mailbox's simultaneous calls can time out. A time limit on reading structures is a
+   follow-up.
+
 ## Existing code touched
 
 `kspears/postbox`:
