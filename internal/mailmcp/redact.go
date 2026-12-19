@@ -186,9 +186,10 @@ const codeWindow = 40
 func redactCodes(s string, r numberRules) string {
 	words := reCodeWord.FindAllStringIndex(s, -1)
 	if r.wholeWords {
-		// The word of a [code] mark an earlier step wrote names no code.
+		// The word of a [code] mark an earlier step wrote names no code; any other word in
+		// brackets is the sender's and does.
 		words = slices.DeleteFunc(words, func(w []int) bool {
-			return w[0] > 0 && s[w[0]-1] == '[' && w[1] < len(s) && s[w[1]] == ']'
+			return w[0] > 0 && w[1] < len(s) && s[w[0]-1:w[1]+1] == "[code]"
 		})
 	}
 	if len(words) == 0 {

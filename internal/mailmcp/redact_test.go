@@ -97,6 +97,10 @@ func TestRedact(t *testing.T) {
 		// A [code] mark the first step wrote names no code for the second.
 		{"Your code 4829-1300 is here; for anything else call 555\u00a0123", "Your code [code]-[code] is here; for anything else call 555\u00a0123"},
 		{"555-123-4567one-time4829-1300•", "555-123-4567one-time4829-1300•"},
+		// A code word a sender wrote in brackets still names a code.
+		{"[OTP] 123\u00a0456", "[OTP] [code]"},
+		{"[OTP]\u00a0123\u00a0456", "[OTP]\u00a0[code]"},
+		{"Your [PIN]: 123\u00a0456", "Your [PIN]: [code]"},
 	}
 	for _, c := range cases {
 		if got := redact(c.in); got != c.want {
