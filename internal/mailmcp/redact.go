@@ -175,11 +175,23 @@ func redactNumbers(s string) string {
 	var b strings.Builder
 	last := 0
 	for _, m := range reDigits.FindAllStringIndex(s, -1) {
+		v, kept := s[m[0]:m[1]], ""
 		if fraction(s[:m[0]]) {
-			continue
+			// Only the fraction's own digits stay, unless they are a card number: groups after
+			// them ("$1.00 4111 1111 ...") are judged as a number of their own.
+			i := strings.IndexAny(v, " -")
+			if i < 0 {
+				i = len(v)
+			}
+			if !card(v[:i]) {
+				if i == len(v) {
+					continue
+				}
+				kept, v = v[:i+1], v[i+1:]
+			}
 		}
 		b.WriteString(s[last:m[0]])
-		b.WriteString(redactNumber(s[m[0]:m[1]]))
+		b.WriteString(kept + redactNumber(v))
 		last = m[1]
 	}
 	if last == 0 {
@@ -189,21 +201,29 @@ func redactNumbers(s string) string {
 	return b.String()
 }
 
-// fraction reports whether before ends in a whole number and a decimal point, the number
-// starting the text or set off by a space, a bracket or a currency sign.
+// fraction reports whether before ends in a whole number and a decimal point, the number,
+// with its sign if any, starting the text or set off by a space, a bracket or a currency sign.
+// "id-42." inside a path is not a number of its own.
 func fraction(before string) bool {
-	whole := strings.TrimRight(strings.TrimSuffix(before, "."), "0123456789")
-	if len(whole) == len(before) || len(whole) >= len(before)-1 {
-		return false // no point, or no digit before it
+	if !strings.HasSuffix(before, ".") {
+		return false
 	}
+	whole := strings.TrimRight(before[:len(before)-1], "0123456789")
+	if len(whole) == len(before)-1 {
+		return false // no digit before the point
+	}
+	if len(before)-1-len(whole) > 3 {
+		return false // a fraction this long follows a small whole number; "12345." is an identifier
+	}
+	whole = strings.TrimRight(whole, "+-~≈")
 	r, _ := utf8.DecodeLastRuneInString(whole)
-	return whole == "" || unicode.IsSpace(r) || strings.ContainsRune("($€£¥~≈+-", r)
+	return whole == "" || unicode.IsSpace(r) || strings.ContainsRune("($€£¥", r)
 }
 
 // redactNumber masks a long number: a card number when it passes the Luhn check, otherwise any
 // number of 9 digits or more, keeping the last 4 so a person can still tell accounts apart. A
-// phone number or ZIP+4 code that a space sets apart from more digits ("Call 555-123-4567 24
-// hours") is a number of its own: it stays, and the digits beside it are judged alone.
+// punctuated phone number or ZIP+4 code that a space sets apart from a short number ("Call
+// 555-123-4567 24 hours") or from another such code stays.
 func redactNumber(v string) string {
 	digits := strings.Map(func(r rune) rune {
 		if unicode.IsDigit(r) {
@@ -215,21 +235,33 @@ func redactNumber(v string) string {
 		return v
 	}
 	last4 := digits[len(digits)-4:]
-	if len(digits) <= 19 && len(digits) >= 13 && luhn(digits) {
+	if card(digits) {
 		return "[card ••" + last4 + "]"
 	}
 	for i := range len(v) {
 		if v[i] != ' ' {
 			continue
 		}
-		if before, after := v[:i], v[i+1:]; reNotSecretAll.MatchString(before) {
-			return before + " " + redactNumber(after)
-		} else if reNotSecretAll.MatchString(after) {
-			return redactNumber(before) + " " + after
+		before, after := v[:i], v[i+1:]
+		if punctuated(before) && (short(after) || punctuated(after)) ||
+			punctuated(after) && short(before) {
+			return before + " " + after
 		}
 	}
 	return "[number ••" + last4 + "]"
 }
+
+// punctuated reports a phone number or ZIP+4 code written with a dash, a dot or brackets.
+// Groups split only by spaces ("123 456 7890 1234") could as well be an account number.
+func punctuated(v string) bool {
+	return strings.ContainsAny(v, "-.()") && reNotSecretAll.MatchString(v)
+}
+
+// short reports a number of at most 3 digits, such as the "24" of "24 hours".
+func short(v string) bool { return len(v) <= 3 }
+
+// card reports whether digits, digits only, could be a card number.
+func card(digits string) bool { return len(digits) >= 13 && len(digits) <= 19 && luhn(digits) }
 
 func luhn(digits string) bool {
 	sum := 0
