@@ -619,25 +619,29 @@ Text keeps its own space characters. The rules:
   the end of what was read: a read that stops inside a quoted line, which a snippet drops, ends
   where the kept text was written, so that snippet is not cut. A clipped snippet's `…` follows
   its last word, and a mark the clip would split goes whole.
-  A rule can need up to 192 bytes after a match (the code word after a number, with the marks of
-  step 1 between them shorter than what they replace; the rest of a spaced card number), so the
-  server keeps only the start of the cut text's redaction that the rest could not change: it
-  also redacts the text without its last 192 bytes, and keeps what the two redactions share from
-  the start. From that start it drops a link whose run reaches the end, from its `http` (a path
-  segment or user name cut short cannot be judged; nothing before the link goes with it), a
-  mark cut short at the end, and trailing white space, then marks the cut as that surface does
-  (`…`, `[…]`, or the body's last line). A body or name cut this way loses at most what its
-  last 384 bytes redact to (usually what the last 192 do), plus a link that reaches the cut;
-  the snippet read of 544 characters (160 and twice 192) keeps 160 whenever no link reaches its
-  end. A body is redacted, cut handling included, before its quotes are taken out, so where a
+  A rule reads past a match to decide it (the code word after a number; the rest of a spaced
+  card number), so the server keeps only what two redactions agree on: it redacts the cut text,
+  and the text without its last 192 bytes, and keeps what the two share from the start. From
+  that start it drops a link whose run reaches the end, from its `http` (a path segment or user
+  name cut short cannot be judged; nothing before the link goes with it), a mark cut short at
+  the end, and trailing white space, then marks the cut as that surface does (`…`, `[…]`, or the
+  body's last line). What the two agree on is exactly what the whole text's redaction shows
+  there when no mark lies between a number and the word that makes it a code, within 192 bytes
+  (192 is the code rules' reach with step 1's marks between, rounded up); then a body or name
+  cut this way loses about what its last 192 to 384 bytes redact to, plus a link that reaches
+  the cut, and the snippet read of 544 characters (160 and twice 192) usually leaves 160 to show.
+  A body is redacted, cut handling included, before its quotes are taken out, so where a
   reply's quote reached the cut and was taken out (a trailing quote, or everything after an
   Outlook-style header), what the cut dropped went with the quote and the reply above it is
-  shown whole; where the reply's own text reaches the cut, the cut's handling applies to it. Two shapes defeat this,
-  as origin/main's rules are written (origin/main had no handling of cut text at all): dates
-  between a code and its code word, since each is set aside as one character and a time may end
-  in any number of fraction digits (and text holding U+E000 sets none aside); and a long link
-  query between them, which step 1 shortens to `?[…]`. A code word past the cut in either shape
-  leaves the code shown. Webmail's snippet is unchanged.
+  shown whole; where the reply's own text reaches the cut, the cut's handling applies to it.
+  A mark between a code and its code word can bring the word within reach from further away,
+  and both redactions then agree on showing a code whose word is past the cut. A sender can
+  build each of these, as origin/main's rules are written (origin/main had no handling of cut
+  text at all): dates, each set aside as one character, whose time may end in any number of
+  fraction digits (and text holding U+E000 sets none aside); a long link query, which step 1
+  shortens to `?[…]`, or a token or user name it hides; and long numbers a rule marks
+  (`Ref 482913,` then three runs of 23 digits, each digit apart by U+3000, joined by commas,
+  shows `Ref 482913,[number]` when cut before `,code above`). Webmail's snippet is unchanged.
 - Known limits, as before this server's hardening: a run of 24 or more digits with no
   separator is not masked; digits glued to letters (`ID123456789`, `otp482913`) are not; a link
   glued straight after a letter, digit or `_` (`Reset_https://…?token=…`,
@@ -646,11 +650,14 @@ Text keeps its own space characters. The rules:
   digits glued to a letter of any script, so a number written with Unicode spaces beside
   non-ASCII letters (a card number written between kana with U+3000 between its groups, as in
   カード4111　1111　1111　1111です) is masked only where step 1's rules, with their ASCII spaces,
-  find it: there, not at all.
-- Known limits of this server: a snippet drops its quoted lines before it is redacted, as
-  origin/main's does, so a code word only in a quote does not hide a code in the reply's
-  preview (`Here it is 482913` above `> what's the login code they sent?` shows the code in the
-  snippet; reading the message hides it).
+  find it: in a body or subject, not at all. A snippet shows `カード[card ••1111]です` on both
+  versions, because its white space is collapsed to ASCII spaces before redaction.
+- Known limits of this server: a sender who writes the mark `[code]` itself, in lower case,
+  before a code whose groups a non-breaking space separates (`Your [code] 482 913` with U+00A0)
+  leaves it shown, since step 2 does not count a `[code]` mark's word as a code word. A snippet
+  drops its quoted lines before it is redacted, as origin/main's does, so a code word only in a
+  quote does not hide a code in the reply's preview (`Here it is 482913` above `> what's the
+  login code they sent?` shows the code in the snippet; reading the message hides it).
 
 `offset` counts characters of the redacted text, so reading on lines up with what was read.
 
@@ -1228,7 +1235,7 @@ Live, by hand, after the deploy:
 | Quoted history | Left out of every message of a conversation read but the oldest | The result already holds the messages quoted | Kevin, 2026-12-11 |
 | Redaction | Codes, card, SSN and long numbers, link tokens, before any result leaves the server | Keeps secrets in mail out of the model by default; best effort | Kevin, 2026-12-11 |
 | Redaction steps | main's rules on the text as written, then the number rules reading Unicode spaces as spaces on whole words only, then the query pass; spaces kept | Reading Unicode spaces as plain ones before main's rules showed what main hid in the same text (42 shapes); each step can only hide more | agent default |
-| Text cut before redaction | Snippets read at 544 characters and shown at 160; a cut text keeps the start its redaction shares with the redaction of the text without its last 192 bytes, less a link reaching the end; cuts travel as flags, never read from the text | A code word, the rest of a card or a password's `@` past the cut left the end judged without them; 192 bytes is the longest look-ahead of the number and code rules (175) rounded up; comparing two redactions needs no mapping of offsets | agent default |
+| Text cut before redaction | Snippets read at 544 characters and shown at 160; a cut text keeps the start its redaction shares with the redaction of the text without its last 192 bytes, less a link reaching the end; cuts travel as flags, never read from the text | A code word, the rest of a card or a password's `@` past the cut left the end judged without them; 192 bytes is the code rules' look-ahead (175) rounded up, exact when no mark lies between a code and its word; a date, a hidden link query or token, or long marked numbers between them reach further, as listed above; comparing two redactions needs no mapping of offsets | agent default |
 | Times | UTC everywhere | The server knows no owner's time zone | agent default |
 | Throttling | Postbox's figures, new code, by mailbox and by caller, known pairs exempt | Postbox's is bound to its database and browser sign-in | agent default |
 | Process logs | No subjects, senders or content | That record belongs in the mailbox, encrypted | agent default |

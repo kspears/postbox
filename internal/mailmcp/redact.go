@@ -411,31 +411,29 @@ func looksLikeToken(seg string) bool {
 	return letters > 0 && (digits >= 3 || !separated && upper*4 >= letters && lower*4 >= letters)
 }
 
-// cutReach is how many bytes after a match redaction may read to decide it. A cut text's
-// redaction is then final up to cutReach bytes before the cut, as what followed the cut could
-// not have changed it. It is the most the code rules read, the longest reach of any rule but a
-// link's and a date's own:
+// cutReach is how far before the cut redactCut makes its second redaction. redactCut keeps
+// what the redaction of the whole cut text and of the text without its last cutReach bytes
+// agree on from the start; nothing guarantees that agreement means what followed the cut could
+// not have changed it. It does when no mark lies between a number and the word that makes it a
+// code, within cutReach: the code rules read a code of up to 11 bytes, codeWindow (40) bytes
+// of step 1's output after it and a code word of up to 12 bytes, and step 1's marks are shorter
+// than what they replace by at most 45 to 19 ("[number ••1234]" for 23 digits and 22 spaces),
+// which with a step 1 code mark decided up to 53 bytes on, and a rune for glued, comes to 175,
+// rounded up to 192. A card, account or SSN run reaches 89 bytes and a rune.
 //
-//   - Step 1's code rule reads a code of up to 9 bytes ("1234-5678"), codeWindow (40) bytes after
-//     it and a code word of up to 12 ("verification"), and a byte past that for \b: 62 bytes.
-//   - Step 2's reads a code of up to 11 bytes ("1234\u30005678"), then codeWindow bytes of step
-//     1's output. Those can stand for more of the text, as step 1's marks are shorter than what
-//     they replace, by at most 45 to 19 ("[number ••1234]" for 23 digits and 22 spaces): 95 bytes.
-//     A step 1 code mark among them ("[code]" for "1234 5678") was decided by a code word up to
-//     53 bytes past its end; then step 2's own code word of 12 bytes, and a rune of 4 for glued:
-//     11 + 95 + 53 + 12 + 4 = 175.
-//   - A card, account or SSN run is shorter: 89 bytes in step 2 (23 digits, 22 three-byte
-//     spaces) and a rune.
+// Where a mark does lie between a code and its word, the word can stand within codeWindow of
+// the code from further away than cutReach, and both redactions can agree on showing a code
+// whose word is past the cut. Each of these can be built by a sender (origin/main had no
+// handling of cut text at all):
 //
-// 175 is rounded up. Two shapes reach further, as origin/main's rules are written, and a sender
-// can build either to defeat the cut's handling (origin/main had none):
-//
-//   - A date is set aside as one placeholder character before the number rules run, and its
-//     time may end in any number of fraction digits, so dates between a code and its code word
-//     bring the word within codeWindow from further away; text already holding the placeholder
-//     (U+E000) sets no date aside at all.
-//   - Step 1 turns a link's query into "?[…]", whatever its length, so a code word after a long
-//     link can stand within codeWindow of a code before it.
+//   - a date, set aside as one placeholder character before the number rules run, whose time
+//     may end in any number of fraction digits; text already holding the placeholder (U+E000)
+//     sets no date aside at all.
+//   - a link query, which step 1 turns into "?[…]" whatever its length; a token or user name
+//     step 1 hides.
+//   - long numbers a rule marks: "Ref 482913," then three runs of 23 digits, each digit apart
+//     by U+3000, joined by commas, then ",code above", shows "Ref 482913,[number]" when cut
+//     before the word.
 const cutReach = 192
 
 // longestMark is the length in bytes of the longest mark redaction writes, "[number ••1234]".
