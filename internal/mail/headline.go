@@ -333,7 +333,8 @@ type field struct{ name, value string }
 
 // splitFields splits header fields as the server returns them, up to maxEnvelopeBytes. When
 // raw is that long, the server cut it, and the last field, which the cut fell in, is returned
-// as cut instead.
+// as cut instead. A cut that fell in the field's name leaves a line with no colon: that field
+// is returned as cut with no name, since it may be any field.
 func splitFields(raw []byte) (fields []field, cut *field) {
 	truncated := len(raw) >= maxEnvelopeBytes
 	for len(raw) > 0 {
@@ -353,6 +354,9 @@ func splitFields(raw []byte) (fields []field, cut *field) {
 		raw = raw[end:]
 		name, value, ok := bytes.Cut(line, []byte(":"))
 		if !ok {
+			if truncated && len(raw) == 0 && len(bytes.TrimSpace(line)) > 0 {
+				return fields, &field{}
+			}
 			continue // the blank line that ends the header, or a stray line
 		}
 		v := strings.ReplaceAll(strings.ReplaceAll(string(value), "\r\n", ""), "\t", " ")
@@ -382,15 +386,18 @@ func shortHeadline(raw []byte) (subject string, subjCut bool, messageID string, 
 		}
 	}
 	// The cut field is the last given, so it is the one that counts: a cut Message-ID or date
-	// leaves none, whatever came before.
+	// leaves none, whatever came before. A cut field with no name may be any of the three, so
+	// none before it counts, and the subject is only the cut mark.
 	switch {
 	case cut == nil:
+	case cut.name == "":
+		subj, id, d = "", "", ""
 	case strings.EqualFold(cut.name, "Message-ID"):
 		id = ""
 	case strings.EqualFold(cut.name, "Date"):
 		d = ""
 	}
-	subjCut = cut != nil && strings.EqualFold(cut.name, "Subject")
+	subjCut = cut != nil && (cut.name == "" || strings.EqualFold(cut.name, "Subject"))
 	if subjCut {
 		v := cut.value
 		if i := strings.LastIndexByte(v, ' '); i >= 0 {
@@ -428,7 +435,14 @@ func addressField(raw []byte, name string) (addrs []imap.Address, cut bool) {
 			addrs = append(addrs, parseAddresses(f.value)...)
 		}
 	}
-	if last == nil || !strings.EqualFold(last.name, name) {
+	if last == nil {
+		return addrs, false
+	}
+	// A cut in a field's name may have fallen in another copy of this list.
+	if last.name == "" {
+		return addrs, true
+	}
+	if !strings.EqualFold(last.name, name) {
 		return addrs, false
 	}
 	if i := strings.LastIndexByte(last.value, ','); i >= 0 {

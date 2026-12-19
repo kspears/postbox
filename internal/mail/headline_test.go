@@ -964,3 +964,34 @@ func TestSummariseLongMessageID(t *testing.T) {
 		t.Errorf("message ids: %d kept", len(convs[0].MessageIDs))
 	}
 }
+
+// A header the server cut inside a field's name leaves a last line with no colon. That field
+// may be a later Message-ID, date, subject or address list, so the copies before it are not
+// taken as final: the Message-ID and date are left out, the subject is only the cut mark, and
+// the lists are marked cut.
+func TestCutInFieldName(t *testing.T) {
+	build := func(tail string) []byte {
+		head := "Message-ID: <forged@example.test>\r\nDate: Mon, 2 Nov 2026 10:30:00 +0000\r\nSubject: forged\r\nFrom: a@example.test\r\n"
+		pad := maxEnvelopeBytes - len(head) - len("X-Pad: \r\n") - len(tail)
+		return []byte(head + "X-Pad: " + strings.Repeat("p", pad) + "\r\n" + tail)
+	}
+	raw := build("Messa")
+	if len(raw) != maxEnvelopeBytes {
+		t.Fatalf("built %d bytes", len(raw))
+	}
+	subject, cut, id, date := shortHeadline(raw)
+	if subject != CutMark || !cut || id != "" || !date.IsZero() {
+		t.Errorf("cut in a name: subject %q cut %v, id %q, date %v", subject, cut, id, date)
+	}
+	if addrs, cut := addressField(raw, "From"); len(addrs) != 1 || !cut {
+		t.Errorf("cut in a name: From %v, cut %v", addrs, cut)
+	}
+	// A cut inside a value is as before.
+	raw = build("X-Other: v")
+	if subject, cut, id, _ := shortHeadline(raw); subject != "forged" || cut || id != "forged@example.test" {
+		t.Errorf("cut in another field's value: subject %q cut %v, id %q", subject, cut, id)
+	}
+	if _, cut := addressField(raw, "From"); cut {
+		t.Error("cut in another field's value: From marked cut")
+	}
+}
