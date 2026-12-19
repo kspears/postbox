@@ -39,7 +39,7 @@ import (
 // kin, so markup written after one there is text, where the document itself would give tags
 // (after a <plaintext>, all the rest of the document). A CDATA section is the tokenizer's bogus
 // comment in the copy, which ends at its first ">", so what follows that ">", "]]>" included,
-// is text.
+// is read as markup or text as the parser finds it there.
 //
 // Ordinary mail stays far inside each: a large newsletter has a few thousand elements, a few
 // attributes each, tens of kilobytes of style, and closes most of its formatting elements.

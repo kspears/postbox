@@ -302,8 +302,9 @@ one of the server's own messages, `server_message` (`summary`).
 
 - `uids` lists every message of the conversation in the folder, however many, so the older
   messages a conversation read leaves out can be read by `uid`. A list reads every message's
-  header fields for the participants, so its time grows with the thread: a page holding one
-  conversation of about 5,000 messages took 8 s at 0.5 CPU, with a 23 KB result.
+  header fields for the participants, so its time grows with the thread: at 0.5 CPU a page
+  holding one conversation of 1,000 messages took 1.79 s and one of 5,000 took 9.0 s, with a
+  23 KB result (see open question 5).
 
 - `replied` is true when any message of the conversation carries `\Answered`, or the
   conversation has a message in the Sent folder. Sent is used because the server does not know
@@ -331,7 +332,8 @@ Before those cuts, Postbox's `mail` package, which webmail shares, limits what i
 header. It takes the subject, Message-ID, date, `From`, `To` and `Cc` a list or conversation
 shows from the mail server's ENVELOPE only when the message's whole header is at most 32 KiB,
 so ordinary mail shows exactly what it always has. A header up to 1 MiB is read as those
-fields, one section for the short ones and one per list, each cut by the server at 32 KiB; a
+fields, one section for the short ones and one per list, each cut by the server at 32 KiB (a
+section that reaches 32 KiB counts as cut); a
 longer one as its first 32 KiB, so fields after that are not shown. A cut list keeps its whole
 addresses and ends in a person with no address named `[…]`; a cut subject keeps its whole
 words and ends in `[…]`; a cut Message-ID or date is left out. The fields are decoded as
@@ -356,12 +358,12 @@ as many at once as it is asked to, as before. A batch the mail server refuses is
 and a message it still refuses is shown with no header fields, and in `read_conversation` with
 the body "[The mail server could not read this message.]" and `body_cut`. The unsubscribe
 headers are read the same way, up to 32 KiB, never from a header over 1 MiB; a message whose
-header passes 1 MiB, or whose unsubscribe and signature fields pass 32 KiB, offers no
+header passes 1 MiB, or whose unsubscribe and signature fields reach 32 KiB, offers no
 unsubscribe, since a second `List-Unsubscribe` or signature could lie past the cut. Nor does
 one whose unsubscribe and signature fields do not parse (a tab before a colon, a NUL, a bare
 CR or another control byte): the fields above such a line could be forged, the sender's own
 below it. A reply refuses an original whose header
-passes 1 MiB or whose reply fields pass 32 KiB: "Message <uid> in <folder> has a header too
+passes 1 MiB or whose reply fields reach 32 KiB: "Message <uid> in <folder> has a header too
 long to reply to."
 
 A message in `read_conversation`: `folder`, `uid`, `from`, `to`, `cc`, `date`, `subject`,
@@ -426,7 +428,8 @@ and `body`.
   open element carrying a 100 KB style, address or class, or 20,000 attributes, is copied a
   few hundred times at most, not into every paragraph. The stack matters because most tags
   make the parser search it: each tag is charged its depth, up to the parser's 512; 500
-  nested elements before thousands of end tags were measured cut within half a second. A
+  nested elements before thousands of end tags were measured cut in 0.5 to 0.7 s in a
+  container at production limits (0.5 CPU, 256 MiB). A
   later `<html>` or `<body>` with attributes counts again every attribute that element has
   gathered, which the parser looks through to merge them. A tokenizer pass counts all of these
   before anything is built, meaning not to count fewer than the parser makes (an end tag
@@ -440,7 +443,8 @@ and `body`.
   in HTML reads as it did. In SVG or MathML, where the parser reads such an element's text as
   markup and decodes its entities, markup after one reads as text (after a `plaintext`, all
   the rest of the body), and a CDATA section, which exists only there, ends at its first `>`,
-  what follows that `>` reading as text: both are where mXSS lives, not mail. A style
+  what follows that `>` read as markup or text as the parser finds it (a `<script>` there is
+  dropped and only `]]>` shows): both are where mXSS lives, not mail. A style
   or class is decided once however many elements share it. The text is at most 8 times the
   body plus 64 KiB. A body past a budget or that bound is converted up to where it passes it;
   its text ends in "[The rest of this message is too complex to read here.]" and it is marked
@@ -1099,7 +1103,7 @@ Live, by hand, after the deploy:
 | Packaging | Second program in the Postbox image | One release, one pin | agent default |
 | MCP library | The official Go SDK | Maintained with the protocol | agent default |
 | Cleanup cadence | Twice a day, in the example prompt | Kevin's "once or twice a day" | user |
-| Conversion in a child process | Each body is turned into text by the server's binary started in an internal mode, killed after 10 s or when the request ends, its memory held under 64 MiB, its answer read up to 8 MiB, at most two at once and one per mailbox | Three audits in a row found a new way for one email to make conversion take seconds or gigabytes; a child bounds the cases nobody has found yet, at the cost of a process start per body: about 7 ms per body measured in a container at production limits (0.5 CPU, 256 MiB), so plain-text bodies go through it too. Two children at their limit and the server reading headers at its own fit 256 MiB; heavy bodies, headers and attached messages read at once in two mailboxes peaked at 149 MiB | agent default, 2026-12-18 |
+| Conversion in a child process | Each body is turned into text by the server's binary started in an internal mode, killed after 10 s or when a read-only tool's request ends, its memory held under 64 MiB, its answer read up to 8 MiB, at most two at once and one per mailbox | Three audits in a row found a new way for one email to make conversion take seconds or gigabytes; a child bounds the cases nobody has found yet, at the cost of a process start per body: under 10 ms per body (7.4 to 8.6 ms) measured in a container at production limits (0.5 CPU, 256 MiB), so plain-text bodies go through it too. Two children at their limit and the server reading headers at its own fit 256 MiB; heavy bodies, headers and attached messages read at once in two mailboxes peaked at 149 MiB | agent default, 2026-12-18 |
 | A read's conversion time | `read_conversation` spends at most 20 s in conversion helpers, each given the smaller of 10 s and what is left; the body a helper was stopped in by the total and those after it come back `body_omitted`, as past the 16,000 characters | A sender can thread a hundred messages that each convert slowly to nothing, which the character total never stops, so one call could hold a conversion slot and the container's processor for minutes; 20 s is twice the helper's own limit and far above an ordinary conversation's total. Lowering the helpers' priority (nice 19) was measured and did not shorten the server's own work while two helpers ran, so it is not done | agent default, 2026-12-18 |
 | Messages per conversation read | The newest 100, with `messages_omitted` for the older ones, which are read by `uid` | A sender can thread thousands of messages together: 5,000 made a 1.5 MB result that took 17 s. The older ones are left out before they are read, so the cap bounds the work as well as the result | Kevin, 2026-12-18 (owner's decision: "Newest 100") |
 | Replies per conversation read | The owner's replies in Sent to the 100 kept come in addition to them, the newest 100 by arrival, picked from the search before any is read; older ones are not counted | A sender's dates cannot push the owner's replies out, `messages_omitted` counts only messages a `uid` reaches, and as many replies as kept messages lets each have one | agent default |
@@ -1128,9 +1132,16 @@ Live, by hand, after the deploy:
    2026-12-18. Listing a page of conversations that each end in a message with an attached
    message carrying about 100 KB of bare-comma headers costs 18 to 30 s of the server's
    processor for one `list_conversations` call, because the mail server returns about 13 MB of
-   structure for each such message. Memory stays bounded and other mailboxes keep answering,
-   but that mailbox's simultaneous calls can time out. A time limit on reading structures is a
+   structure for each such message. Memory stays bounded and other mailboxes keep answering, more slowly (at worst 3.4 s
+   in a mix of two hostile mailboxes and ordinary ones), while the hostile mailboxes'
+   simultaneous calls time out, both of them in that mix. A time limit on reading structures is a
    follow-up.
+5. **Known limit: long threads list more slowly** (Kevin, before the merge). Under production
+   limits a page holding one conversation of 1,000 messages lists in 1.79 s, against 0.12 s
+   before header reading was bounded, and one of 5,000 in 9.0 s, against 0.36 s. Before, every
+   envelope was read in one fetch; now header fields are read in batches weighed by header
+   size, so that one page of large headers cannot take the server's memory. That bound costs
+   the time on long threads; whether it is acceptable is the owner's call.
 
 ## Existing code touched
 
@@ -1140,14 +1151,16 @@ Live, by hand, after the deploy:
 |---|---|
 | `cmd/postbox-mcp/` | New. |
 | `internal/mcp/` (name is the implementer's) | New: tools, sign-in and throttle, configuration, the log, the summary, unsubscribe. |
-| `internal/mail/` | Extended: read and set keywords and report them in listings; fetch the unsubscribe, signature and authentication headers; report whether a folder accepts `\Deleted` and keywords; report where a moved message went; a pool keyed by address and password; a login that sends its own program name and a made-up address per mailbox in place of the caller's; `replied`; paging that survives moves; a body source read up to a limit, with the header fields a reply needs and without attachments, reporting a broken transfer encoding; header fields for the list and conversations read in batches, from ENVELOPE only for headers up to 32 KiB. Postbox's behaviour is unchanged for headers up to 32 KiB. |
+| `internal/mail/` | Extended: read and set keywords and report them in listings; fetch the unsubscribe, signature and authentication headers; report whether a folder accepts `\Deleted` and keywords; report where a moved message went; a pool keyed by address and password; a login that sends its own program name and a made-up address per mailbox in place of the caller's; `replied`; paging that survives moves; a body source read up to a limit, with the header fields a reply needs and without attachments, reporting a broken transfer encoding; header fields for the list and conversations read in batches, from ENVELOPE only for headers up to 32 KiB; a conversation read limited to its newest messages; reply searches that leave out Message-IDs too long to be real and name fewer at a time. Postbox's behaviour is unchanged for headers up to 32 KiB and real Message-IDs. |
 | `internal/compose/` | Used as is (`Parse`, `Respond`, `Build`, `HTMLToText`), with hidden-text removal added where it is needed, `ParseHeader` for a reply read without its body, and HTML to text made linear for webmail too: numbered lists, quotes written at most 10 deep, and link text. A work budget on turning HTML into text, which webmail's quotes get too: a quote of a body past it ends in a line saying so. |
-| `internal/auth/`, `internal/store/`, `internal/config/`, `internal/api/` | Left alone. |
-| `Dockerfile` | Builds and ships the second program. |
-| `deploy/ci/compose.yaml`, `deploy/ci/test.sh` | A `postbox-mcp` service, an HTTPS unsubscribe listener, and the steps for criteria 1 to 25. |
+| `internal/api/` | The conversation view asks `mail` for every message of a conversation (a limit of 0), as before; nothing else. |
+| `internal/auth/`, `internal/store/`, `internal/config/` | Left alone. |
+| `Dockerfile` | Builds and ships the second program, on Go 1.27.5. |
+| `go.mod`, `go.sum` | Go 1.27.5; `golang.org/x/net`, whose HTML tokenizer the work budget uses, and `golang.org/x/sync`, whose semaphore weighs header reading, are direct dependencies, with their updates. |
+| `deploy/ci/compose.yaml`, `deploy/ci/test.sh`, `deploy/ci/accounts.sh` | A `postbox-mcp` service, an HTTPS unsubscribe listener, and the steps for criteria 1 to 25; the Postbox and `postbox-mcp` containers run at a production container's limits (0.5 CPU, 256 MiB, read-only, no capabilities); a mailbox for the heavy-mail tests. |
 | `justfile` | `build` builds both programs. |
 | `README.md` | A section for the server: connecting, the tools, the limits and who enforces them, the mail app Trash setting, the example cleanup prompt. |
-| `docs/specs/postbox.md` | The "One Go binary" constraint amended; nothing else. |
+| `docs/specs/postbox.md` | The "One Go binary" constraint amended; the work budget on webmail's quotes recorded, with its missing conversion helper as an open question. |
 
 `kspears/iac`:
 
