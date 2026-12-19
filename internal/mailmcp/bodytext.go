@@ -3,6 +3,7 @@ package mailmcp
 import (
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	nethtml "golang.org/x/net/html"
 
@@ -81,6 +82,7 @@ func prepareHTML(doc string) string {
 	changed := false
 	dropping := ""             // the self-closed script or style whose raw text and end tag are dropped
 	keeps := map[string]bool{} // whether the sanitiser keeps a hidden tag, by the tag as written
+	rawText := false           // the next text is raw text, read to the tag's end tag
 	z := nethtml.NewTokenizer(strings.NewReader(doc))
 	for {
 		tt := z.Next()
@@ -88,6 +90,15 @@ func prepareHTML(doc string) string {
 			break
 		}
 		raw := string(z.Raw()) // before Token, which lowers the tag name in place
+		// In text, bytes that are not UTF-8 become U+FFFD, as a browser shows them: with a
+		// dropped run taken from between them, two halves of a character would otherwise join
+		// into one ("\xc4" and "\x9d" into "ĝ") that the reader does not show. Raw text (a
+		// style sheet, say) and tags are left alone, since the sanitiser and the style rules
+		// read their bytes.
+		if tt == nethtml.TextToken && !rawText && !utf8.ValidString(raw) {
+			raw, changed = strings.ToValidUTF8(raw, "\uFFFD"), true
+		}
+		rawText = false
 		if dropping != "" {
 			if tt == nethtml.TextToken {
 				continue
@@ -104,6 +115,7 @@ func prepareHTML(doc string) string {
 		}
 		if tt == nethtml.StartTagToken || tt == nethtml.SelfClosingTagToken {
 			t := z.Token()
+			rawText = rawTextTag[t.Data]
 			if tt == nethtml.SelfClosingTagToken && (t.Data == "script" || t.Data == "style") {
 				// An empty comment, which the sanitiser drops, stands in for what is dropped, so
 				// the text on each side cannot join into a tag ("<" and "style>").
@@ -129,6 +141,13 @@ func prepareHTML(doc string) string {
 		return doc
 	}
 	return b.String()
+}
+
+// rawTextTag are the tags after which x/net/html's tokenizer reads raw text to the end tag,
+// written as start tags or self-closed.
+var rawTextTag = map[string]bool{
+	"iframe": true, "noembed": true, "noframes": true, "noscript": true, "plaintext": true,
+	"script": true, "style": true, "textarea": true, "title": true, "xmp": true,
 }
 
 // hidden reports whether t carries the hidden attribute.

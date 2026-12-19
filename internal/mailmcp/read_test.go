@@ -49,6 +49,8 @@ func TestUnhideAttribute(t *testing.T) {
 		`<style/><p>d`:                      `<!---->`,
 		`<title/>T</title><template/>u`:     `<title/>T</title><template/>u`,
 		`<script/></script><p hidden>e</p>`: `<!----><p style="display:none">e</p>`,
+		// Bytes that are not UTF-8 become U+FFFD, so the halves of a character cannot join.
+		"\xc4<stYle/>0</stYle>\x9d": "\uFFFD<!---->\uFFFD",
 	} {
 		if got := prepareHTML(in); got != want {
 			t.Errorf("prepareHTML(%q)\n got  %q\n want %q", in, got, want)
