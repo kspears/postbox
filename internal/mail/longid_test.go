@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/emersion/go-imap/v2"
 )
@@ -438,4 +439,80 @@ func TestConversationSameIDReply(t *testing.T) {
 			t.Errorf("limit %d: %v, want %v", tt.limit, where, tt.want)
 		}
 	}
+}
+
+// The hits chosen are read newest first, so a limited read that stops early keeps the newest
+// replies, even when they come from the larger of two results.
+func TestRepliesNewestFirst(t *testing.T) {
+	var msgs []Message
+	for i := 1; i <= 21; i++ {
+		msgs = append(msgs, Message{messageID: fmt.Sprintf("m%d@d%d", i, i)})
+	}
+	sent := map[imap.UID]fakeMsg{}
+	for u := 1; u <= 150; u++ {
+		sent[imap.UID(u)] = replyMsg(fmt.Sprintf("old%d@example.test", u), "m21@d21", testDate)
+	}
+	for u := 1000; u < 1200; u++ {
+		sent[imap.UID(u)] = replyMsg(fmt.Sprintf("new%d@example.test", u), "m1@d1", testDate)
+	}
+	s := newMailServer(t, map[imap.UID]fakeMsg{}, sent)
+	var got []Message
+	err := s.pool.Do(context.Background(), acct("pw"), func(c *Conn) (err error) {
+		got, err = c.repliesIn("Sent", msgs, 100)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) < 100 || got[len(got)-1].UID != 1199 || got[0].UID < 1000 {
+		t.Errorf("%d replies, the newest kept is not the newest there is: %v", len(got), got[len(got)-1].UID)
+	}
+}
+
+// A search's result is kept as its count and its newest maxReplyHits hits, apart from the
+// server's answer.
+func TestNewestHits(t *testing.T) {
+	uids := make([]imap.UID, 5000)
+	for i := range uids {
+		uids[i] = imap.UID(i + 1)
+	}
+	r := newestHits(uids)
+	if r.found != 5000 || len(r.newest) != maxReplyHits || cap(r.newest) != maxReplyHits || r.newest[0] != 5000 || r.newest[maxReplyHits-1] != 4001 {
+		t.Errorf("found %d, kept %d (cap %d), %d to %d", r.found, len(r.newest), cap(r.newest), r.newest[0], r.newest[len(r.newest)-1])
+	}
+	if uids[0] != 1 {
+		t.Error("the server's answer was changed")
+	}
+}
+
+// A panic while a batch of reply hits is read gives its weight back.
+func TestReplyReadingReleased(t *testing.T) {
+	sent := map[imap.UID]fakeMsg{}
+	var batch []imap.UID
+	for u := imap.UID(1); u <= replyBatch; u++ {
+		sent[u] = replyMsg(fmt.Sprintf("r%d@example.test", u), "real@partner.org", testDate)
+		batch = append(batch, u)
+	}
+	s := newMailServer(t, map[imap.UID]fakeMsg{}, sent)
+	s.pool.LimitHeaderReading = true
+	want := map[string]string{"real@partner.org": "real@partner.org"}
+	fields := []string{"In-Reply-To", "References"}
+	for range maxHeaderReading/(replyBatch*replyFieldBytes) + 1 {
+		func() {
+			defer func() { recover() }()
+			// Should a panic keep the weight, a later call waits only this long.
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			s.pool.Do(ctx, acct("pw"), func(c *Conn) error {
+				if _, err := c.Client.Select("Sent", nil).Wait(); err != nil {
+					return err
+				}
+				return c.replyWeighed(batch, headerPart(0, replyFieldBytes, fields...), fields, want, func(imap.UID, string) { panic("each") })
+			})
+		}()
+	}
+	if !headerReading.TryAcquire(maxHeaderReading) {
+		t.Fatal("a panic kept reply reading's weight")
+	}
+	headerReading.Release(maxHeaderReading)
 }

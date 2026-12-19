@@ -429,17 +429,25 @@ and `body`.
   Message-ID of the conversation exactly. The most-replies cut applies to the messages kept.
   A call reads at most 1,000 hits. So that a conversation's ids which find few messages are not
   crowded out by a stranger's that find thousands (on the same `list_conversations` page, say),
-  a search that finds more than 1,000 is split in halves until each part finds fewer or a call
-  has made 32 searches, and the smaller results are read first; of a result too large to read
-  whole, its newest. A limited read stops reading once it has its 100 replies. What this costs:
-  a reply in a thread whose own ids match more than 1,000 other Sent messages is found only when
-  it is among the newest 1,000 of them, and an id after 16 KiB of `References` is not seen. The
-  server logs once when it reads only 1,000. With 5,000 Sent messages matching a stranger's
-  `<com@[com]>`, at 0.5 CPU, `list_conversations` took 0.10 to 0.18 s (0.09 to 0.17 s of dovecot
-  processor time) and `read_conversation` 0.10 s, against 8.2 s and 9.0 s on main, and the
-  genuine reply of another conversation on the page was still found; with 5,000 hits of 4 KiB
-  `References` each, reading every hit would have taken 0.95 s, reading 1,000 took 0.15 to
-  0.22 s. Webmail's conversation gets the same check.
+  a search that finds more than 1,000 is split in halves until each part finds fewer or holds a
+  single id; splitting adds at most 32 searches to a call, beyond the one search per batch of
+  ids, which always runs. The hits are chosen from the smallest results first; of a result too
+  large to read whole, its newest 1,000 (only those, and its count, are kept). The hits chosen
+  are read newest first, and a limited read stops once it has its 100 replies, so the replies
+  kept are the newest, by uid, of the hits chosen. What this costs: a reply in a thread whose
+  own ids match more than 1,000 other Sent messages is found only when it is among the newest
+  1,000 of them, and an id after 16 KiB of `References` is not seen. The server logs once when
+  a hit is left unread. With 5,000 Sent messages matching a stranger's `<com@[com]>`, at 0.5
+  CPU, over two sets of measurements, `list_conversations` took 0.10 to 0.21 s (0.09 to 0.20 s
+  of dovecot processor time) and `read_conversation` 0.10 to 0.11 s; origin/main's list took
+  0.17 to 0.26 s (8.2 s once, on the first call of a run) and its read 9.0 to 10.8 s. The
+  genuine reply of another conversation on the page was still found. With 5,000 hits of 4 KiB
+  `References` each, reading every hit would have taken 0.95 s; reading 1,000 took 0.15 to
+  0.37 s. Webmail's conversation gets the same check.
+- The split's sizes rest on what dovecot's full-text search answers, which is observed
+  behaviour, not a contract: an OR of two header searches can answer with fewer hits than either
+  half (an audit saw 0 for two ids that each match 1,500 messages alone). In 337 probes no
+  genuine reply was lost to it, since a result found small is read whole.
 - A Sent reply whose Message-ID a message of the folder already has is kept beside it, each
   under its own folder and uid. A sender who received the owner's reply knows its Message-ID and
   could send a message carrying it; dropping the Sent copy, as webmail does for a reply filed in
@@ -1228,7 +1236,7 @@ Live, by hand, after the deploy:
 | Messages per conversation read | The newest 100, with `messages_omitted` for the older ones, which are read by `uid` | A sender can thread thousands of messages together: under production limits 5,000 made a 1.84 MB result that took 9.5 s before the cap, and make a 54 KB result in 1.4 s with it. The older ones are left out before they are read, so the cap bounds the work as well as the result | Kevin, 2026-12-18 (owner's decision: "Newest 100") |
 | Replies per conversation read | The owner's replies in Sent to any of the 100 kept, searched for all 100, come in addition to them, at most the 100 with the highest uids in Sent, picked from the confirmed hits before any is read; others are not counted | A sender's dates cannot push the owner's replies out, `messages_omitted` counts only messages a `uid` reaches, and as many replies as kept messages lets each have one | agent default |
 | Reply search hits | Kept only when their `In-Reply-To` or `References`, read up to 16 KiB and parsed as a msg-id list, name a Message-ID of the conversation exactly; the most-replies cut comes after | dovecot's full-text search matches any message sharing a word of the id, so a stranger's `<com@[com]>` showed the owner's unrelated replies; also on main | agent default |
-| Reply search cost | At most 1,000 hits read a call, no header-length probe; a search finding more is split (32 searches at most) and smaller results read first; a limited read stops at 100 replies | Probing and reading 5,000 hits took 8.3 s of dovecot time on every list and read; a partial fetch of the two fields costs about 0.05 ms of dovecot time a hit, and 1,000 bounds the server's parsing at 16 KiB a hit to well under a second; splitting keeps one stranger from hiding another conversation's reply | agent default |
+| Reply search cost | At most 1,000 hits read a call, no header-length probe; a search finding more is split (splitting adds at most 32 searches and stops at a single id) and hits chosen from smaller results first, then read newest first; a limited read stops at 100 replies | Before this bound, probing and reading 5,000 hits took 8.3 s of dovecot time on every list and read (origin/main's read took 9.0 to 10.8 s); a partial fetch of the two fields costs about 0.05 ms of dovecot time a hit, and 1,000 bounds the server's parsing at 16 KiB a hit to well under a second; splitting keeps one stranger from hiding another conversation's reply | agent default |
 | A reply with a folder message's Message-ID | Both kept, each under its folder and uid; webmail keeps the folder's alone, as on main (an open question in postbox.md) | A sender who received the reply can send a message with its Message-ID, which hid the real reply on main | agent default |
 | Message-IDs in reply searches | Longer than 984 characters left out; at most 20 and 12 KiB a search | 984 is the most RFC 5322's line holds as `Message-ID: <…>`; three ids of 24,000 characters passed dovecot's 64 KiB command line, which failed the folder's list and the conversation | agent default |
 | Resource limits | 512 KiB of a body read, two conversions at once, 4 requests in progress per mailbox, a 512 KiB request body, caps on every free-text argument and on sender-written header values, ENVELOPE only for headers up to 32 KiB, header fields and structures read in batches weighed by header and message size, at most 384 KiB of them at once across the process, and at most 20 people of a list kept | One message or one app password cannot exhaust the container (0.5 CPU, 256 MiB) every mailbox shares; each cap sits well above legitimate use | agent default, 2026-12-16 |

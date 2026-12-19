@@ -156,14 +156,29 @@ func (c *Conn) AnsweredIn(sent string, ids []string) (map[string]bool, error) {
 // Reading the fields of reply search hits is bounded by count and size, with no probe of a
 // header's length first: each hit gives at most replyFieldBytes of its In-Reply-To and
 // References, read replyBatch hits at a time, and a call reads at most maxReplyHits hits. A
-// search whose ids find more than maxReplyHits is split to find which do, at most
-// maxReplySearches searches a call.
+// search whose ids find more than maxReplyHits is split to find which do: splitting adds at most
+// maxReplySearches searches a call, and it also stops at a single id.
 const (
 	replyFieldBytes  = 16 << 10
 	replyBatch       = 64
 	maxReplyHits     = 1000
 	maxReplySearches = 32
 )
+
+// replyResult is one search's result: how many hits it found, and the newest of them, at most
+// maxReplyHits, newest first.
+type replyResult struct {
+	found  int
+	newest []imap.UID
+}
+
+// newestHits is a search's result kept as a replyResult, in memory of its own.
+func newestHits(uids []imap.UID) replyResult {
+	sorted := slices.Clone(uids)
+	slices.Sort(sorted)
+	slices.Reverse(sorted)
+	return replyResult{found: len(uids), newest: slices.Clip(sorted[:min(len(sorted), maxReplyHits)])}
+}
 
 // answering returns the messages of the folder sent, opened read-only, whose fields (In-Reply-To,
 // References) name one of ids exactly, with the ids each names. The mail server's search only
@@ -173,10 +188,11 @@ const (
 //
 // At most maxReplyHits hits are read. So that ids which find few messages are not crowded out
 // by one that finds thousands, a search that finds more than that is split in halves, and the
-// smaller results are read first; of a result too large to read whole, its newest. With most
-// above 0 the reading stops once most replies are found. An older reply, in a thread whose own
-// ids match more than maxReplyHits other messages, is not found. Fields longer than
-// replyFieldBytes are read to that length, which can leave out an id after a very long
+// hits are chosen from the smallest results first; of a result too large to read whole, its
+// newest. The hits chosen are read newest first, and with most above 0 the reading stops once
+// most replies are found, so those are the newest of the hits chosen. An older reply, in a
+// thread whose own ids match more than maxReplyHits other messages, is not found. Fields longer
+// than replyFieldBytes are read to that length, which can leave out an id after a very long
 // References. Searches carry the ids in batches (see idBatches); an id too long to be real is
 // answered by none. A missing folder answers none.
 func (c *Conn) answering(sent string, ids []string, most int, fields ...string) (map[imap.UID][]string, error) {
@@ -190,25 +206,23 @@ func (c *Conn) answering(sent string, ids []string, most int, fields ...string) 
 	for _, id := range ids {
 		want[id] = id
 	}
-	var results [][]imap.UID // each newest first
-	searches := 0
+	var results []replyResult
+	splits := 0
 	var search func(batch []string) error
 	search = func(batch []string) error {
-		searches++
 		found, err := c.UIDSearch(anyHeader(fields, batch), nil).Wait()
 		if err != nil {
 			return err
 		}
 		uids := found.AllUIDs()
-		if len(uids) > maxReplyHits && len(batch) > 1 && searches+2 <= maxReplySearches {
+		if len(uids) > maxReplyHits && len(batch) > 1 && splits+2 <= maxReplySearches {
+			splits += 2
 			if err := search(batch[:len(batch)/2]); err != nil {
 				return err
 			}
 			return search(batch[len(batch)/2:])
 		}
-		slices.Sort(uids)
-		slices.Reverse(uids)
-		results = append(results, uids)
+		results = append(results, newestHits(uids))
 		return nil
 	}
 	for batch := range idBatches(ids) {
@@ -216,57 +230,78 @@ func (c *Conn) answering(sent string, ids []string, most int, fields ...string) 
 			return nil, err
 		}
 	}
-	slices.SortStableFunc(results, func(a, b []imap.UID) int { return cmp.Compare(len(a), len(b)) })
+	slices.SortStableFunc(results, func(a, b replyResult) int { return cmp.Compare(a.found, b.found) })
 	var hits []imap.UID
 	seen := map[imap.UID]bool{}
-read:
+	unread := false
 	for _, r := range results {
-		for _, uid := range r {
-			if len(hits) == maxReplyHits {
-				log.Printf("reply search: more than %d hits, reading %d", maxReplyHits, maxReplyHits)
-				break read
-			}
-			if !seen[uid] {
+		unread = unread || r.found > len(r.newest)
+		for _, uid := range r.newest {
+			switch {
+			case seen[uid]:
+			case len(hits) == maxReplyHits:
+				unread = true
+			default:
 				seen[uid] = true
 				hits = append(hits, uid)
 			}
 		}
 	}
+	if unread {
+		log.Printf("reply search: more than %d hits, reading %d", maxReplyHits, len(hits))
+	}
+	slices.Sort(hits)
+	slices.Reverse(hits)
 	out := map[imap.UID][]string{}
 	section := headerPart(0, replyFieldBytes, fields...)
 	for batch := range slices.Chunk(hits, replyBatch) {
-		release, err := c.weigh(int64(len(batch)) * replyFieldBytes)
-		if err != nil {
-			return nil, err
-		}
-		msgs, err := c.Client.Fetch(imap.UIDSetNum(batch...), &imap.FetchOptions{UID: true, BodySection: []*imap.FetchItemBodySection{section}}).Collect()
-		release()
-		if err != nil {
-			return nil, err
-		}
-		for _, m := range msgs {
-			// Fields cut at replyFieldBytes keep the lines read whole; an id cut short has no
-			// closing bracket and names nothing.
-			h, _ := textproto.NewReader(bufio.NewReader(bytes.NewReader(m.FindBodySection(section)))).ReadMIMEHeader()
-			for _, f := range fields {
-				for _, v := range h.Values(f) {
-					// The list up to a malformed id is kept, as go-imap reads ENVELOPE's In-Reply-To.
-					var parsed gomail.Header
-					parsed.Set(f, v)
-					named, _ := parsed.MsgIDList(f)
-					for _, id := range named {
-						if w, ok := want[id]; ok && !slices.Contains(out[m.UID], w) {
-							out[m.UID] = append(out[m.UID], w)
-						}
-					}
-				}
+		err := c.replyWeighed(batch, section, fields, want, func(uid imap.UID, w string) {
+			if !slices.Contains(out[uid], w) {
+				out[uid] = append(out[uid], w)
 			}
+		})
+		if err != nil {
+			return nil, err
 		}
 		if most > 0 && len(out) >= most {
 			break
 		}
 	}
 	return out, nil
+}
+
+// replyWeighed reads the fields of one batch of reply search hits under their weight of header
+// reading, and calls each for each id of want a hit names. The weight is given back however it
+// ends, a panic included.
+func (c *Conn) replyWeighed(batch []imap.UID, section *imap.FetchItemBodySection, fields []string, want map[string]string, each func(imap.UID, string)) error {
+	release, err := c.weigh(int64(len(batch)) * replyFieldBytes)
+	if err != nil {
+		return err
+	}
+	defer release()
+	msgs, err := c.Client.Fetch(imap.UIDSetNum(batch...), &imap.FetchOptions{UID: true, BodySection: []*imap.FetchItemBodySection{section}}).Collect()
+	if err != nil {
+		return err
+	}
+	for _, m := range msgs {
+		// Fields cut at replyFieldBytes keep the lines read whole; an id cut short has no
+		// closing bracket and names nothing.
+		h, _ := textproto.NewReader(bufio.NewReader(bytes.NewReader(m.FindBodySection(section)))).ReadMIMEHeader()
+		for _, f := range fields {
+			for _, v := range h.Values(f) {
+				// The list up to a malformed id is kept, as go-imap reads ENVELOPE's In-Reply-To.
+				var parsed gomail.Header
+				parsed.Set(f, v)
+				named, _ := parsed.MsgIDList(f)
+				for _, id := range named {
+					if w, ok := want[id]; ok {
+						each(m.UID, w)
+					}
+				}
+			}
+		}
+	}
+	return nil
 }
 
 // Messages returns the headers and structure of uids in folder. A UID that is gone is left out.
