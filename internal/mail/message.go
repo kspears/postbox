@@ -342,7 +342,7 @@ func (c *Conn) repliesIn(sent string, msgs []Message, most int) ([]Message, erro
 		ids = ids[len(ids)-20:]
 	}
 
-	found, err := c.answering(sent, ids, "In-Reply-To", "References")
+	found, err := c.answering(sent, ids, most, "In-Reply-To", "References")
 	if err != nil || len(found) == 0 {
 		return nil, err
 	}

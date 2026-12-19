@@ -1,8 +1,11 @@
 package mail
 
 import (
+	"bufio"
+	"bytes"
 	"cmp"
 	"iter"
+	"log"
 	"net/textproto"
 	"slices"
 	"strings"
@@ -138,7 +141,7 @@ func (c *Conn) AnsweredIn(sent string, ids []string) (map[string]bool, error) {
 	if sent == "" || len(ids) == 0 {
 		return out, nil
 	}
-	found, err := c.answering(sent, ids, "In-Reply-To")
+	found, err := c.answering(sent, ids, 0, "In-Reply-To")
 	if err != nil {
 		return nil, err
 	}
@@ -150,14 +153,33 @@ func (c *Conn) AnsweredIn(sent string, ids []string) (map[string]bool, error) {
 	return out, nil
 }
 
+// Reading the fields of reply search hits is bounded by count and size, with no probe of a
+// header's length first: each hit gives at most replyFieldBytes of its In-Reply-To and
+// References, read replyBatch hits at a time, and a call reads at most maxReplyHits hits. A
+// search whose ids find more than maxReplyHits is split to find which do, at most
+// maxReplySearches searches a call.
+const (
+	replyFieldBytes  = 16 << 10
+	replyBatch       = 64
+	maxReplyHits     = 1000
+	maxReplySearches = 32
+)
+
 // answering returns the messages of the folder sent, opened read-only, whose fields (In-Reply-To,
 // References) name one of ids exactly, with the ids each names. The mail server's search only
 // gives candidates: with full-text search it matches any message sharing a word of an id, so
-// "<com@[com]>" finds every message naming a ".com" id. So each hit's fields are read through
-// the bounded header path (see fields) and parsed as a mail parser reads a msg-id list, which
-// leaves out an id in a comment or after a phrase. Searches carry the ids in batches (see
-// idBatches); an id too long to be real is answered by none. A missing folder answers none.
-func (c *Conn) answering(sent string, ids []string, fields ...string) (map[imap.UID][]string, error) {
+// "<com@[com]>" finds every message naming a ".com" id. So each hit's fields are read and parsed
+// as a mail parser reads a msg-id list, which leaves out an id in a comment or after a phrase.
+//
+// At most maxReplyHits hits are read. So that ids which find few messages are not crowded out
+// by one that finds thousands, a search that finds more than that is split in halves, and the
+// smaller results are read first; of a result too large to read whole, its newest. With most
+// above 0 the reading stops once most replies are found. An older reply, in a thread whose own
+// ids match more than maxReplyHits other messages, is not found. Fields longer than
+// replyFieldBytes are read to that length, which can leave out an id after a very long
+// References. Searches carry the ids in batches (see idBatches); an id too long to be real is
+// answered by none. A missing folder answers none.
+func (c *Conn) answering(sent string, ids []string, most int, fields ...string) (map[imap.UID][]string, error) {
 	if _, err := c.Client.Select(sent, &imap.SelectOptions{ReadOnly: true}).Wait(); err != nil {
 		if isClientNo(err) {
 			return nil, nil
@@ -168,35 +190,81 @@ func (c *Conn) answering(sent string, ids []string, fields ...string) (map[imap.
 	for _, id := range ids {
 		want[id] = id
 	}
-	var hits []imap.UID
-	for batch := range idBatches(ids) {
+	var results [][]imap.UID // each newest first
+	searches := 0
+	var search func(batch []string) error
+	search = func(batch []string) error {
+		searches++
 		found, err := c.UIDSearch(anyHeader(fields, batch), nil).Wait()
+		if err != nil {
+			return err
+		}
+		uids := found.AllUIDs()
+		if len(uids) > maxReplyHits && len(batch) > 1 && searches+2 <= maxReplySearches {
+			if err := search(batch[:len(batch)/2]); err != nil {
+				return err
+			}
+			return search(batch[len(batch)/2:])
+		}
+		slices.Sort(uids)
+		slices.Reverse(uids)
+		results = append(results, uids)
+		return nil
+	}
+	for batch := range idBatches(ids) {
+		if err := search(batch); err != nil {
+			return nil, err
+		}
+	}
+	slices.SortStableFunc(results, func(a, b []imap.UID) int { return cmp.Compare(len(a), len(b)) })
+	var hits []imap.UID
+	seen := map[imap.UID]bool{}
+read:
+	for _, r := range results {
+		for _, uid := range r {
+			if len(hits) == maxReplyHits {
+				log.Printf("reply search: more than %d hits, reading %d", maxReplyHits, maxReplyHits)
+				break read
+			}
+			if !seen[uid] {
+				seen[uid] = true
+				hits = append(hits, uid)
+			}
+		}
+	}
+	out := map[imap.UID][]string{}
+	section := headerPart(0, replyFieldBytes, fields...)
+	for batch := range slices.Chunk(hits, replyBatch) {
+		release, err := c.weigh(int64(len(batch)) * replyFieldBytes)
 		if err != nil {
 			return nil, err
 		}
-		hits = append(hits, found.AllUIDs()...)
-	}
-	out := map[imap.UID][]string{}
-	if len(hits) == 0 {
-		return out, nil
-	}
-	err := c.fields(hits, fields, func(uid imap.UID, h textproto.MIMEHeader) {
-		for _, f := range fields {
-			for _, v := range h.Values(f) {
-				// The list up to a malformed id is kept, as go-imap reads ENVELOPE's In-Reply-To.
-				var parsed gomail.Header
-				parsed.Set(f, v)
-				named, _ := parsed.MsgIDList(f)
-				for _, id := range named {
-					if w, ok := want[id]; ok && !slices.Contains(out[uid], w) {
-						out[uid] = append(out[uid], w)
+		msgs, err := c.Client.Fetch(imap.UIDSetNum(batch...), &imap.FetchOptions{UID: true, BodySection: []*imap.FetchItemBodySection{section}}).Collect()
+		release()
+		if err != nil {
+			return nil, err
+		}
+		for _, m := range msgs {
+			// Fields cut at replyFieldBytes keep the lines read whole; an id cut short has no
+			// closing bracket and names nothing.
+			h, _ := textproto.NewReader(bufio.NewReader(bytes.NewReader(m.FindBodySection(section)))).ReadMIMEHeader()
+			for _, f := range fields {
+				for _, v := range h.Values(f) {
+					// The list up to a malformed id is kept, as go-imap reads ENVELOPE's In-Reply-To.
+					var parsed gomail.Header
+					parsed.Set(f, v)
+					named, _ := parsed.MsgIDList(f)
+					for _, id := range named {
+						if w, ok := want[id]; ok && !slices.Contains(out[m.UID], w) {
+							out[m.UID] = append(out[m.UID], w)
+						}
 					}
 				}
 			}
 		}
-	})
-	if err != nil {
-		return nil, err
+		if most > 0 && len(out) >= most {
+			break
+		}
 	}
 	return out, nil
 }

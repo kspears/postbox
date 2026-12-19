@@ -311,12 +311,99 @@ func TestRepliesManyHits(t *testing.T) {
 			}
 		}
 		for _, l := range s.log {
-			if strings.Contains(l.items, "In-Reply-To") && (len(l.uids) > maxBatch || int64(len(l.uids))*min(int64(tt.size)+200, maxEnvelopeBytes) > 2*envelopeBudget) {
-				t.Errorf("%d hits of %d bytes: one read of the fields of %d messages", tt.n, tt.size, len(l.uids))
+			if strings.Contains(l.items, "In-Reply-To") && (len(l.uids) > replyBatch || !strings.Contains(l.items, fmt.Sprintf("<0.%d>", replyFieldBytes))) {
+				t.Errorf("%d hits of %d bytes: one read of the fields of %d messages: %s", tt.n, tt.size, len(l.uids), l.items)
 				break
 			}
 		}
 		s.mu.Unlock()
+	}
+}
+
+// Reading reply search hits costs a bounded amount whatever the search finds: the newest
+// maxReplyHits at most, each read once with no probe of its header's length first, and with a
+// limit no more once that many replies are found. A genuine reply among the newest hits is
+// found; an older one, past the cap, is not.
+func TestRepliesBounded(t *testing.T) {
+	stranger := map[imap.UID]fakeMsg{1: replyMsg("com@[com]", "", testDate)}
+	real := map[imap.UID]fakeMsg{1: replyMsg("real@partner.org", "", testDate)}
+	sent := map[imap.UID]fakeMsg{}
+	n := 5000
+	for u := 1; u <= n; u++ {
+		sent[imap.UID(u)] = headerMsg(fmt.Sprintf("o%d@example.test", u),
+			fmt.Sprintf("In-Reply-To: <real%d@partner.com>\r\nReferences: <com%d@partner.com>\r\n", u, u))
+	}
+	read := func(s *headerServer) (hits, probed int) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		for _, l := range s.log {
+			if strings.Contains(l.items, "In-Reply-To") {
+				hits += len(l.uids)
+			}
+			if strings.Contains(l.items, "RFC822.SIZE") {
+				probed += len(l.uids)
+			}
+		}
+		return hits, probed
+	}
+	conversation := func(inbox, sent map[imap.UID]fakeMsg, limit int) ([]Message, *headerServer) {
+		s := newMailServer(t, inbox, sent)
+		var got []Message
+		err := s.pool.Do(context.Background(), acct("pw"), func(c *Conn) (err error) {
+			got, _, err = c.Conversation("INBOX", 1, "Sent", limit)
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got, s
+	}
+	for _, limit := range []int{100, 0} {
+		got, s := conversation(stranger, sent, limit)
+		// The conversation's own message is probed; no Sent hit is.
+		if hits, probed := read(s); len(got) != 1 || hits > maxReplyHits || probed > 1 {
+			t.Errorf("limit %d, stranger: %d messages, read the fields of %d hits, probed %d", limit, len(got), hits, probed)
+		}
+		newest := maps.Clone(sent)
+		newest[imap.UID(n+1)] = replyMsg("s-real@example.test", "real@partner.org", testDate)
+		if got, _ := conversation(real, newest, limit); len(got) != 2 || got[1].UID != imap.UID(n+1) {
+			t.Errorf("limit %d: the newest reply is not found: %d messages", limit, len(got))
+		}
+		oldest := maps.Clone(sent)
+		oldest[1] = replyMsg("s-real@example.test", "real@partner.org", testDate)
+		if got, _ := conversation(real, oldest, limit); len(got) != 1 {
+			t.Errorf("limit %d: a reply past the cap is found: %d messages", limit, len(got))
+		}
+	}
+
+	// A stranger's id on the same list page as a real thread's does not crowd out the real
+	// thread's reply, however old: the search is split until each part's hits can be read.
+	old := maps.Clone(sent)
+	old[1] = replyMsg("s-garden@example.test", "garden@plots.org", testDate)
+	s := newMailServer(t, stranger, old)
+	var answered map[string]bool
+	err := s.pool.Do(context.Background(), acct("pw"), func(c *Conn) (err error) {
+		answered, err = c.AnsweredIn("Sent", []string{"com@[com]", "garden@plots.org"})
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.mu.Lock()
+	searches := len(s.searches)
+	s.mu.Unlock()
+	if !answered["garden@plots.org"] || answered["com@[com]"] || searches > maxReplySearches {
+		t.Errorf("a page with a stranger: answered %v, %d searches", answered, searches)
+	}
+
+	// A thread whose replies are many: a limited read stops once it has its limit.
+	sent = map[imap.UID]fakeMsg{}
+	for u := 1; u <= 300; u++ {
+		sent[imap.UID(u)] = replyMsg(fmt.Sprintf("r%d@example.test", u), "real@partner.org", testDate)
+	}
+	got, s := conversation(real, sent, 100)
+	if hits, _ := read(s); len(got) != 101 || got[len(got)-1].UID != 300 || hits > 100+replyBatch {
+		t.Errorf("many replies: %d messages, the last %d, %d hits read", len(got), got[len(got)-1].UID, hits)
 	}
 }
 
