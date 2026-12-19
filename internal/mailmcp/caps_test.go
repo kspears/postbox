@@ -173,25 +173,45 @@ func TestPeopleMore(t *testing.T) {
 	}
 }
 
-// A logged subject is cut at white space, so the cut splits no link or number that activity
-// would then fail to redact.
-func TestLoggedSubjectCutAtSpace(t *testing.T) {
-	link := "https://user:hunterpw@login.example/reset/a8f3k2m9x7q4w1z6b5n0"
-	// The limit falls inside the password, before its "@".
-	pad := strings.Repeat("x", maxHeaderSubject-len("Reset  https://user:hunter"))
-	m := pbmail.Message{Subject: "Reset " + pad + " " + link + " now"}
-	e := newEntry(time.Now(), actMoved)
-	e.describe(m)
-	d := compose.NewDraft(compose.Person{Email: "me@example.test"})
-	d.Subject = m.Subject
-	f := newEntry(time.Now(), actDraftSaved)
-	f.describeDraft(d)
-	for _, s := range []string{e.Subject, f.Subject} {
-		if want := "Reset " + pad + " " + cutMark; s != want {
-			t.Errorf("subject cut to %q", s[len(s)-40:])
+// A logged subject over the limit is kept as the cut of its redacted text, so the cut splits
+// no card number, code or link that activity would then fail to redact, and a subject within
+// it as it is.
+func TestLoggedSubjectCut(t *testing.T) {
+	pad := func(n int) string { return strings.Repeat("x", n) }
+	logged := func(subject string) []string {
+		e := newEntry(time.Now(), actMoved)
+		e.describe(pbmail.Message{Subject: subject})
+		d := compose.NewDraft(compose.Person{Email: "me@example.test"})
+		d.Subject = subject
+		f := newEntry(time.Now(), actDraftSaved)
+		f.describeDraft(d)
+		return []string{e.Subject, f.Subject}
+	}
+	for subject, hidden := range map[string]string{
+		pad(285) + " card 4111 1111 1111 1111 ok":                                               "4111",
+		pad(285) + " 482913 is your code":                                                       "4829",
+		"Reset " + pad(274) + " https://user:hunterpw@login.example/reset/a8f3k2m9x7q4w1z6b5n0": "hunter",
+	} {
+		for _, s := range logged(subject) {
+			if out := subjectOut(s); strings.Contains(s, hidden) || strings.Contains(out, hidden) || !strings.HasSuffix(s, cutMark) {
+				t.Errorf("logged %q, activity %q", s[270:], out[270:])
+			}
 		}
-		if out := subjectOut(s); strings.Contains(out, "hunter") {
-			t.Errorf("activity shows %q", out[len(out)-40:])
+	}
+	for _, s := range logged(pad(290) + "\u00a0" + strings.Repeat("z", 20)) {
+		if !utf8.ValidString(s) {
+			t.Errorf("not UTF-8: %q", s[280:])
+		}
+	}
+	cjk := strings.Repeat("漢", 360)
+	for _, s := range logged(cjk) {
+		if want := strings.Repeat("漢", maxHeaderSubject) + cutMark; s != want {
+			t.Errorf("CJK subject logged as %d characters", utf8.RuneCountInString(s))
+		}
+	}
+	for _, s := range logged("Short " + pad(100)) {
+		if s != "Short "+pad(100) {
+			t.Errorf("short subject logged as %q", s)
 		}
 	}
 }

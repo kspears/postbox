@@ -6,7 +6,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/emersion/go-imap/v2"
@@ -95,27 +94,18 @@ func (e *entry) describe(m pbmail.Message) {
 			e.Sender = name + " <" + email + ">"
 		}
 	}
-	e.Subject = clipWords(m.Subject, maxHeaderSubject)
+	e.Subject = logSubject(m.Subject)
 	e.MessageID = clip(m.MessageID(), maxMessageID)
 }
 
-// clipWords is clip for a subject the log keeps before activity redacts it: a cut falls at
-// the last white space within limit, so it splits no link or number that redaction would
-// then miss. A subject with no white space there keeps only cutMark.
-func clipWords(v string, limit int) string {
-	c := clip(v, limit)
-	if c == v {
+// logSubject is a subject as the log keeps it: as it is when within maxHeaderSubject, or
+// else the cut of its redacted text. Cutting the original could split a card number, a code
+// from its word or a link from its password, which activity's redaction would then miss.
+func logSubject(v string) string {
+	if utf8.RuneCountInString(v) <= maxHeaderSubject {
 		return v
 	}
-	kept := strings.TrimSuffix(c, cutMark)
-	if r, _ := utf8.DecodeRuneInString(v[len(kept):]); unicode.IsSpace(r) {
-		return kept + cutMark
-	}
-	i := strings.LastIndexFunc(kept, unicode.IsSpace)
-	if i < 0 {
-		return cutMark
-	}
-	return kept[:i+1] + cutMark
+	return clip(redact(v), maxHeaderSubject)
 }
 
 // maxLogReason caps an entry's reason, in characters. Claude's reasons are shorter, but a
@@ -125,7 +115,7 @@ const maxLogReason = 1000
 // describeDraft fills in a saved draft's subject and recipients, cut as describe cuts. The
 // draft itself keeps every recipient.
 func (e *entry) describeDraft(d *compose.Draft) {
-	e.Subject = clipWords(d.Subject, maxHeaderSubject)
+	e.Subject = logSubject(d.Subject)
 	e.Reason = clip("to "+recipients(d.To), maxLogReason)
 }
 

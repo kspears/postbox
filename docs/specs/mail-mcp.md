@@ -312,10 +312,10 @@ one of the server's own messages, `server_message` (`summary`).
 - `kept_uids` are the messages `move` will refuse (see "Kept messages").
 
 Header values a sender writes are cut in every result and log entry, on a character boundary,
-with `[…]` at the end of a cut value: a subject at 300 characters (in a log entry, at the last
-white space within them, so the cut splits no link or number that `activity` then redacts), a person's name or an
-attachment's name or type at 200 (an attachment's name is redacted from its first 1,024 bytes
-only), an address at 320 and a Message-ID at 250. A list of people
+with `[…]` at the end of a cut value: a subject at 300 characters (a log entry keeps a longer subject
+as the first 300 characters of its redacted text, so the cut splits no card number, code or
+link that `activity` would then miss), a person's name or an attachment's name or type at 200
+(an attachment's name is redacted from its first 1,024 bytes only), an address at 320 and a Message-ID at 250. A list of people
 (`participants`, `from`, `to`, `cc`) shows its first 20 and an attachment list its first 50,
 then one entry with no address whose name is `[…] <n> more`, or `[…] more` when the number is
 not known: the list's header was cut (see below), or the list is `participants`. The server
