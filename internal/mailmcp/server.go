@@ -41,7 +41,7 @@ func newMCPServer(h *Handler) *mcp.Server {
 	}, readTool(h, "search", h.search))
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "read_conversation",
-		Description: "Read a conversation by folder and id, the owner's replies in Sent included, or one message by folder and uid, with offset to read on after a truncated body. A conversation gives its newest 100 messages; messages_omitted counts the older ones, read one at a time by uid (list_conversations gives a conversation's uids). Never marks mail read.",
+		Description: "Read a conversation by folder and id, the owner's replies in Sent included, or one message by folder and uid, with offset to read on after a truncated body. A conversation gives its newest 100 messages in the folder by arrival, with the owner's replies to them from Sent on top; messages_omitted counts the folder's older ones, each read on its own by uid (list_conversations gives a conversation's uids). Never marks mail read.",
 		Annotations: readOnly,
 	}, readTool(h, "read_conversation", h.readConversation))
 	mcp.AddTool(s, &mcp.Tool{

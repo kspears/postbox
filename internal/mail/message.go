@@ -166,11 +166,17 @@ func section(path []int, size int64) *imap.FetchItemBodySection {
 	return s
 }
 
+// maxConversationReplies bounds the account's own replies a limited Conversation reads from
+// Sent: as many as the folder's messages it keeps, so each kept message could have one.
+const maxConversationReplies = 100
+
 // Conversation returns the messages of the conversation in folder that contains id, oldest
 // first, joined by the account's own replies from sent (the Sent folder's name, or ""). With a
-// limit, it returns the newest limit of them and how many older ones it left out: the folder's
-// are picked by arrival before anything but their arrival is read, so a thread of thousands
-// costs no more than its newest limit, and replies from sent are found for those alone.
+// limit, it keeps the folder's newest limit messages by arrival and says how many older ones
+// it left out: one fetch reads the arrival of every message of the thread, and only the kept
+// ones have their headers and structure read. Replies from sent are found for the kept
+// messages alone and come in addition, the newest maxConversationReplies of them by arrival,
+// picked from the search's result before any is read; any older are left out uncounted.
 func (c *Conn) Conversation(folder string, id imap.UID, sent string, limit int) (msgs []Message, left int, err error) {
 	if _, err := c.Client.Select(folder, nil).Wait(); err != nil {
 		return nil, 0, err
@@ -195,7 +201,11 @@ func (c *Conn) Conversation(folder string, id imap.UID, sent string, limit int) 
 	}
 
 	if sent != "" && sent != folder && len(msgs) > 0 {
-		replies, err := c.repliesIn(sent, msgs)
+		most := 0
+		if limit > 0 {
+			most = maxConversationReplies
+		}
+		replies, err := c.repliesIn(sent, msgs, most)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -206,10 +216,6 @@ func (c *Conn) Conversation(folder string, id imap.UID, sent string, limit int) 
 		}
 	}
 	slices.SortStableFunc(msgs, func(a, b Message) int { return a.Date.Compare(b.Date) })
-	if limit > 0 && len(msgs) > limit {
-		left += len(msgs) - limit
-		msgs = msgs[len(msgs)-limit:]
-	}
 	return msgs, left, nil
 }
 
@@ -309,7 +315,8 @@ func anyHeader(fields, values []string) *imap.SearchCriteria {
 }
 
 // repliesIn finds, in the Sent folder, messages that answer any message of the conversation.
-func (c *Conn) repliesIn(sent string, msgs []Message) ([]Message, error) {
+// With most above 0 it reads only the most that arrived last, by UID.
+func (c *Conn) repliesIn(sent string, msgs []Message, most int) ([]Message, error) {
 	var ids []string
 	for _, m := range msgs {
 		if m.messageID != "" && len(m.messageID) <= maxMessageIDLen {
@@ -343,6 +350,9 @@ func (c *Conn) repliesIn(sent string, msgs []Message) ([]Message, error) {
 	uids = slices.Compact(uids)
 	if len(uids) == 0 {
 		return nil, nil
+	}
+	if most > 0 && len(uids) > most {
+		uids = uids[len(uids)-most:]
 	}
 	return c.messages(sent, uids)
 }

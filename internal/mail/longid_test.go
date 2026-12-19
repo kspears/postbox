@@ -64,3 +64,60 @@ func TestLongMessageIDs(t *testing.T) {
 	}
 }
 
+// The newest messages of a long conversation are picked from the folder by arrival; the
+// owner's replies from Sent come on top, the newest maxConversationReplies of them by arrival,
+// so a sender's dates cannot push them out, and the older ones are never read.
+func TestConversationNewestReplies(t *testing.T) {
+	for _, tt := range []struct {
+		name                    string
+		n, replies              int
+		date                    string
+		want, left, wantReplies int
+	}{
+		{"dated 2099", 100, 3, "Fri, 1 Jan 2099 10:00:00 +0000", 103, 0, 3},
+		{"101 and a reply", 101, 1, testDate, 101, 1, 1},
+		{"many replies", 2, 150, testDate, 2 + maxConversationReplies, 0, maxConversationReplies},
+	} {
+		inbox := map[imap.UID]fakeMsg{}
+		for u := 1; u <= tt.n; u++ {
+			inbox[imap.UID(u)] = replyMsg(fmt.Sprintf("%d@example.test", u), "", tt.date)
+		}
+		newest := fmt.Sprintf("%d@example.test", tt.n)
+		sent := map[imap.UID]fakeMsg{}
+		for u := 1; u <= tt.replies; u++ {
+			sent[imap.UID(u)] = replyMsg(fmt.Sprintf("reply%d@example.test", u), newest, testDate)
+		}
+		s := newMailServer(t, inbox, sent)
+		var got []Message
+		var left int
+		err := s.pool.Do(context.Background(), acct("pw"), func(c *Conn) (err error) {
+			got, left, err = c.Conversation("INBOX", 1, "Sent", 100)
+			return err
+		})
+		if err != nil {
+			t.Fatalf("%s: %v", tt.name, err)
+		}
+		replies := 0
+		for _, m := range got {
+			if m.Folder == "Sent" {
+				replies++
+				if int(m.UID) <= tt.replies-maxConversationReplies {
+					t.Errorf("%s: an older reply, %d, was kept", tt.name, m.UID)
+				}
+			}
+		}
+		if len(got) != tt.want || left != tt.left || replies != tt.wantReplies {
+			t.Errorf("%s: %d messages, %d left, %d replies; want %d, %d, %d", tt.name, len(got), left, replies, tt.want, tt.left, tt.wantReplies)
+		}
+		if tt.replies <= maxConversationReplies {
+			continue
+		}
+		read, _ := s.asked("BODYSTRUCTURE")
+		for u := range read {
+			if int(u) > tt.n && int(u) <= tt.replies-maxConversationReplies {
+				t.Errorf("%s: read the structure of reply %d, which was left out", tt.name, u)
+				break
+			}
+		}
+	}
+}
