@@ -118,8 +118,9 @@ var quotedLines = regexp.MustCompile(`(?m)^\s*>.*$`)
 
 // markup finds a common HTML tag, as some senders leave in a plain part: a paragraph, a line
 // break, a link, a table cell. The name must end at a space, a slash or the bracket, so an
-// address in angle brackets (<a@example.com>) is not a tag.
-var markup = regexp.MustCompile(`(?i)</?(?:a|b|br|div|em|font|h[1-6]|hr|i|img|li|ol|p|span|strong|table|tbody|td|th|tr|u|ul)(?:\s[^<>]*)?/?>`)
+// address in angle brackets (<a@example.com>) is not a tag, and the attributes must close on
+// the same line within 200 characters, so a stray "<a few" does not swallow what follows.
+var markup = regexp.MustCompile(`(?i)</?(?:a|b|br|div|em|font|h[1-6]|hr|i|img|li|ol|p|span|strong|table|tbody|td|th|tr|u|ul)(?:\s[^<>\n]{0,200})?/?>`)
 
 // plainMarkup drops the tags from a plain part that holds two or more, and decodes its
 // entities. A single tag may be one the sender wrote about, so it stays.
@@ -197,8 +198,15 @@ func looksLikeHTML(text string) bool {
 		return false
 	}
 	doc = strings.ToLower(doc)
-	return strings.Contains(doc, "<head") || strings.Contains(doc, "<body")
+	// An XML document is HTML only when it is XHTML.
+	if starts("<?xml") && !strings.Contains(doc, "<html") {
+		return false
+	}
+	return headOrBody.MatchString(doc)
 }
+
+// headOrBody finds a head or body start tag, not a <header>.
+var headOrBody = regexp.MustCompile(`<(?:head|body)[\s/>]`)
 
 // invisible reports a word made only of the zero-width characters bulk mail pads its preview
 // text with. Such characters inside a word (a Persian ZWNJ, an emoji ZWJ sequence) stay.

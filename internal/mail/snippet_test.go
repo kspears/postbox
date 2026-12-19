@@ -47,6 +47,9 @@ func TestSnippet(t *testing.T) {
 		{"html labelled text/plain", "\r\n<!DOCTYPE html><html><head><title>x</title></head><body><p>Real text</p>", plain, "Real text"},
 		{"html labelled text/plain after a BOM", "\ufeff<html><head></head><body><p>Real</p>", part("plain", "8bit", "utf-8"), "Real"},
 		{"plain text that mentions html", "<html> starts a page, as the docs say", plain, "<html> starts a page, as the docs say"},
+		{"xml labelled text/plain stays text", "<?xml version=\"1.0\"?><report><header id=\"42\"/><body status=\"ok\"/></report>", plain, "<?xml version=\"1.0\"?><report><header id=\"42\"/><body status=\"ok\"/></report>"},
+		{"xhtml labelled text/plain", "<?xml version=\"1.0\"?><html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>t</title></head><body><p>Hi</p></body></html>", plain, "Hi"},
+		{"header is not a head", "<html><header>Top</header> plain words", plain, "<html><header>Top</header> plain words"},
 		{"zero-width filler dropped", "Sale ends today \u200c\u034f \u200c\u00ad \ufeff\u200c done", part("plain", "8bit", "utf-8"), "Sale ends today done"},
 		{"joiners inside words kept", "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645 \U0001F468\u200d\U0001F469\u200d\U0001F467", part("plain", "8bit", "utf-8"), "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645 \U0001F468\u200d\U0001F469\u200d\U0001F467"},
 		{"head never closed and no body", "<html><head><meta charset=utf-8><style>p{}</style><table><tr><td>Order shipped</td></tr></table>", html, "Order shipped"},
@@ -59,6 +62,7 @@ func TestSnippet(t *testing.T) {
 		{"line breaks and a link in a plain part", "Hello,<br/><br/>See <a href=\"https://example.com/x\">this page</a> &amp; reply.", plain, "Hello, See this page & reply."},
 		{"table in a plain part", "Canceled <table style=\"width: 100%\"><tr><td>Order ID</td><td align=\"right\">6ae8</td></tr></table>", plain, "Canceled Order ID 6ae8"},
 		{"addresses in a plain part kept", "From: Ann <a@example.com>\r\nTo: <p.jones@example.com>\r\n<p>Hi</p><br>", plain, "From: Ann <a@example.com> To: <p.jones@example.com> Hi"},
+		{"stray angle brackets in a plain part", "I have <a few ideas\nfor you> and <p>more</p>", plain, "I have <a few ideas for you> and more"},
 		{"one tag in a plain part kept", "Use <br> to break a line &amp; more", plain, "Use <br> to break a line &amp; more"},
 	}
 	for _, tt := range tests {
