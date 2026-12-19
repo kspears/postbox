@@ -1,6 +1,8 @@
 package mailmcp
 
 import (
+	"index/suffixarray"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -51,119 +53,89 @@ func bodyEnd(src pbmail.Source, complex bool) string {
 }
 
 // bodyText is a message body as plain text, without what Postbox's rendering would hide from a
-// person. An HTML body first goes through prepareHTML. cut reports that the text is not the
-// whole body, which is too complex to convert (see compose.VisibleText).
+// person. An HTML body first goes through prepareHTML, which only hides more. cut reports that
+// the text is not the whole body, which is too complex to convert (see compose.VisibleText).
 func bodyText(source string, html bool) (text string, cut bool) {
 	if !html {
 		return strings.TrimSpace(source), false
 	}
-	if lower := strings.ToLower(source); strings.Contains(lower, "hidden") || strings.Contains(lower, "<head") || strings.Contains(lower, "/>") {
-		source = prepareHTML(source)
+	prepared, recount := source, false
+	if lower := strings.ToLower(source); strings.Contains(lower, "hidden") || strings.Contains(lower, "/>") {
+		prepared, recount = prepareHTML(source)
 	}
-	res := render.HTML(source, render.Options{})
-	return compose.VisibleText(res.HTML, res.CSS)
+	res := render.HTML(prepared, render.Options{})
+	text, cut = compose.VisibleText(res.HTML, res.CSS)
+	if recount {
+		text = keepShown(text, source)
+	}
+	return text, cut
 }
 
-// inHead are the elements that may stand in a document's head; any other start tag ends it.
-var inHead = map[string]bool{
-	"base": true, "basefont": true, "bgsound": true, "link": true, "meta": true, "noframes": true,
-	"noscript": true, "script": true, "style": true, "template": true, "title": true,
+// selfClosedStart are the elements whose content is not shown and that a browser opens even
+// when the tag is written self-closed (<script/>, <template/>): the raw-text elements of
+// x/net/html's tokenizer, after which it reads raw text to the end tag as after a start tag,
+// and the non-void elements of render.NotContent.
+var selfClosedStart = map[string]bool{
+	"head": true, "iframe": true, "math": true, "noembed": true, "noframes": true, "noscript": true,
+	"object": true, "plaintext": true, "script": true, "style": true, "svg": true, "template": true,
+	"textarea": true, "title": true, "xmp": true,
 }
 
-// headText are the elements of a head whose content is not the head's own: text in them does
-// not end it, and a template's tags are its own.
-var headText = map[string]bool{"noframes": true, "noscript": true, "script": true, "style": true, "template": true, "title": true}
-
-// rawText are the elements after whose start tag x/net/html's tokenizer, as a browser, reads raw
-// text up to the end tag, even when the start tag is written self-closed (<script/>).
-var rawText = map[string]bool{
-	"iframe": true, "noembed": true, "noframes": true, "noscript": true, "plaintext": true, "script": true,
-	"style": true, "textarea": true, "title": true, "xmp": true,
-}
-
-// prepareHTML readies a body for the sanitiser, which drops the attribute hidden and drops the
-// content of a head up to its end tag. Every element with the hidden attribute carries
-// display:none in its style instead, so its text stays hidden. A head left open is closed where
-// the HTML parsing rules close it: at a body tag, at a start tag that cannot be in a head, at
-// text outside its title, style, script and the like, or at an end tag of body, html or br; a
-// later head tag is dropped, as a browser ignores it. Otherwise the body would vanish with the
-// head. A self-closed raw-text tag (<script/>) is written as a start tag, as the tokenizer reads
-// it. It goes over the tags once and builds no tree, since it runs on mail before compose's
-// work budget (see compose.VisibleText); every other byte stays as it was.
-func prepareHTML(doc string) string {
+// prepareHTML readies a body for the sanitiser, so that the text it shows is never more than
+// Postbox's own rendering of the body shows. Every element with the hidden attribute, which the
+// sanitiser drops, carries display:none in its style instead, so its text stays hidden. A
+// self-closed tag of selfClosedStart is written as a start tag, so what follows it is not shown
+// up to its end tag, as in a browser. recount reports such a tag whose content the sanitiser
+// skips by counting (all but script and style): the counts then differ from those of the body
+// as written, and bodyText keeps only text the body's own rendering shows. A head left open
+// hides what follows, as it does in Postbox's reader. It goes over the tags once and builds no
+// tree, since it runs on mail before compose's work budget (see compose.VisibleText); every
+// other byte stays as it was.
+func prepareHTML(doc string) (out string, recount bool) {
 	var b strings.Builder
 	changed := false
-	head := 0    // 0 before a head, 1 inside it, 2 after it
-	inside := "" // the element of headText the tokenizer is in, within the head
 	z := nethtml.NewTokenizer(strings.NewReader(doc))
 	for {
 		tt := z.Next()
 		if tt == nethtml.ErrorToken {
 			break
 		}
-		raw := string(z.Raw()) // before TagName or Token, which lower the tag name in place
-		start := tt == nethtml.StartTagToken || tt == nethtml.SelfClosingTagToken
-		var t nethtml.Token
-		var name string
-		switch {
-		case start:
-			t = z.Token()
-			name = t.Data
-			if tt == nethtml.SelfClosingTagToken && rawText[name] {
-				// The sanitiser would count it as no element, then its end tag as one, and show
-				// a script's or style's raw text.
-				t.Type, tt = nethtml.StartTagToken, nethtml.StartTagToken
+		raw := string(z.Raw()) // before Token, which lowers the tag name in place
+		if tt == nethtml.StartTagToken || tt == nethtml.SelfClosingTagToken {
+			t := z.Token()
+			rewrite := tt == nethtml.SelfClosingTagToken && selfClosedStart[t.Data]
+			if rewrite {
+				t.Type = nethtml.StartTagToken
+				recount = recount || render.NotContent(t.Data) && t.Data != "script" && t.Data != "style"
+			}
+			if unhide(&t) || rewrite {
 				raw, changed = t.String(), true
 			}
-		case tt == nethtml.EndTagToken:
-			n, _ := z.TagName()
-			name = string(n)
-		}
-		closeHead := false
-		switch {
-		case inside != "":
-			if tt == nethtml.EndTagToken && name == inside {
-				inside = ""
-			}
-		case name == "head" && start:
-			if head == 0 {
-				head = 1
-			} else {
-				raw, changed = "", true
-			}
-		case name == "head":
-			if head == 1 {
-				head = 2
-			} else {
-				raw, changed = "", true
-			}
-		case head != 1:
-		case start:
-			if !inHead[name] {
-				closeHead = true
-			} else if headText[name] && tt == nethtml.StartTagToken {
-				inside = name
-			}
-		case tt == nethtml.EndTagToken:
-			closeHead = name == "body" || name == "html" || name == "br"
-		case tt == nethtml.TextToken:
-			closeHead = strings.TrimLeft(raw, " \t\n\f\r") != ""
-		}
-		if closeHead {
-			b.WriteString("</head>")
-			head, changed = 2, true
-		}
-		if start && raw != "" && unhide(&t) {
-			changed = true
-			raw = t.String()
 		}
 		b.WriteString(raw)
 	}
 	if !changed {
-		return doc
+		return doc, false
 	}
-	return b.String()
+	return b.String(), recount
 }
+
+// keepShown is text without the runs of letters or digits that the rendering of source, as
+// written, does not show. A suffix array of that rendering's text keeps each look-up short.
+func keepShown(text, source string) string {
+	res := render.HTML(source, render.Options{})
+	plain, _ := compose.VisibleText(res.HTML, res.CSS)
+	shown := suffixarray.New([]byte(plain))
+	return textRun.ReplaceAllStringFunc(text, func(run string) string {
+		if len(shown.Lookup([]byte(run), 1)) > 0 {
+			return run
+		}
+		return ""
+	})
+}
+
+// textRun is a run of letters or digits.
+var textRun = regexp.MustCompile(`[\p{L}\p{N}]+`)
 
 // unhide moves t's hidden attribute, if it has one, into its style as display:none.
 func unhide(t *nethtml.Token) bool {

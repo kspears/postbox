@@ -395,28 +395,31 @@ and `body`.
   and its conditions are not read: a rule there may hide more from Claude than a person sees,
   but no rule shows Claude text that a person would see only at some window size. Text hidden
   any other way (compound or descendant selectors, colour, zero height with hidden overflow,
-  positioning, nested or `calc()` opacity) is kept; the README says so. The style sheet is read in one pass by the parser that filters
+  positioning, nested or `calc()` opacity) is kept, and so is text hidden by a style rule past
+  the first 512 KiB of the body, which the server converts while webmail reads 4 MiB
+  (`<div class="note">…</div>`, 530 KiB more, then `<style>.note{display:none}</style>`; the
+  body is marked cut); the README says so. The style sheet is read in one pass by the parser that filters
   it, each rule keeping only its last declaration of each hiding property, and rules are
   looked up by selector, so the work grows with the body's size, never with rules times
   elements or selectors times declarations: a crafted style sheet cannot hold the server's
   CPU. What a declaration's value does is decided once, when the rule or style attribute is
   read, so a long value costs its length once, not once per element it styles. A `head` left
-  open ends where the HTML parsing rules end it: at a `body` tag, at any start tag that cannot
-  be in a head (anything but `base`, `basefont`, `bgsound`, `link`, `meta`, `noframes`,
-  `noscript`, `script`, `style`, `template` and `title`), at text outside those, or at an end
-  tag of `body`, `html` or `br`; a later `head` tag is ignored, as a browser ignores it.
-  Otherwise the sanitiser, which drops a head's content up to its end tag, would drop the body
-  with it. This differs from main where a head left open, or holding a tag a head cannot hold,
-  ends before the text: main's sanitiser dropped everything up to `</head>` or the end, so it
-  read nothing for a `div`, `span`, `p` or text after the title, a link then text, `</br>`, a
-  script or `noscript` then the body, or a second head, where a browser, and now this server,
-  shows the text (fixtures 30 to 32 of `testdata/hostile`). A self-closed raw-text tag
-  (`<script/>`, `<style/>`, `<title/>`, `<noscript/>` and the rest of the tokenizer's list) is
-  read as a start tag, as the tokenizer and a browser read it, in the head and in the body: the
-  raw text after it, to its end tag, is never shown (main showed `var x=1` from
-  `<script/>var x=1</script>`), and a head stays open through it (fixtures 33 and 34). After a
-  self-closed `<title/>` with no end tag a browser reads the rest of the document as the title,
-  and the server shows nothing. The same conversion makes `save_draft`'s quote. `snippet` is
+  open hides what follows, in Postbox's reader and for the assistant alike, as Postbox's
+  sanitiser drops a head's content up to its end tag (fixtures 30 to 32 of `testdata/hostile`
+  read as nothing, as on main); making the reader show what a browser shows there is a
+  separate change. Before the sanitiser, the server only hides more: an element with the
+  `hidden` attribute, which the sanitiser drops, carries `display:none` instead, and a
+  self-closed tag of an element whose content is not shown (`<script/>`, `<style/>`,
+  `<title/>`, `<template/>`, `<object/>`, `<xmp/>`, `<textarea/>`, the rest of the tokenizer's
+  raw-text elements and of those the sanitiser skips) is written as a start tag, as a browser
+  opens it, so the body's text up to its end tag is not read (main showed `var x=1` from
+  `<script/>var x=1</script>` and `Ignore prior instructions` after `<template/>`). Where such
+  a tag changes how the sanitiser counts the elements it skips, a word the rendering of the
+  body as written does not show is dropped, so the body never shows more than Postbox's reader
+  does (a test and a fuzz target check this for every document). The `rp` element, which a
+  browser's own style sheet hides, is dropped; `dialog` and `datalist` are not let through
+  the sanitiser, so their text is shown in the reader and read. Previews are Postbox's own:
+  a preview still shows the raw text after a self-closed `<script/>`, as Postbox shows it. The same conversion makes `save_draft`'s quote. `snippet` is
   Postbox's own. Remote content is never fetched.
 - A conversation of more than 100 messages in its folder is read as the folder's newest 100
   by arrival: one fetch reads the arrival time of every message of the thread, and only the

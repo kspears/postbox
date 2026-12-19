@@ -239,7 +239,9 @@ Inside `@media` for screens only rules that hide count, whatever the window size
 so Claude can miss a variant of a responsive message but never sees text a rule shows only at
 some size. Text is still sent when it is hidden another way: by a compound or descendant
 selector (`div.x`, `.a .b`), white on white, a zero height with hidden overflow, positioning
-off screen, opacity nested to under 0.1 or set with `calc()`. The untrusted-content wrapper, not this filter, is what keeps such text from being
+off screen, opacity nested to under 0.1 or set with `calc()`, or a style rule past the first
+512 KiB of the body, which Claude reads as cut while webmail reads 4 MiB. A `head` left open
+hides what follows in Postbox's reader, and Claude reads the same. The untrusted-content wrapper, not this filter, is what keeps such text from being
 taken as instructions. A conversation's `snippet` is the one Postbox shows in its list, which can include text
 the message hides. Codes, card and account numbers, SSNs and link tokens are masked before text leaves the
 server, best effort: long digit runs with no separator, digits glued to letters, links glued to
