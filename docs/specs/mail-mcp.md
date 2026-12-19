@@ -383,7 +383,7 @@ exactly what it always has. The IMAP library parses an ENVELOPE's `Message-ID` a
 `In-Reply-To` in time that grows with the square of a comment's length: a page of 50
 conversations whose messages each carry a 30 KiB comment in the `Message-ID` listed in 17 to
 20 s on origin/main and before this check, against about 0.2 s now; with 100 such messages on
-a page, the list failed at its 30 s limit on every build. (The
+a page, the list failed at its 30 s limit on origin/main and before this check. (The
 change that made the server's own reading of a Message-ID linear described that cost as new;
 origin/main had it too.) Whether the two fields pass 1 KiB is asked, after the flags, arrival
 and size, of a message whose header is at most 32 KiB alone (a longer one is never read as
@@ -398,8 +398,11 @@ section that reaches 32 KiB counts as cut); a
 longer one as its first 32 KiB, so fields after that are not shown. A cut list keeps its whole
 addresses and ends in a person with no address named `[…]`; a cut subject keeps its whole
 words and ends in `[…]`; a cut Message-ID or date is left out. A cut inside a field's name
-could be any field, and a later copy counts: then the Message-ID and date are left out, the
-subject is `[…]` alone, and every list is cut. The fields are decoded as
+leaves out the Message-ID and date, makes the subject `[…]` alone and marks every list cut, as
+the cut field could be any of them. After any other cut (inside another field's value, or
+exactly at a line end) the last copy of each field seen before the cut is used, though a later
+copy may lie past it. The sender writes every copy either way, so neither case lets anyone
+else's text in. The fields are decoded as
 ENVELOPE is (a repeated subject, Message-ID or date counts its last copy, repeated lists join,
 folding and tabs become spaces) and show what ENVELOPE shows, except a broken or grouped
 `From`: dovecot makes up `MISSING_MAILBOX` and `MISSING_DOMAIN` parts and keeps group markers,
@@ -543,19 +546,12 @@ and `body`.
   Message-----` line or `From:` / `Sent:` or `Date:` / `Subject:` header block cuts the body
   there when the message has text of its own above it. Such a message carries
   `quote_omitted: true`; reading it alone with `uid` gives the whole body. The oldest message
-  keeps its quote, which may be all there is of an earlier message. A body is redacted before
-  its quotes are taken out, so a code word in the quote still hides the reply's code above it
-  when it stands within the code rule's 40 characters (a quote straight below the code); an
-  ordinary "On … wrote:" line between them usually puts it further, and the code is shown.
-  Taking a quote out can also bring a code word and a number together ("Your code:", a quoted
-  line, then the number), so when a quote is taken out the body is also stripped first and
-  redacted, origin/main's order, and every run of digits a code rule hides there becomes
-  `[code]` wherever it stands in the reply. No rule ever runs on text a rule has already
-  redacted. So with no quote taken out the result is exactly the body's redaction, by
-  construction; with one, it never shows a run that either redaction hides (checked on the
-  seeds, on 300,000 generated replies and by a fuzz target). A run of digits hidden this way is
-  hidden wherever it repeats in that reply, even as the last four digits of a number's mark
-  (`[number ••[code]]`).
+  keeps its quote, which may be all there is of an earlier message. Quotes are taken out
+  first and the reply is redacted after, as origin/main does, so the redaction judges the
+  reply as it is shown: a code word and a number that taking a quote out brings together
+  (`Your code:`, a quoted line, then the number) hide the number, and a code word only the
+  quote holds does not hide the reply's number (open question 11). A cut that falls in a
+  quote ending the body goes with the quote.
 - One body is cut at 4,000 characters with `truncated: true`; `uid` and `offset` read on.
 - The server reads at most 512 KiB of a message's body part, as sent and once decoded, far
   under Postbox's 4 MiB: turning HTML into text holds about a hundred times its size in memory
@@ -717,14 +713,10 @@ Text keeps its own space characters. The rules:
   (192 is the code rules' reach with step 1's marks between, rounded up); then a body or name
   cut this way loses about what its last 192 to 384 bytes redact to, plus a link that reaches
   the cut, and the snippet read of 544 characters (160 and twice 192) usually leaves 160 to show.
-  A body is redacted, cut handling included, before its quotes are taken out, so where a
-  reply's quote reached the cut and was taken out (a trailing quote, or everything after an
-  Outlook-style header), what the cut dropped went with the quote, and the reply above it is
-  shown whole when that quote is longer than the 192 bytes the trim can take. A shorter
-  trailing quote leaves the trim in the attribution line or the reply itself (with a quote of
-  about 150 bytes, the reply ends in a cut attribution line, with no `quote_omitted`; a body
-  under 192 bytes keeps nothing). Where the reply's own text reaches
-  the cut, the cut's handling applies to it.
+  In a conversation read, where a reply's quote reached the cut and is taken out (a trailing
+  quote, or everything after an Outlook-style header), what the cut dropped goes with the
+  quote, and the reply above it is shown whole, however short the quote. Where the reply's own
+  text reaches the cut, the cut's handling applies to it.
   A mark between a code and its code word can bring the word within reach from further away,
   and both redactions then agree on showing a code whose word is past the cut. A sender can
   build each of these, as origin/main's rules are written (origin/main had no handling of cut
@@ -750,7 +742,8 @@ Text keeps its own space characters. The rules:
   space is made plain spaces before redaction. A snippet
   drops its quoted lines before it is redacted, as origin/main's does, so a code word only in a
   quote does not hide a code in the reply's preview (`Here it is 482913` above `> what's the
-  login code they sent?` shows the code in the snippet; reading the message hides it).
+  login code they sent?` shows the code in the snippet and in a conversation read; reading the
+  message alone with `uid` hides it).
 
 `offset` counts characters of the redacted text, so reading on lines up with what was read.
 
@@ -1381,7 +1374,7 @@ Live, by hand, after the deploy:
 6. **Link tokens left visible** (Kevin). A random token in a link's path is left visible when it
    is under 20 characters, or has fewer than three digits and either contains `-`, `_`, `.` or
    `~`, or has one letter case under a quarter of its letters. Measured on random base64url
-   tokens, the share left visible is 100% at 16 characters, about 17% at 22, 7% at 32 and 3%
+   tokens, the share left visible is 100% at 16 characters, about 17% at 22, 7% at 32 and 2%
    at 43. Masking more would also mask ordinary path words.
 7. **One-time codes with letters** (Kevin). A one-time code that contains letters is not
    hidden. A code written as two groups of unequal length (`1234 567`) has only its first group
@@ -1394,8 +1387,17 @@ Live, by hand, after the deploy:
    omitted. Sharing the budget between messages (a cap each, or by arrival) is the owner's call.
 10. **A size budget for a whole result** (Kevin). Each body and the conversation's text are
     capped, but nothing caps a result's whole size: four reads at once of a sender-built
-    conversation of 100 messages, 11.7 MB each, peaked at 240 of the container's 256 MiB (the
-    measured on 2026-12-19). A budget on a whole result's bytes is the owner's call.
+    conversation of 100 messages, 11.7 MB each, peaked at 240 of the container's 256 MiB
+    (measured on 2026-12-19). A budget on a whole result's bytes is the owner's call.
+
+11. **A code word only the quote holds** (Kevin). In a conversation read, a reply's number
+    whose code word stands only in the quote below it is shown: `Here it is 482913` above
+    `> what's the login code they sent?` shows 482913, as on origin/main, because quotes are
+    taken out before the reply is redacted. Redacting before taking the quote out was tried and
+    withdrawn: the two orders disagree whenever the quote changes how the reply is read, and
+    that order showed numbers origin/main hides (`Ref 2026-12-11 4539 1488 0343 6467` above a
+    quote holding U+E000 showed `6467` beside `[number ••0343]`, where origin/main's order
+    shows `[card ••6467]`). Reading the message alone with `uid` hides the code.
 
 ## Existing code touched
 
