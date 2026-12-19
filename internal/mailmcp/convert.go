@@ -49,11 +49,14 @@ const maxConversions = 2
 
 // job is one body to turn into text, and the limit the child holds its heap under.
 type job struct {
-	Source  string `json:"source"`
-	HTML    bool   `json:"html"`
-	Strip   bool   `json:"strip,omitempty"`  // take out the earlier messages it quotes
-	Redact  bool   `json:"redact,omitempty"` // redact the text
-	MaxHeap int    `json:"max_heap"`
+	Source string `json:"source"`
+	HTML   bool   `json:"html"`
+	Strip  bool   `json:"strip,omitempty"`  // take out the earlier messages it quotes
+	Redact bool   `json:"redact,omitempty"` // redact the text
+	// Cut says Source is the start of a longer body, so the end of its text is redacted as
+	// redactCut does.
+	Cut     bool `json:"cut,omitempty"`
+	MaxHeap int  `json:"max_heap"`
 	// Limit is the most time the helper is given, at most convertTimeout; 0 is convertTimeout.
 	Limit time.Duration `json:"-"`
 }
@@ -80,7 +83,7 @@ func (j job) run() result {
 		r.Text, r.Quote = stripQuoted(r.Text)
 	}
 	if j.Redact {
-		r.Text = redact(r.Text)
+		r.Text = redactCut(r.Text, j.Cut || r.Cut)
 	}
 	return r
 }

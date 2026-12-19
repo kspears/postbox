@@ -175,6 +175,36 @@ func peopleOut(ps []pbmail.Person, left int) []pbmail.Person {
 // the mail package reads header fields (maxEnvelopeBytes), which bounds what redact reads here.
 func subjectOut(v string) string { return clip(redact(v), maxHeaderSubject) }
 
+// maxSnippet is the most characters of a snippet in a result. The mail package reads
+// snippetRead, so that a snippet's end is redacted with what follows it (see redactCut).
+const (
+	maxSnippet  = 160
+	snippetRead = maxSnippet + cutMargin + cutSpaceReach
+)
+
+// snippetOut is a snippet for a result: redacted, at most maxSnippet characters, and ending in
+// "…" when cut. The mail package ends a snippet it cut, or whose fetch stopped short, in "…".
+func snippetOut(v string) string {
+	v, cut := strings.CutSuffix(v, "…")
+	return clipCut(redactCut(v, cut), cut, maxSnippet, "…")
+}
+
+// clipCut is clip with mark as the cut mark, which also ends v when cut says v is already the
+// start of something longer.
+func clipCut(v string, cut bool, limit int, mark string) string {
+	n := 0
+	for i := range v {
+		if n == limit {
+			return v[:i] + mark
+		}
+		n++
+	}
+	if cut {
+		return v + mark
+	}
+	return v
+}
+
 // maxNameRedacted is how much of an attachment's name is redacted before it is cut to maxName:
 // redact runs in the server's own process, and a name past 1,024 bytes is no file name.
 const maxNameRedacted = 1024
@@ -199,7 +229,7 @@ func isKept(folder string, flags []imap.Flag) bool {
 // in Sent answers.
 func conversationOut(folder string, c pbmail.Conversation, answered map[string]bool) convOut {
 	out := convOut{
-		ID: c.ID, UIDs: c.UIDs, Subject: subjectOut(c.Subject), Participants: peopleOut(c.Participants, 0), Snippet: redact(c.Snippet),
+		ID: c.ID, UIDs: c.UIDs, Subject: subjectOut(c.Subject), Participants: peopleOut(c.Participants, 0), Snippet: snippetOut(c.Snippet),
 		Date: rfc3339(c.Date), Count: c.Count, Unread: c.Unread, Flagged: c.Flagged,
 		Attachments: c.Attachments, KeptUIDs: []imap.UID{},
 	}
@@ -510,7 +540,7 @@ func (h *Handler) readBodies(ctx context.Context, s *session, msgs []pbmail.Mess
 		}
 		// In a conversation, a reply's quote of earlier messages repeats what the result
 		// already holds; the oldest message keeps its quote, which may be all there is.
-		res, err := convert(ctx, s.mailbox, job{Source: src.Text, HTML: src.HTML, Strip: in.ID != 0 && i > 0, Redact: true,
+		res, err := convert(ctx, s.mailbox, job{Source: src.Text, HTML: src.HTML, Strip: in.ID != 0 && i > 0, Redact: true, Cut: src.Truncated || src.Damaged,
 			Limit: maxConversionTime - took})
 		if err != nil {
 			return err
@@ -552,7 +582,7 @@ func messageHeaders(m pbmail.Message) messageOut {
 		Kept: isKept(m.Folder, m.Flags), Attachments: []attachmentOut{},
 	}
 	for _, a := range m.Attachments[:min(len(m.Attachments), maxAttachments)] {
-		name := clip(redact(firstBytes(a.Name, maxNameRedacted)), maxName)
+		name := clipCut(redactCut(firstBytes(a.Name, maxNameRedacted), len(a.Name) > maxNameRedacted), len(a.Name) > maxNameRedacted, maxName, cutMark)
 		o.Attachments = append(o.Attachments, attachmentOut{Name: name, Type: clip(a.Type, maxName), Size: a.Size})
 	}
 	if n := len(m.Attachments) - maxAttachments; n > 0 {

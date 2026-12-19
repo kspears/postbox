@@ -288,9 +288,10 @@ func plain(w http.ResponseWriter, status int, body string) {
 
 // NewHandler returns the server's HTTP handler and starts sweeping the throttle until ctx
 // ends. pool must be a pair pool; it is set to read no more people of a list than a result
-// shows, and to share the process's limit on header reading.
+// shows, to share the process's limit on header reading, and to read snippets long enough to
+// redact their shown part with what follows.
 func NewHandler(ctx context.Context, cfg Config, pool *pbmail.Pool, clk *clock.Clock) *Handler {
-	pool.PeopleLimit, pool.LimitHeaderReading = maxPeople, true
+	pool.PeopleLimit, pool.LimitHeaderReading, pool.SnippetLength = maxPeople, true, snippetRead
 	h := &Handler{cfg: cfg, pool: pool, clock: clk, throttle: newThrottle(clk.Now),
 		unsub: newUnsubscriber(cfg.OwnName, &tls.Config{MinVersion: tls.VersionTLS12})}
 	testUnsubscriber(h.unsub, cfg)

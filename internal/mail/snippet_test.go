@@ -57,7 +57,7 @@ func TestSnippet(t *testing.T) {
 		{"invalid UTF-8 removed", "ok \xff\xfe there", part("plain", "8bit", "utf-8"), "ok there"},
 	}
 	for _, tt := range tests {
-		if got := snippet([]byte(tt.raw), tt.part); got != tt.want {
+		if got := snippet([]byte(tt.raw), tt.part, snippetRunes, false); got != tt.want {
 			t.Errorf("%s: got %q, want %q", tt.name, got, tt.want)
 		}
 	}
@@ -78,5 +78,31 @@ func TestTextPart(t *testing.T) {
 	onlyHTML := &imap.BodyStructureMultiPart{Subtype: "mixed", Children: []imap.BodyStructure{attached, html}}
 	if path, p := textPart(onlyHTML); p != html || len(path) != 1 || path[0] != 2 {
 		t.Errorf("html with a text attachment: %v %v", path, p)
+	}
+}
+
+// A pool may ask for longer snippets, for a program that cuts them again after reading the
+// rest of what it needs; it then also learns when the fetch stopped before the text ended.
+// Webmail's snippet is unchanged.
+func TestSnippetLength(t *testing.T) {
+	plain := part("plain", "7bit", "utf-8")
+	long := strings.Repeat("word ", 100)
+	if got := snippet([]byte(long), plain, 320, false); got != strings.TrimSpace(long[:320])+"…" {
+		t.Errorf("320: %q", got)
+	}
+	short := "Your code is"
+	if got := snippet([]byte(short), plain, 320, true); got != short+"…" {
+		t.Errorf("fetch cut: %q", got)
+	}
+	if got := snippet([]byte(short), plain, snippetRunes, false); got != short {
+		t.Errorf("webmail: %q", got)
+	}
+	s := newHeaderServer(t, nil)
+	if s.pool.snippetLength() != snippetRunes {
+		t.Errorf("default %d", s.pool.snippetLength())
+	}
+	s.pool.SnippetLength = 320
+	if s.pool.snippetLength() != 320 {
+		t.Errorf("set %d", s.pool.snippetLength())
 	}
 }

@@ -22,7 +22,7 @@ const (
 	// text. One size for every part keeps one FETCH per part path; a short plain part sends
 	// only what it has.
 	snippetFetch = 32 << 10
-	snippetRunes = 160 // longest snippet shown
+	snippetRunes = 160 // longest snippet shown, unless the pool sets SnippetLength
 )
 
 // textAt is where a message's text part is, and what reading it needs: what textPart picks,
@@ -66,6 +66,10 @@ func (c *Conn) snippets(texts []textAt) (map[imap.UID]string, error) {
 	if len(wanted) == 0 {
 		return out, nil
 	}
+	runes, long := snippetRunes, false
+	if c.pool != nil {
+		runes, long = c.pool.snippetLength(), c.pool.SnippetLength > 0
+	}
 
 	// One FETCH per distinct section, so no message is asked for a part it does not have. They
 	// run one after another: go-imap cannot say which of several pipelined FETCHes an untagged
@@ -82,7 +86,8 @@ func (c *Conn) snippets(texts []textAt) (map[imap.UID]string, error) {
 			return nil, err
 		}
 		for _, b := range bufs {
-			out[b.UID] = snippet(b.FindBodySection(s), wanted[b.UID].part)
+			raw := b.FindBodySection(s)
+			out[b.UID] = snippet(raw, wanted[b.UID].part, runes, long && len(raw) >= snippetFetch)
 		}
 	}
 	return out, nil
@@ -128,15 +133,15 @@ var quotedLines = regexp.MustCompile(`(?m)^\s*>.*$`)
 
 // htmlText reduces the start of an HTML document to its text, leaving out the elements whose
 // text is never content (render.NotContent), and stops once it has more than a snippet's
-// worth. The tokenizer follows a browser's rules for comments (Outlook's conditional ones hold
+// worth, runes characters. The tokenizer follows a browser's rules for comments (Outlook's conditional ones hold
 // text such as "96"), raw-text elements and quoted attributes, and drops a tag or comment the
 // fetch cut off. Text hidden by CSS stays: a sender's hidden preheader is meant as the preview.
-func htmlText(doc string) string {
+func htmlText(doc string, runes int) string {
 	z := nethtml.NewTokenizer(strings.NewReader(doc))
 	var b strings.Builder
 	var open []string // the non-content elements around the current token, innermost last
 	shown := 0
-	for shown <= snippetRunes {
+	for shown <= runes {
 		tt := z.Next()
 		switch tt {
 		case nethtml.ErrorToken:
@@ -203,8 +208,10 @@ func invisible(word string) bool {
 
 func invisibleRune(r rune) bool { return unicode.Is(unicode.Cf, r) || r == '\u034f' }
 
-// snippet turns the first bytes of a body part into a line of plain text.
-func snippet(raw []byte, part *imap.BodyStructureSinglePart) string {
+// snippet turns the first bytes of a body part into a line of plain text, at most runes
+// characters and "…" when cut. more says the fetch stopped before the part ended, which also
+// ends the text in "…".
+func snippet(raw []byte, part *imap.BodyStructureSinglePart, runes int, more bool) string {
 	// The fetch stops part-way, possibly inside a base64 quantum or a "=XX" escape: trim to
 	// what decodes, then decode as a whole body would be.
 	switch strings.ToLower(part.Encoding) {
@@ -225,7 +232,7 @@ func snippet(raw []byte, part *imap.BodyStructureSinglePart) string {
 
 	text := string(decoded)
 	if strings.EqualFold(part.Subtype, "html") || looksLikeHTML(text) {
-		text = htmlText(text)
+		text = htmlText(text, runes)
 	} else {
 		text = quotedLines.ReplaceAllString(text, "")
 	}
@@ -233,13 +240,15 @@ func snippet(raw []byte, part *imap.BodyStructureSinglePart) string {
 	// Fields splits on every Unicode space, the non-breaking one included.
 	words := slices.DeleteFunc(strings.Fields(text), invisible)
 	text = strings.Join(words, " ")
-	if utf8.RuneCountInString(text) > snippetRunes {
+	if utf8.RuneCountInString(text) > runes {
 		cut := 0
-		for range snippetRunes {
+		for range runes {
 			_, size := utf8.DecodeRuneInString(text[cut:])
 			cut += size
 		}
 		text = strings.TrimSpace(text[:cut]) + "…"
+	} else if more && text != "" {
+		text += "…"
 	}
 	return text
 }

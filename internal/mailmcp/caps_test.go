@@ -216,20 +216,27 @@ func TestLoggedSubjectCut(t *testing.T) {
 	}
 }
 
-// An attachment's name is redacted only up to 1,024 bytes, so 50 names of 1 MB cost no more
-// than 50 short ones; the result shows its first maxName characters as before.
+// An attachment's name is redacted only up to 1,024 bytes, so 50 names of 1 MB cost about what
+// 50 names of 1 KiB do, timed against each other so a loaded machine does not fail it; the
+// result shows the start of that redaction, its end dropped as redactCut drops it.
 func TestAttachmentNameRedactedShort(t *testing.T) {
+	headers := func(name string) (messageOut, time.Duration) {
+		var m pbmail.Message
+		for range 50 {
+			m.Attachments = append(m.Attachments, pbmail.Attachment{Name: name, Type: "application/octet-stream"})
+		}
+		start := time.Now()
+		o := messageHeaders(m)
+		return o, time.Since(start)
+	}
 	name := "é" + strings.Repeat("http://a(", (1<<20)/9)
-	var m pbmail.Message
-	for range 50 {
-		m.Attachments = append(m.Attachments, pbmail.Attachment{Name: name, Type: "application/octet-stream"})
+	_, short := headers(name[:1024])
+	o, long := headers(name)
+	if long > 10*short+200*time.Millisecond {
+		t.Errorf("50 names of 1 MB took %v, of 1 KiB %v", long, short)
 	}
-	start := time.Now()
-	o := messageHeaders(m)
-	if d := time.Since(start); d > time.Second {
-		t.Errorf("50 names of 1 MB took %v", d)
-	}
-	if got, want := o.Attachments[0].Name, clip(redact(name[:1024]), maxName); got != want {
-		t.Errorf("name %q, want %q", got[:40], want[:40])
+	want := clipCut(redactCut(firstBytes(name, maxNameRedacted), true), true, maxName, cutMark)
+	if got := o.Attachments[0].Name; got != want || !strings.HasSuffix(got, cutMark) {
+		t.Errorf("name %q, want %q", got, want)
 	}
 }

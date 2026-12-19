@@ -402,3 +402,54 @@ func looksLikeToken(seg string) bool {
 	letters := upper + lower
 	return letters > 0 && (digits >= 3 || !separated && upper*4 >= letters && lower*4 >= letters)
 }
+
+// cutMargin is how many characters redactCut drops from the end of a cut text's redaction,
+// past a link that reaches the end. A rule can need what follows a match: a code word may stand
+// codeWindow (40) bytes after a code of up to 9 characters ("1234 5678"), and a card or account
+// number runs up to 45 characters (23 digits and the spaces or dashes between); so what is
+// judged differently without the rest starts at most 49 bytes, and so 49 characters, before
+// the cut. A mark is at most twice what it replaces ("1234" becomes "[code]", "123456789"
+// "[number ••6789]", "?x" "?[…]"), so in the redacted text that is at most 98 characters,
+// rounded up here.
+const cutMargin = 128
+
+// cutSpaceReach is how far back from the margin redactCut looks for white space to end on.
+const cutSpaceReach = 32
+
+// redactCut redacts text, which is the start of a longer text when cut. A cut text's end was
+// judged without what follows it, which could have made it a code, a card number or a link with
+// a password, so from its redaction it drops a link run that reaches the end (from its http),
+// then cutMargin characters, then back to white space when some is within cutSpaceReach, and
+// never ends inside a mark. White space is not needed: text with none is cut at the margin. The
+// caller marks the cut.
+func redactCut(text string, cut bool) string {
+	s := redact(text)
+	if !cut {
+		return s
+	}
+	last := 0
+	for _, st := range reLink.FindAllStringIndex(s, -1) {
+		if st[0] < last {
+			continue
+		}
+		run := reRun.FindString(s[st[0]:])
+		if st[0]+len(run) == len(s) {
+			s = s[:st[0]]
+			break
+		}
+		last = st[0] + len(run)
+	}
+	r := []rune(s)
+	r = r[:max(0, len(r)-cutMargin)]
+	for i := len(r) - 1; i >= 0 && i >= len(r)-cutSpaceReach; i-- {
+		if unicode.IsSpace(r[i]) {
+			r = r[:i]
+			break
+		}
+	}
+	s = string(r)
+	if i := strings.LastIndexByte(s, '['); i > strings.LastIndexByte(s, ']') {
+		s = s[:i]
+	}
+	return strings.TrimRightFunc(s, unicode.IsSpace)
+}

@@ -108,7 +108,7 @@ func TestLongBodyIsMarked(t *testing.T) {
 		t.Errorf("first read: cut %v, truncated %v, %d characters", first.BodyCut, first.Truncated, len(first.Body))
 	}
 	text, _ := bodyText(html[:maxSourceBytes], true)
-	whole := redact(text) + "\n" + msgBodyCut
+	whole := redactCut(text, true) + "\n" + msgBodyCut
 	last := readOne(t, h, utf8.RuneCountInString(whole)-100)
 	if !last.BodyCut || last.Truncated || !strings.HasSuffix(last.Body, "\n"+msgBodyCut) {
 		t.Errorf("last read: cut %v, truncated %v, ends %q", last.BodyCut, last.Truncated, last.Body[max(0, len(last.Body)-60):])

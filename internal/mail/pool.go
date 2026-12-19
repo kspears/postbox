@@ -52,6 +52,11 @@ type Pool struct {
 	// strangers' mailboxes on a small memory limit. Webmail leaves it off and reads as many at
 	// once as it is asked to. Set it before the first Do.
 	LimitHeaderReading bool
+	// SnippetLength is the most characters of a conversation's snippet, for a program that
+	// cuts it again after redacting it with what follows; 0, as webmail reads, is 160. When
+	// set, a snippet whose fetch stopped before its text ended also ends in "…". Set it
+	// before the first Do.
+	SnippetLength int
 
 	mu       sync.Mutex
 	accounts map[string]*accountConns
@@ -122,6 +127,14 @@ func (c *Conn) weigh(n int64) (release func(), err error) {
 		return nil, err
 	}
 	return func() { headerReading.Release(n) }, nil
+}
+
+// snippetLength is the pool's SnippetLength, or snippetRunes.
+func (p *Pool) snippetLength() int {
+	if p.SnippetLength > 0 {
+		return p.SnippetLength
+	}
+	return snippetRunes
 }
 
 // peopleLimit is the pool's PeopleLimit.

@@ -575,6 +575,20 @@ Text keeps its own space characters. The rules:
   A path segment of 20 or more characters that mixes letters with at least 3 digits,
   or that has no `-`, `_`, `.` or `~` and whose letters are each at least a quarter upper and
   a quarter lower case, becomes `[token]`; a run-together title of short words can match. Unsubscribe reads headers, not body links, so it is unaffected.
+- Where text is cut before it is redacted, the end of what is shown is judged with what
+  follows it: a snippet (Postbox's is 160 characters; this server reads 320 and shows 160), an
+  attachment name read from its first 1,024 bytes, and a body read from its first 512 KiB or
+  cut by the conversion's work budget or a broken encoding. A rule can need what comes after a
+  match (the code word after a number, the rest of a spaced card number, the `@` after a
+  password), so from the end of the cut text's redaction the server drops a link that reaches
+  the end, from its `http`, then 128 characters, then back to white space when some is within
+  32 characters, never ending inside a mark, and marks the cut as that surface does (`…`,
+  `[…]`, or the body's last line). 128 comes from the patterns: a code word may stand 40 bytes
+  after a code of up to 9 characters, and a number runs up to 45 characters, so what could be
+  judged differently starts at most 49 characters before the cut; a mark is at most twice what
+  it replaces, so in the redacted text that is at most 98 characters. A body or name cut this
+  way shows up to 160 characters less than before; text with no white space is cut all the
+  same. Webmail's snippet is unchanged.
 - Known limits, as before this server's hardening: a run of 24 or more digits with no
   separator is not masked; digits glued to letters (`ID123456789`, `otp482913`) are not; a link
   glued straight after a letter, digit or `_` (`Reset_https://…?token=…`,
@@ -1156,6 +1170,8 @@ Live, by hand, after the deploy:
 | Body length | 4,000 characters a message, 16,000 a call (changed 2026-12-11 from 20,000 and 40,000) | Sends no more of a mailbox than triage needs; `offset` reads on | Kevin, 2026-12-11 |
 | Quoted history | Left out of every message of a conversation read but the oldest | The result already holds the messages quoted | Kevin, 2026-12-11 |
 | Redaction | Codes, card, SSN and long numbers, link tokens, before any result leaves the server | Keeps secrets in mail out of the model by default; best effort | Kevin, 2026-12-11 |
+| Redaction steps | main's rules on the text as written, then the number rules reading Unicode spaces as spaces on whole words only, then the query pass; spaces kept | Reading Unicode spaces as plain ones before main's rules showed what main hid in the same text (42 shapes); each step can only hide more | agent default |
+| Text cut before redaction | Snippets read at 320 characters and shown at 160; a cut text's redaction loses a link reaching its end, 128 characters and a part word | A code word, the rest of a card or a password's `@` past the cut left the end judged without them; 128 is twice the longest look-ahead (49) rounded up | agent default |
 | Times | UTC everywhere | The server knows no owner's time zone | agent default |
 | Throttling | Postbox's figures, new code, by mailbox and by caller, known pairs exempt | Postbox's is bound to its database and browser sign-in | agent default |
 | Process logs | No subjects, senders or content | That record belongs in the mailbox, encrypted | agent default |
@@ -1212,7 +1228,7 @@ Live, by hand, after the deploy:
 |---|---|
 | `cmd/postbox-mcp/` | New. |
 | `internal/mcp/` (name is the implementer's) | New: tools, sign-in and throttle, configuration, the log, the summary, unsubscribe. |
-| `internal/mail/` | Extended: read and set keywords and report them in listings; fetch the unsubscribe, signature and authentication headers; report whether a folder accepts `\Deleted` and keywords; report where a moved message went; a pool keyed by address and password; a login that sends its own program name and a made-up address per mailbox in place of the caller's; `replied`; paging that survives moves; a body source read up to a limit, with the header fields a reply needs and without attachments, reporting a broken transfer encoding; header fields for the list and conversations read in batches, from ENVELOPE only for headers up to 32 KiB; a conversation read limited to its newest messages; reply searches that leave out Message-IDs too long to be real and name fewer at a time, and keep a hit only when its In-Reply-To or References, read by the bounded header path, names one exactly; replied found the same way from In-Reply-To; a limited read keeps a Sent reply beside a folder message with the same Message-ID. Postbox's behaviour is unchanged for headers up to 32 KiB, except that its list names a conversation by a message still there after one is expunged during the listing, and its reply search skips Message-IDs over 984 characters and shows only Sent messages that name one of the conversation's exactly. |
+| `internal/mail/` | Extended: read and set keywords and report them in listings; fetch the unsubscribe, signature and authentication headers; report whether a folder accepts `\Deleted` and keywords; report where a moved message went; a pool keyed by address and password; a login that sends its own program name and a made-up address per mailbox in place of the caller's; `replied`; paging that survives moves; a body source read up to a limit, with the header fields a reply needs and without attachments, reporting a broken transfer encoding; header fields for the list and conversations read in batches, from ENVELOPE only for headers up to 32 KiB; a conversation read limited to its newest messages; reply searches that leave out Message-IDs too long to be real and name fewer at a time, and keep a hit only when its In-Reply-To or References, read by the bounded header path, names one exactly; replied found the same way from In-Reply-To; a limited read keeps a Sent reply beside a folder message with the same Message-ID; a pool setting for longer snippets, which then also mark a fetch that stopped short. Postbox's behaviour is unchanged for headers up to 32 KiB, except that its list names a conversation by a message still there after one is expunged during the listing, and its reply search skips Message-IDs over 984 characters and shows only Sent messages that name one of the conversation's exactly. |
 | `internal/compose/` | Used as is (`Parse`, `Respond`, `Build`, `HTMLToText`), with hidden-text removal added where it is needed, `ParseHeader` for a reply read without its body, and HTML to text made linear for webmail too: numbered lists, quotes written at most 10 deep, and link text. A work budget on turning HTML into text, which webmail's quotes get too: a quote of a body past it ends in a line saying so. |
 | `internal/api/` | The conversation view asks `mail` for every message of a conversation (a limit of 0), as before; nothing else. |
 | `internal/auth/`, `internal/store/`, `internal/config/` | Left alone. |
