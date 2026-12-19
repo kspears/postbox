@@ -71,6 +71,42 @@ func (f *inFlight) start(mailbox string) (release func(), ok bool) {
 	}, true
 }
 
+// answerWriteTimeout bounds writing a signed-in request's answer, from its first byte: a
+// client that stops reading would otherwise hold one of its mailbox's maxInFlight places, the
+// request's handler blocked in the write, until it disconnects. The answer is written whole once
+// the tool has finished (JSONResponse), so the time a tool takes does not count.
+var answerWriteTimeout = 30 * time.Second
+
+// deadlineWriter sets the connection's write deadline when the answer starts to be written.
+type deadlineWriter struct {
+	http.ResponseWriter
+	started bool
+}
+
+func (d *deadlineWriter) start() {
+	if !d.started {
+		d.started = true
+		http.NewResponseController(d.ResponseWriter).SetWriteDeadline(time.Now().Add(answerWriteTimeout))
+	}
+}
+
+func (d *deadlineWriter) WriteHeader(code int) {
+	d.start()
+	d.ResponseWriter.WriteHeader(code)
+}
+
+func (d *deadlineWriter) Write(b []byte) (int, error) {
+	d.start()
+	return d.ResponseWriter.Write(b)
+}
+
+func (d *deadlineWriter) Flush() {
+	d.start()
+	http.NewResponseController(d.ResponseWriter).Flush()
+}
+
+func (d *deadlineWriter) Unwrap() http.ResponseWriter { return d.ResponseWriter }
+
 // session is the signed-in mailbox a request acts for.
 type session struct {
 	mailbox  string
@@ -219,7 +255,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	r.Body = io.NopCloser(bytes.NewReader(body))
-	h.mcp.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), sessionKey{}, sess)))
+	h.mcp.ServeHTTP(&deadlineWriter{ResponseWriter: w}, r.WithContext(context.WithValue(r.Context(), sessionKey{}, sess)))
 }
 
 // signIn makes sure the pool holds a working login for the session's pair, logging in when it
