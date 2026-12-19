@@ -16,7 +16,15 @@ import (
 	"github.com/kspears/postbox/internal/clock"
 	"github.com/kspears/postbox/internal/mail"
 	"github.com/kspears/postbox/internal/mailmcp"
+	"golang.org/x/net/netutil"
 )
+
+// maxConnections caps the connections open at once; one past it waits to be accepted until
+// another closes. An idle or header-only connection costs about 20 KB, so 12,000 of them ran
+// the 256 MB container out of memory; 1,024 of them hold about 20 MB. The reverse proxy keeps
+// a pool of idle connections to the server (Caddy's default is 32 a host) and each mailbox has
+// at most 4 requests in progress, so ordinary use needs a few dozen.
+const maxConnections = 1024
 
 func main() {
 	// The server starts itself so to turn one body into text in a child process.
@@ -47,7 +55,7 @@ func serve() error {
 
 	clk := &clock.Clock{}
 	pool := mail.NewPairPool(ctx, server, clk.Now, "postbox-mcp")
-	ln, err := net.Listen("tcp", cfg.Listen)
+	ln, err := listen(cfg.Listen, maxConnections)
 	if err != nil {
 		return fmt.Errorf("cannot listen on POSTBOX_LISTEN: %w", err)
 	}
@@ -64,6 +72,15 @@ func serve() error {
 	drain, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	return srv.Shutdown(drain)
+}
+
+// listen listens on addr with at most max connections open at once.
+func listen(addr string, max int) (net.Listener, error) {
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return nil, err
+	}
+	return netutil.LimitListener(ln, max), nil
 }
 
 func newServer(h http.Handler) *http.Server {

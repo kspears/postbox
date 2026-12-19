@@ -242,6 +242,10 @@ All new:
 - A signed-in mailbox has at most 4 requests in progress at once. Another is HTTP 429 with the
   body "Too many requests at once for this mailbox. Try again when one has finished." It is
   counted only after sign-in, so a wrong password cannot use up the owner's requests.
+- At most 1,024 connections are open at once; another waits to be accepted until one closes.
+  An idle or header-only connection costs about 20 KB, so they hold about 20 MB of the 256 MB
+  container (12,000 ran it out of memory), far above the proxy's pool of idle connections and
+  the requests in progress that ordinary use needs.
 - `GET /healthz` returns `200` with body `ok` when the process is up. It does not check the
   mail server.
 - Every other path returns `404`.
@@ -1239,7 +1243,7 @@ Live, by hand, after the deploy:
 | Reply search cost | At most 1,000 hits read a call, no header-length probe; a search finding more is split (splitting adds at most 32 searches and stops at a single id) and hits chosen from smaller results first, then read newest first; a limited read stops at 100 replies | Before this bound, probing and reading 5,000 hits took 8.3 s of dovecot time on every list and read (origin/main's read took 9.0 to 10.8 s); a partial fetch of the two fields costs about 0.05 ms of dovecot time a hit, and 1,000 bounds the server's parsing at 16 KiB a hit to well under a second; splitting keeps one stranger from hiding another conversation's reply | agent default |
 | A reply with a folder message's Message-ID | Both kept, each under its folder and uid; webmail keeps the folder's alone, as on main (an open question in postbox.md) | A sender who received the reply can send a message with its Message-ID, which hid the real reply on main | agent default |
 | Message-IDs in reply searches | Longer than 984 characters left out; at most 20 and 12 KiB a search | 984 is the most RFC 5322's line holds as `Message-ID: <…>`; three ids of 24,000 characters passed dovecot's 64 KiB command line, which failed the folder's list and the conversation | agent default |
-| Resource limits | 512 KiB of a body read, two conversions at once, 4 requests in progress per mailbox, a 512 KiB request body, caps on every free-text argument and on sender-written header values, ENVELOPE only for headers up to 32 KiB, header fields and structures read in batches weighed by header and message size, at most 384 KiB of them at once across the process, and at most 20 people of a list kept | One message or one app password cannot exhaust the container (0.5 CPU, 256 MiB) every mailbox shares; each cap sits well above legitimate use | agent default, 2026-12-16 |
+| Resource limits | 512 KiB of a body read, two conversions at once, 4 requests in progress per mailbox, 1,024 connections open, a 512 KiB request body, caps on every free-text argument and on sender-written header values, ENVELOPE only for headers up to 32 KiB, header fields and structures read in batches weighed by header and message size, at most 384 KiB of them at once across the process, and at most 20 people of a list kept | One message or one app password cannot exhaust the container (0.5 CPU, 256 MiB) every mailbox shares; each cap sits well above legitimate use | agent default, 2026-12-16 |
 
 ## Open questions
 

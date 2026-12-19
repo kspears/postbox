@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 )
 
 // Request headers, with the request line, are capped at 16 KiB, far under net/http's 1 MiB
@@ -65,5 +66,55 @@ func TestHeaderLimitKeptAlive(t *testing.T) {
 		if err != nil || !strings.HasPrefix(status, "HTTP/1.1 "+want) {
 			t.Errorf("a second request of %d bytes: %q %v, want %s", size, status, err, want)
 		}
+	}
+}
+
+// Past the cap on open connections, a new one waits, unanswered, and is served once another
+// closes.
+func TestConnectionCap(t *testing.T) {
+	ln, err := listen("127.0.0.1:0", 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := newServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {}))
+	go srv.Serve(ln)
+	t.Cleanup(func() { srv.Close() })
+	get := func(c net.Conn) chan string {
+		got := make(chan string, 1)
+		go func() {
+			c.Write([]byte("GET /healthz HTTP/1.1\r\nHost: a\r\n\r\n"))
+			status, _ := bufio.NewReader(c).ReadString('\n')
+			got <- status
+		}()
+		return got
+	}
+	var open []net.Conn
+	for range 3 {
+		c, err := net.Dial("tcp", ln.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { c.Close() })
+		open = append(open, c)
+	}
+	for _, c := range open[:2] {
+		if status := <-get(c); !strings.HasPrefix(status, "HTTP/1.1 200") {
+			t.Fatalf("within the cap: %q", status)
+		}
+	}
+	third := get(open[2])
+	select {
+	case status := <-third:
+		t.Fatalf("past the cap, answered: %q", status)
+	case <-time.After(300 * time.Millisecond):
+	}
+	open[0].Close()
+	select {
+	case status := <-third:
+		if !strings.HasPrefix(status, "HTTP/1.1 200") {
+			t.Errorf("after one closed: %q", status)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("past the cap, still waiting after one closed")
 	}
 }
