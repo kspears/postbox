@@ -217,6 +217,8 @@ func TestBodyTextHeadLeftOpen(t *testing.T) {
 		{"30-head-unclosed-body", "Hello"},
 		{"31-head-unclosed-p", "Hello"},
 		{"32-head-meta-style", "Hello"},
+		{"33-head-selfclosed-script", "Hello"},
+		{"34-head-selfclosed-style", "Hello"},
 		{"10-head-meta-base", "Visible text 10\nrelative link"},
 	} {
 		raw, err := os.ReadFile("../../testdata/hostile/" + tt.file + ".eml")
@@ -238,6 +240,16 @@ func TestBodyTextHeadLeftOpen(t *testing.T) {
 		"<head><template><p>Hidden</p></template><p>Hello</p>":                   "Hello",
 		"<p>Hello</p><head><p>again</p>":                                         "Hello\nagain",
 		"<head>Hello":                                                            "Hello",
+		// The tokenizer reads raw text after a self-closed script, style or title as after an
+		// open one, so the head stays open until the raw text's end tag.
+		`<head><script src="a.js"/><script>var x;</script></head><body>Hi</body>`: "Hi",
+		`<head><style/>p{}</style></head><body>Hi</body>`:                         "Hi",
+		`<head><noscript/><p>x</p></noscript></head><body>Hi</body>`:              "Hi",
+		// A browser reads everything after a self-closed title as the title's text, since a title
+		// has no end tag here: nothing is left to show.
+		`<head><title/></head><body>Hi</body>`: "",
+		// A template is not raw text: a self-closed one is an empty element.
+		`<head><template/><body>Hi</body>`: "Hi",
 	} {
 		if got, _ := bodyText(doc, true); got != want {
 			t.Errorf("%s: %q, want %q", doc, got, want)

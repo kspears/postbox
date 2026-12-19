@@ -74,6 +74,11 @@ var inHead = map[string]bool{
 // not end it, and a template's tags are its own.
 var headText = map[string]bool{"noframes": true, "noscript": true, "script": true, "style": true, "template": true, "title": true}
 
+// rawText are the elements of headText after whose start tag the tokenizer reads raw text up to
+// the end tag, even when the start tag is written self-closed (<script/>), as x/net/html's
+// tokenizer does.
+var rawText = map[string]bool{"noframes": true, "noscript": true, "script": true, "style": true, "title": true}
+
 // prepareHTML readies a body for the sanitiser, which drops the attribute hidden and drops the
 // content of a head up to its end tag. Every element with the hidden attribute carries
 // display:none in its style instead, so its text stays hidden. A head left open is closed where
@@ -127,7 +132,7 @@ func prepareHTML(doc string) string {
 		case start:
 			if !inHead[name] {
 				closeHead = true
-			} else if headText[name] && tt == nethtml.StartTagToken {
+			} else if headText[name] && (tt == nethtml.StartTagToken || rawText[name]) {
 				inside = name
 			}
 		case tt == nethtml.EndTagToken:
