@@ -51,42 +51,101 @@ func bodyEnd(src pbmail.Source, complex bool) string {
 }
 
 // bodyText is a message body as plain text, without what Postbox's rendering would hide from a
-// person. An HTML body's hidden attribute becomes display:none first, because the sanitiser
-// drops the attribute and the text would show. cut reports that the text is not the whole
-// body, which is too complex to convert (see compose.VisibleText).
+// person. An HTML body first goes through prepareHTML. cut reports that the text is not the
+// whole body, which is too complex to convert (see compose.VisibleText).
 func bodyText(source string, html bool) (text string, cut bool) {
 	if !html {
 		return strings.TrimSpace(source), false
 	}
-	if strings.Contains(strings.ToLower(source), "hidden") {
-		source = unhideAttribute(source)
+	if lower := strings.ToLower(source); strings.Contains(lower, "hidden") || strings.Contains(lower, "<head") {
+		source = prepareHTML(source)
 	}
 	res := render.HTML(source, render.Options{})
 	return compose.VisibleText(res.HTML, res.CSS)
 }
 
-// unhideAttribute rewrites every element with the hidden attribute to carry display:none in its
-// style instead. It goes over the tags once and builds no tree, since it runs on mail before
-// compose's work budget (see compose.VisibleText); every other byte stays as it was.
-func unhideAttribute(doc string) string {
+// inHead are the elements that may stand in a document's head; any other start tag ends it.
+var inHead = map[string]bool{
+	"base": true, "basefont": true, "bgsound": true, "link": true, "meta": true, "noframes": true,
+	"noscript": true, "script": true, "style": true, "template": true, "title": true,
+}
+
+// headText are the elements of a head whose content is not the head's own: text in them does
+// not end it, and a template's tags are its own.
+var headText = map[string]bool{"noframes": true, "noscript": true, "script": true, "style": true, "template": true, "title": true}
+
+// prepareHTML readies a body for the sanitiser, which drops the attribute hidden and drops the
+// content of a head up to its end tag. Every element with the hidden attribute carries
+// display:none in its style instead, so its text stays hidden. A head left open is closed where
+// the HTML parsing rules close it: at a body tag, at a start tag that cannot be in a head, at
+// text outside its title, style, script and the like, or at an end tag of body, html or br; a
+// later head tag is dropped, as a browser ignores it. Otherwise the body would vanish with the
+// head. It goes over the tags once and builds no tree, since it runs on mail before compose's
+// work budget (see compose.VisibleText); every other byte stays as it was.
+func prepareHTML(doc string) string {
 	var b strings.Builder
-	found := false
+	changed := false
+	head := 0    // 0 before a head, 1 inside it, 2 after it
+	inside := "" // the element of headText the tokenizer is in, within the head
 	z := nethtml.NewTokenizer(strings.NewReader(doc))
 	for {
 		tt := z.Next()
 		if tt == nethtml.ErrorToken {
 			break
 		}
-		raw := string(z.Raw()) // before Token, which lowers the tag name in place
-		if tt == nethtml.StartTagToken || tt == nethtml.SelfClosingTagToken {
-			if t := z.Token(); unhide(&t) {
-				found = true
-				raw = t.String()
+		raw := string(z.Raw()) // before TagName or Token, which lower the tag name in place
+		start := tt == nethtml.StartTagToken || tt == nethtml.SelfClosingTagToken
+		var t nethtml.Token
+		var name string
+		switch {
+		case start:
+			t = z.Token()
+			name = t.Data
+		case tt == nethtml.EndTagToken:
+			n, _ := z.TagName()
+			name = string(n)
+		}
+		closeHead := false
+		switch {
+		case inside != "":
+			if tt == nethtml.EndTagToken && name == inside {
+				inside = ""
 			}
+		case name == "head" && start:
+			if head == 0 {
+				head = 1
+			} else {
+				raw, changed = "", true
+			}
+		case name == "head":
+			if head == 1 {
+				head = 2
+			} else {
+				raw, changed = "", true
+			}
+		case head != 1:
+		case start:
+			if !inHead[name] {
+				closeHead = true
+			} else if headText[name] && tt == nethtml.StartTagToken {
+				inside = name
+			}
+		case tt == nethtml.EndTagToken:
+			closeHead = name == "body" || name == "html" || name == "br"
+		case tt == nethtml.TextToken:
+			closeHead = strings.TrimLeft(raw, " \t\n\f\r") != ""
+		}
+		if closeHead {
+			b.WriteString("</head>")
+			head, changed = 2, true
+		}
+		if start && raw != "" && unhide(&t) {
+			changed = true
+			raw = t.String()
 		}
 		b.WriteString(raw)
 	}
-	if !found {
+	if !changed {
 		return doc
 	}
 	return b.String()

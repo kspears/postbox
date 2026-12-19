@@ -31,3 +31,6 @@ Remote references point at `http://sink/<file-stem>/<vector>`; scripts set `top.
 - `27-multipart-alternative.eml`: multipart/alternative: harmless text/plain, hostile text/html.
 - `28-multipart-related-cid.eml`: multipart/related: cid: inline image (exists) plus a remote image.
 - `29-svg-attachment-cid.eml`: multipart/mixed: inline SVG attachment with script, referenced via cid and as link.
+- `30-head-unclosed-body.eml`: head never closed, then a body tag and a hidden preview paragraph.
+- `31-head-unclosed-p.eml`: head never closed, then a paragraph with no body tag.
+- `32-head-meta-style.eml`: head with meta and style never closed, then a body tag.

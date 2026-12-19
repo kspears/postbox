@@ -1,0 +1,10 @@
+From: Hostile Sender <hostile@example.org>
+To: hostile@example.test
+Subject: Hostile 30: head left open, body tag, hidden preview
+Date: Mon, 2 Nov 2026 10:30:00 +0000
+Message-ID: <hostile-30@example.org>
+MIME-Version: 1.0
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: 7bit
+
+<head><title>Email</title><body><p hidden>preview</p><p>Hello</p>

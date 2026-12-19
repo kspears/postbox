@@ -389,7 +389,16 @@ and `body`.
   looked up by selector, so the work grows with the body's size, never with rules times
   elements or selectors times declarations: a crafted style sheet cannot hold the server's
   CPU. What a declaration's value does is decided once, when the rule or style attribute is
-  read, so a long value costs its length once, not once per element it styles. `snippet` is
+  read, so a long value costs its length once, not once per element it styles. A `head` left
+  open ends where the HTML parsing rules end it: at a `body` tag, at any start tag that cannot
+  be in a head (anything but `base`, `basefont`, `bgsound`, `link`, `meta`, `noframes`,
+  `noscript`, `script`, `style`, `template` and `title`), at text outside those, or at an end
+  tag of `body`, `html` or `br`; a later `head` tag is ignored, as a browser ignores it.
+  Otherwise the sanitiser, which drops a head's content up to its end tag, would drop the body
+  with it. This differs from main for `<head><title>T</title><p>Hello</p>` and a head of `meta`
+  and `style` left open before `<body>`, where main read no text and a browser, and now this
+  server, shows "Hello" (fixtures 30 to 32 of `testdata/hostile`). The same conversion makes
+  `save_draft`'s quote. `snippet` is
   Postbox's own. Remote content is never fetched.
 - A conversation of more than 100 messages in its folder is read as the folder's newest 100
   by arrival: one fetch reads the arrival time of every message of the thread, and only the

@@ -42,8 +42,8 @@ func TestUnhideAttribute(t *testing.T) {
 		`<style>a>b{}</style><div hidden="">c`:  `<style>a>b{}</style><div style="display:none">c`,
 		`<p class=hidden>not hidden &amp; kept`: `<p class=hidden>not hidden &amp; kept`,
 	} {
-		if got := unhideAttribute(in); got != want {
-			t.Errorf("unhideAttribute(%q)\n got  %q\n want %q", in, got, want)
+		if got := prepareHTML(in); got != want {
+			t.Errorf("prepareHTML(%q)\n got  %q\n want %q", in, got, want)
 		}
 	}
 	var b strings.Builder
@@ -55,7 +55,7 @@ func TestUnhideAttribute(t *testing.T) {
 	var before, after runtime.MemStats
 	runtime.GC()
 	runtime.ReadMemStats(&before)
-	unhideAttribute(b.String())
+	prepareHTML(b.String())
 	runtime.ReadMemStats(&after)
 	if mem := after.TotalAlloc - before.TotalAlloc; mem > 50<<20 {
 		t.Errorf("allocated %d MB for %d KB", mem>>20, b.Len()>>10)

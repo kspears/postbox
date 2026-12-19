@@ -4,6 +4,7 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"fmt"
+	"os"
 	"regexp"
 	"strings"
 	"testing"
@@ -204,5 +205,42 @@ func TestReplyLongHeader(t *testing.T) {
 	_, _, err := h.replyDraft(t.Context(), s, replyRef{Folder: "INBOX", UID: 7}, true, compose.Person{Email: "a@example.test"})
 	if _, ok := err.(userError); !ok || !strings.Contains(err.Error(), "too long") {
 		t.Errorf("got %v", err)
+	}
+}
+
+// A head left open ends as the HTML parsing rules end it: at a body tag, or at any start tag
+// that cannot be in a head, so the sanitiser, which drops a head's content up to its end tag,
+// does not drop the body with it. main read the first fixture's text and missed the other two,
+// which a browser shows; the hidden paragraph stays hidden.
+func TestBodyTextHeadLeftOpen(t *testing.T) {
+	for _, tt := range []struct{ file, want string }{
+		{"30-head-unclosed-body", "Hello"},
+		{"31-head-unclosed-p", "Hello"},
+		{"32-head-meta-style", "Hello"},
+		{"10-head-meta-base", "Visible text 10\nrelative link"},
+	} {
+		raw, err := os.ReadFile("../../testdata/hostile/" + tt.file + ".eml")
+		if err != nil {
+			t.Fatal(err)
+		}
+		o, err := compose.Parse(raw, "INBOX", 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, cut := bodyText(o.HTML, true); got != tt.want || cut {
+			t.Errorf("%s: %q, cut %v; want %q", tt.file, got, cut, tt.want)
+		}
+	}
+	for doc, want := range map[string]string{
+		"<HEAD><TITLE>T</TITLE><DIV>Hello</DIV>":                                 "Hello",
+		"<head><noscript><p>x</p></noscript><title>t</title></head><p>Hello</p>": "Hello",
+		"<head><script>if (a<b) {}</script><body>Hello":                          "Hello",
+		"<head><template><p>Hidden</p></template><p>Hello</p>":                   "Hello",
+		"<p>Hello</p><head><p>again</p>":                                         "Hello\nagain",
+		"<head>Hello":                                                            "Hello",
+	} {
+		if got, _ := bodyText(doc, true); got != want {
+			t.Errorf("%s: %q, want %q", doc, got, want)
+		}
 	}
 }
