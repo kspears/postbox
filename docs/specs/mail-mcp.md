@@ -406,10 +406,9 @@ and `body`.
   (`<script/>`, `<style/>`, `<title/>`, `<noscript/>` and the rest of the tokenizer's list) is
   read as a start tag, as the tokenizer and a browser read it, in the head and in the body: the
   raw text after it, to its end tag, is never shown (main showed `var x=1` from
-  `<script/>var x=1</script>`, and lost the text after a later end tag of the same kind), and a
-  head stays open through it (fixtures 33 and 34). After a self-closed `<title/>` with no end tag
-  a browser reads the rest of the document as the title, and the server shows nothing. The same conversion makes
-  `save_draft`'s quote. `snippet` is
+  `<script/>var x=1</script>`), and a head stays open through it (fixtures 33 and 34). After a
+  self-closed `<title/>` with no end tag a browser reads the rest of the document as the title,
+  and the server shows nothing. The same conversion makes `save_draft`'s quote. `snippet` is
   Postbox's own. Remote content is never fetched.
 - A conversation of more than 100 messages in its folder is read as the folder's newest 100
   by arrival: one fetch reads the arrival time of every message of the thread, and only the
