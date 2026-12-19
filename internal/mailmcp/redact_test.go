@@ -563,7 +563,7 @@ func checkStripped(t *testing.T, in string) {
 			continue
 		}
 		first, _ = stripQuoted(first)
-		if more := shownMore(got, first); len(more) > 0 {
+		if more := shownMoreStripped(got, first); len(more) > 0 {
 			t.Errorf("%q (cut %v):\n got   %q\n first %q\n shows %v", in, cut, got, first, more)
 		}
 		if cut {
@@ -571,11 +571,41 @@ func checkStripped(t *testing.T, in string) {
 		}
 		stripped, _ := stripQuoted(in)
 		ref := mainRedact(stripped)
-		if more := shownMore(got, ref); len(more) > 0 {
+		if more := shownMoreStripped(got, ref); len(more) > 0 {
 			t.Errorf("%q:\n got  %q\n main %q\n shows %v", in, got, ref, more)
 		}
 	}
 }
+
+// shownMoreStripped is shownMore for a stripped reply, whose digit runs hidden by the stripped
+// text's redaction become [code] wherever they stand, inside a word too: "A1111" becomes
+// "A[code]", which shows the run "A" alone. A run glued to such a mark is not counted when the
+// other text shows it as the start or end of a longer run, of which it is a part.
+func shownMoreStripped(got, ref string) []string {
+	more := shownMore(got, ref)
+	if len(more) == 0 {
+		return nil
+	}
+	before := map[string]bool{}
+	for _, m := range reBeforeMark.FindAllStringSubmatch(got, -1) {
+		before[m[1]] = true
+	}
+	after := map[string]bool{}
+	for _, m := range reAfterMark.FindAllStringSubmatch(got, -1) {
+		after[m[1]] = true
+	}
+	runs := reWord.FindAllString(markWords.Replace(ref), -1)
+	return slices.DeleteFunc(more, func(w string) bool {
+		return slices.ContainsFunc(runs, func(r string) bool {
+			return len(r) > len(w) && (before[w] && strings.HasPrefix(r, w) || after[w] && strings.HasSuffix(r, w))
+		})
+	})
+}
+
+var (
+	reBeforeMark = regexp.MustCompile(`([\p{L}\p{N}]+)\[code\]`)
+	reAfterMark  = regexp.MustCompile(`\[code\]([\p{L}\p{N}]+)`)
+)
 
 var strippedSeeds = []string{
 	"Your code:\n> " + strings.Repeat("quoted words ", 5) + "\n482913",
@@ -594,6 +624,8 @@ var strippedSeeds = []string{
 	// A link mark shortened the text the code rule measured.
 	"Code http://000000A0\"000000A000@0000000A0000 0000",
 	"Code http://000000A0\"000000A000@0000000A0000 0000\n> quoted",
+	// A run hidden inside a word splits it: "A[code]" shows "A", which "A1111" showed.
+	"A1111 1111\n>\nOTP",
 }
 
 // Here it is 482913 above a quoted "login code" reads [code]: the quote's words count for the
@@ -723,7 +755,7 @@ func TestRedactAfterStripGenerated(t *testing.T) {
 				}
 				stripped, _ := stripQuoted(in)
 				ref := mainRedact(stripped)
-				if more := slices.Concat(shownMore(got, first), shownMore(got, ref)); len(more) > 0 {
+				if more := slices.Concat(shownMoreStripped(got, first), shownMoreStripped(got, ref)); len(more) > 0 {
 					t.Errorf("%q:\n got   %q\n first %q\n main  %q\n shows %v", in, got, first, ref, more)
 					return
 				}
