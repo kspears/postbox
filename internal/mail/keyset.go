@@ -190,8 +190,9 @@ func newestHits(uids []imap.UID) replyResult {
 // by one that finds thousands, a search that finds more than that is split in halves, and the
 // hits are chosen from the smallest results first; of a result too large to read whole, its
 // newest. The hits chosen are read newest first, and with most above 0 the reading stops once
-// most replies are found, so those are the newest of the hits chosen. An older reply, in a
-// thread whose own ids match more than maxReplyHits other messages, is not found. Fields longer
+// most replies are found, so those are the newest of the hits chosen. The cap is the call's,
+// shared by every result: a reply that is not among the hits chosen is not found, so a result
+// taken first can leave a later one only its newest hits. Fields longer
 // than replyFieldBytes are read to that length, which can leave out an id after a very long
 // References. Searches carry the ids in batches (see idBatches); an id too long to be real is
 // answered by none. A missing folder answers none.

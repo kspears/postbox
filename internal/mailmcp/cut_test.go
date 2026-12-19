@@ -163,15 +163,20 @@ func TestCutIsData(t *testing.T) {
 }
 
 // A body is redacted before its quotes are taken out: a quote's words count for the reply's
-// numbers, and the cut's handling trims inside the quoted history, so a reply above a quote that
-// reaches the cut comes back whole. When the reply's own text reaches the cut, the cut's
-// handling applies to it.
+// numbers, and the cut's handling trims inside the quoted history, so a reply above a quote
+// longer than cutReach that reaches the cut comes back whole. A shorter quote leaves the trim in
+// the attribution or the reply. When the reply's own text reaches the cut, the cut's handling
+// applies to it.
 func TestCutReplyAboveQuote(t *testing.T) {
 	body := "Sounds good, see you at 3.\n\nOn Mon, Jan 5, 2026 at 9:00 AM Bob <bob@example.test> wrote:\n> " + strings.Repeat("old text ", 30)
 	cut := job{Source: body, Strip: true, Redact: true, Cut: true}.run()
 	whole := job{Source: body, Strip: true, Redact: true}.run()
 	if cut.Text != whole.Text || cut.Text != "Sounds good, see you at 3.\n\n"+quoteOmitted {
 		t.Errorf("cut %q, whole %q", cut.Text, whole.Text)
+	}
+	short := "Thanks, let's go ahead and schedule it for Tuesday.\n\nOn Mon, Jan 5, 2026 at 9:00 AM Bob <bob@example.test> wrote:\n> " + strings.Repeat("q", 150)
+	if r := (job{Source: short, Strip: true, Redact: true, Cut: true}).run(); r.Text != "Thanks, let's go ahead and schedule it for Tuesday.\n\nOn Mon, Jan 5, 2026 a" || r.Quote {
+		t.Errorf("short quote: %q, quote %v", r.Text, r.Quote)
 	}
 	outlook := "Thanks!\n\nFrom: Bob\nSent: Monday\nSubject: Re: plan\n\n" + strings.Repeat("old text ", 30)
 	if r := (job{Source: outlook, Strip: true, Redact: true, Cut: true}).run(); r.Text != "Thanks!" {

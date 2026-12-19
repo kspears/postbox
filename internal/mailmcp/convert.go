@@ -80,7 +80,8 @@ func (j job) run() result {
 	var r result
 	r.Text, r.Cut = bodyText(j.Source, j.HTML)
 	// Redacting first lets a quote's words count for the reply's numbers, and the cut's end,
-	// trimmed by redactCut, falls in the quoted history when that ends the text.
+	// trimmed by redactCut, falls in the quoted history when a quote longer than cutReach ends
+	// the text; a shorter one leaves the trim in the reply.
 	if j.Redact {
 		r.Text = redactCut(r.Text, j.Cut || r.Cut)
 	}

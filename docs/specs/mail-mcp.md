@@ -448,12 +448,14 @@ and `body`.
   ids, which always runs. The hits are chosen from the smallest results first; of a result too
   large to read whole, its newest 1,000 (only those, and its count, are kept). The hits chosen
   are read newest first, and a limited read stops once it has its 100 replies, so the replies
-  kept are the newest, by uid, of the hits chosen. What this costs: a reply in a thread whose
-  own ids match more than 1,000 other Sent messages is found only when it is among the newest
-  1,000 of them, and an id after 16 KiB of `References` is not seen. The server logs once when
-  a hit is left unread. With 5,000 Sent messages matching a stranger's `<com@[com]>`, at 0.5
+  kept are the newest, by uid, of the hits chosen. What this costs: the 1,000 hits are a call's, shared by every
+  result, so a reply is found only when it is among the hits chosen: a result taken first that
+  finds 900 leaves a result of 950 only its newest 100, and a thread whose own ids match more
+  than 1,000 other Sent messages has at most its newest 1,000 read. An id after 16 KiB of
+  `References` is not seen. The server logs once when a hit is never chosen because of the
+  cap, not when a limited read stops early. With 5,000 Sent messages matching a stranger's `<com@[com]>`, at 0.5
   CPU, over two sets of measurements, `list_conversations` took 0.10 to 0.21 s (0.09 to 0.20 s
-  of dovecot processor time) and `read_conversation` 0.10 to 0.11 s; origin/main's list took
+  of dovecot processor time) and `read_conversation` 0.10 to 0.12 s; origin/main's list took
   0.17 to 0.26 s (8.2 s once, on the first call of a run) and its read 9.0 to 10.8 s. The
   genuine reply of another conversation on the page was still found. With 5,000 hits of 4 KiB
   `References` each, reading every hit would have taken 0.95 s; reading 1,000 took 0.15 to
@@ -480,7 +482,9 @@ and `body`.
   there when the message has text of its own above it. Such a message carries
   `quote_omitted: true`; reading it alone with `uid` gives the whole body. The oldest message
   keeps its quote, which may be all there is of an earlier message. A body is redacted before
-  its quotes are taken out, so a code word in the quote still hides the reply's code above it.
+  its quotes are taken out, so a code word in the quote still hides the reply's code above it
+  when it stands within the code rule's 40 characters (a quote straight below the code); an
+  ordinary "On … wrote:" line between them usually puts it further, and the code is shown.
 - One body is cut at 4,000 characters with `truncated: true`; `uid` and `offset` read on.
 - The server reads at most 512 KiB of a message's body part, as sent and once decoded, far
   under Postbox's 4 MiB: turning HTML into text holds about a hundred times its size in memory
@@ -644,8 +648,12 @@ Text keeps its own space characters. The rules:
   the cut, and the snippet read of 544 characters (160 and twice 192) usually leaves 160 to show.
   A body is redacted, cut handling included, before its quotes are taken out, so where a
   reply's quote reached the cut and was taken out (a trailing quote, or everything after an
-  Outlook-style header), what the cut dropped went with the quote and the reply above it is
-  shown whole; where the reply's own text reaches the cut, the cut's handling applies to it.
+  Outlook-style header), what the cut dropped went with the quote, and the reply above it is
+  shown whole when that quote is longer than the 192 bytes the trim can take. A shorter
+  trailing quote leaves the trim in the attribution line or the reply itself (with a 150-byte
+  quote, the reply ends `…for Tuesday.` and then a cut `On Mon, Jan 5, 2026 a`, with no
+  `quote_omitted`; a body under 192 bytes keeps nothing). Where the reply's own text reaches
+  the cut, the cut's handling applies to it.
   A mark between a code and its code word can bring the word within reach from further away,
   and both redactions then agree on showing a code whose word is past the cut. A sender can
   build each of these, as origin/main's rules are written (origin/main had no handling of cut
