@@ -487,7 +487,9 @@ and `body`.
   and ends in "[The rest of this message could not be decoded.]". Both are marked `body_cut`;
   when several apply, the line names the one that cuts the text first. Webmail shows such
   bodies as before, apart from its quote of a body past the work budget, which ends in
-  "[The rest of this message is too complex to show as text.]".
+  "[The rest of this message is too complex to show as text.]", and the plain-text part it
+  makes for rich mail it sends, which past the budget is cut and ends in the same line while
+  the HTML part goes whole (postbox.md records it).
 - Bodies are fetched one at a time and turned into text once the connection is back in the
   pool, so a slow body never holds one of a mailbox's two connections. At most two bodies are
   turned into text at once across the server, at most one of them for any one mailbox; a call
@@ -1207,8 +1209,9 @@ Live, by hand, after the deploy:
    that a task can run with the two mail connectors and no web access.
 4. **Known limit: slow structures in a conversation list.** Accepted for now by Kevin on
    2026-12-18. Listing a page of conversations that each end in a message with an attached
-   message carrying about 100 KB of bare-comma headers costs 16 to 18 s of the server's
-   processor for one `list_conversations` call alone (about 30 s when four run at once), because the mail server returns about 13 MB of
+   message carrying about 100 KB of bare-comma headers takes 18.8 s for one
+   `list_conversations` call alone at the production half processor, 9.3 s of it processor
+   time (about 30 s when four run at once), because the mail server returns about 13 MB of
    structure for each such message. Memory stays bounded and other mailboxes keep answering, more slowly (at worst 3.4 s
    in a mix of two hostile mailboxes and ordinary ones), while the hostile mailboxes'
    simultaneous calls time out, both of them in that mix. A time limit on reading structures is a
@@ -1229,7 +1232,7 @@ Live, by hand, after the deploy:
 | `cmd/postbox-mcp/` | New. |
 | `internal/mcp/` (name is the implementer's) | New: tools, sign-in and throttle, configuration, the log, the summary, unsubscribe. |
 | `internal/mail/` | Extended: read and set keywords and report them in listings; fetch the unsubscribe, signature and authentication headers; report whether a folder accepts `\Deleted` and keywords; report where a moved message went; a pool keyed by address and password; a login that sends its own program name and a made-up address per mailbox in place of the caller's; `replied`; paging that survives moves; a body source read up to a limit, with the header fields a reply needs and without attachments, reporting a broken transfer encoding; header fields for the list and conversations read in batches, from ENVELOPE only for headers up to 32 KiB; a conversation read limited to its newest messages; reply searches that leave out Message-IDs too long to be real and name fewer at a time, and keep a hit only when its In-Reply-To or References, read by the bounded header path, names one exactly; replied found the same way from In-Reply-To; a limited read keeps a Sent reply beside a folder message with the same Message-ID; a pool setting for longer snippets, which then also mark a fetch that stopped short. Postbox's behaviour is unchanged for headers up to 32 KiB, except that its list names a conversation by a message still there after one is expunged during the listing, and its reply search skips Message-IDs over 984 characters and shows only Sent messages that name one of the conversation's exactly. |
-| `internal/compose/` | Used as is (`Parse`, `Respond`, `Build`, `HTMLToText`), with hidden-text removal added where it is needed, `ParseHeader` for a reply read without its body, and HTML to text made linear for webmail too: numbered lists, quotes written at most 10 deep, and link text. A work budget on turning HTML into text, which webmail's quotes get too: a quote of a body past it ends in a line saying so. |
+| `internal/compose/` | Used as is (`Parse`, `Respond`, `Build`, `HTMLToText`), with hidden-text removal added where it is needed, `ParseHeader` for a reply read without its body, and HTML to text made linear for webmail too: numbered lists, quotes written at most 10 deep, and link text. A work budget on turning HTML into text, which webmail's quotes and the plain-text part of the rich mail it sends get too: past it the quote or plain-text part ends in a line saying so. |
 | `internal/api/` | The conversation view asks `mail` for every message of a conversation (a limit of 0), as before; nothing else. |
 | `internal/auth/`, `internal/store/`, `internal/config/` | Left alone. |
 | `Dockerfile` | Builds and ships the second program, on Go 1.27.5. |
@@ -1237,7 +1240,7 @@ Live, by hand, after the deploy:
 | `deploy/ci/compose.yaml`, `deploy/ci/test.sh`, `deploy/ci/accounts.sh` | A `postbox-mcp` service, an HTTPS unsubscribe listener, and the steps for criteria 1 to 25; the Postbox and `postbox-mcp` containers run at a production container's limits (0.5 CPU, 256 MiB, read-only, no capabilities); a mailbox for the heavy-mail tests. |
 | `justfile` | `build` builds both programs. |
 | `README.md` | A section for the server: connecting, the tools, the limits and who enforces them, the mail app Trash setting, the example cleanup prompt. |
-| `docs/specs/postbox.md` | The "One Go binary" constraint amended; the work budget on webmail's quotes recorded, with its missing conversion helper as an open question. |
+| `docs/specs/postbox.md` | The "One Go binary" constraint amended; the work budget on webmail's quotes and on the plain-text part of the rich mail it sends recorded, with its missing conversion helper as an open question; whether webmail should keep a Sent reply beside a folder message with its Message-ID, as an open question. |
 
 `kspears/iac`:
 
