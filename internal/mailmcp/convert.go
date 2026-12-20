@@ -29,8 +29,8 @@ import (
 // before 20,000 paragraphs, which needs 64 MiB and no more: the helper is for what the budget
 // misses, not a second, tighter budget. The hidden-attribute rewrite (unhideAttribute) parses
 // the whole body before the budget applies, so a crafted body with the word hidden can pass
-// the limit there; it then fails, as the spec's known limits record. Two such children and the server at its worst fit the
-// container's 256 MiB (docs/specs/mail-mcp.md).
+// the limit there; it then fails, as the spec's known limits record. Two such children and the
+// server at its worst fit the container's 256 MiB (docs/specs/mail-mcp.md).
 var (
 	convertTimeout  = 10 * time.Second
 	childMaxHeap    = 64 << 20
