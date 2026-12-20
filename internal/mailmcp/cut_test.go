@@ -2,6 +2,8 @@ package mailmcp
 
 import (
 	"math/rand/v2"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -126,6 +128,18 @@ func TestRedactCut(t *testing.T) {
 	if got := redactCut("code 1234 5678 9012 3456"+strings.Repeat(" ", cutReach-3), true); strings.Contains(got, "[") || strings.Contains(got, "123") {
 		t.Errorf("mark at the end: %q", got)
 	}
+	// Short cut text keeps its plain words: no rule hides them, and nothing after them can.
+	for in, want := range map[string]string{
+		"Your weekly digest is here":             "Your weekly digest is here…",
+		"Your code is 482913":                    "Your code is…",
+		"Thanks!\n" + quoteOmitted + "\nSee you": "Thanks!\n" + quoteOmitted + "\nSee you…",
+		"Visit https://x.test/a":                 "Visit…",
+		"Totals [card ••1111] then":              "Totals…",
+	} {
+		if got := snippetOut(in, true); got != want {
+			t.Errorf("short cut snippet %q: %q, want %q", in, got, want)
+		}
+	}
 	// Mail that opens with a long link keeps the words before it.
 	view := "View this email in your browser: https://email.example.test/view/" + strings.Repeat("a1b2c3d4e5", 80)
 	if got := snippetOut(view[:snippetRead], true); got != "View this email in your browser:…" {
@@ -162,14 +176,15 @@ func TestCutIsData(t *testing.T) {
 	}
 }
 
-// A reply above a quote that reaches the cut comes back whole: the cut's end went with the
-// quote, however short the quote. When the reply's own text reaches the cut, the cut's handling
-// applies to it.
+// A reply above an Outlook-style block that reaches the cut comes back whole: everything from
+// the block on goes, the cut's end with it. Above a ">" quote the cut's handling applies, as the
+// reply can go on after the quote: what stays is the start the rest could not change, and the
+// plain run after it.
 func TestCutReplyAboveQuote(t *testing.T) {
 	body := "Sounds good, see you at 3.\n\nOn Mon, Jan 5, 2026 at 9:00 AM Bob <bob@example.test> wrote:\n> " + strings.Repeat("old text ", 30)
 	cut := job{Source: body, Strip: true, Redact: true, Cut: true}.run()
 	whole := job{Source: body, Strip: true, Redact: true}.run()
-	if cut.Text != whole.Text || cut.Text != "Sounds good, see you at 3.\n\n"+quoteOmitted {
+	if whole.Text != "Sounds good, see you at 3.\n\n"+quoteOmitted || cut.Text != "Sounds good, see you at" {
 		t.Errorf("cut %q, whole %q", cut.Text, whole.Text)
 	}
 	short := "Thanks, let's go ahead and schedule it for Tuesday.\n\nOn Mon, Jan 5, 2026 at 9:00 AM Bob <bob@example.test> wrote:\n> " + strings.Repeat("q", 150)
@@ -189,6 +204,17 @@ func TestCutReplyAboveQuote(t *testing.T) {
 	asked := "Here it is 482913\r\n\r\n> what's the login code they sent?\r\n> Did the bank text you?"
 	if r := (job{Source: asked, Strip: true, Redact: true}).run(); r.Text != "Here it is 482913\r\n\r\n"+quoteOmitted || !r.Quote {
 		t.Errorf("code word in the quote: %q", r.Text)
+	}
+	// The text goes on after the quote the cut fell in.
+	for _, src := range []string{"Ref 482913\n> earlier words here\nYour code, see above.", "Ref 482913\n> ok\nThat is your login code."} {
+		for _, at := range []int{strings.Index(src, "words"), strings.Index(src, "\nThat") + 1} {
+			if at <= 0 {
+				continue
+			}
+			if r := (job{Source: src[:at], Strip: true, Redact: true, Cut: true}).run(); strings.Contains(r.Text, "4829") {
+				t.Errorf("cut inside or after a quote: %q", r.Text)
+			}
+		}
 	}
 	// Stripping the quote brings the code word and the number together.
 	joined := "Your code:\n> " + strings.Repeat("quoted words ", 5) + "\n482913"
@@ -274,4 +300,97 @@ func TestClipDisplayCuts(t *testing.T) {
 	if got := clip(strings.Repeat("b", maxName-2)+"  c", maxName); got != strings.Repeat("b", maxName-2)+cutMark {
 		t.Errorf("name: %q", got)
 	}
+}
+
+// digitRunsShownMore returns the runs of ASCII digits that got shows more times than ref does,
+// marks' last fours aside. A run at the very end of got, which the cut may have split, counts as
+// shown in ref when ref shows a run that starts with it.
+func digitRunsShownMore(got, ref string) []string {
+	got, ref = markWords.Replace(got), markWords.Replace(ref)
+	runs := func(s string) map[string]int {
+		n := map[string]int{}
+		for _, r := range reDigitRun.FindAllString(s, -1) {
+			n[r]++
+		}
+		return n
+	}
+	g, r := runs(got), runs(ref)
+	tail := ""
+	if m := reDigitRun.FindAllStringIndex(got, -1); len(m) > 0 && m[len(m)-1][1] == len(got) {
+		tail = got[m[len(m)-1][0]:]
+	}
+	var more []string
+	for w, c := range g {
+		if c <= r[w] {
+			continue
+		}
+		if w == tail && c == r[w]+1 && slices.ContainsFunc(reDigitRun.FindAllString(ref, -1), func(v string) bool { return strings.HasPrefix(v, w) }) {
+			continue
+		}
+		more = append(more, w)
+	}
+	return more
+}
+
+var reDigitRun = regexp.MustCompile(`[0-9]+`)
+
+// checkCut fails when the redaction of text cut before more shows a run of digits that
+// origin/main's redaction of the whole text hides.
+func checkCut(t *testing.T, text, more string) {
+	t.Helper()
+	got, ref := redactCut(text, true), mainRedact(text+more)
+	if shown := digitRunsShownMore(got, ref); len(shown) > 0 {
+		t.Errorf("%q cut before %q:\n got  %q\n main %q\n shows %v", text, more, got, ref, shown)
+	}
+}
+
+// cutSeeds are texts and what followed their cut: a link or a date whose fraction runs past the
+// cut, which step 1 shortens, between a number and its code word; long numbers; and the plain
+// runs that redactCut keeps after the part both redactions agree on.
+var cutSeeds = [][2]string{
+	{"Ref 482913 https://x.test/r?" + strings.Repeat("a", 600), " is the login code"},
+	{"Ref 482913 https://x.test/r?" + strings.Repeat("a", 600) + " is", " the login code"},
+	{"Ref 482913 2026-12-11 07:15:37." + strings.Repeat("1", 300), " is the login code"},
+	{"Ref 482913 2026-12-11 07:15:37." + strings.Repeat("1", 300) + " ", "is the login code"},
+	{"Ref 482913," + strings.Repeat(strings.Repeat("1\u3000", 22)+"1,", 3), "code above"},
+	{"Ref 482913 " + strings.Repeat("212-67-4038 ", 20), "code"},
+	{"Your weekly digest is here", ""},
+	{"Your weekly digest is here 4829", "13 is the code"},
+	{"Here it is\n" + quoteOmitted + "\nand 4829", "13 code"},
+	{"See https://x.test/a/b c", "ode 482913"},
+	{"Ref 482913\n> ok\n", "That is your login code."},
+}
+
+func TestRedactCutAgainstMain(t *testing.T) {
+	for _, s := range cutSeeds {
+		checkCut(t, s[0], s[1])
+	}
+	r := rand.New(rand.NewPCG(23, 29))
+	pieces := []string{"Ref ", "482913", " ", "\u00a0", "\u3000", "https://x.test/r?", "a", "aaaaaaaaaaaaaaaaaaaa",
+		"2026-12-11", " 07:15:37.", "1111111111", " code", " is the login code", "\n> quoted\n", ",", ".", "-",
+		"4111 1111 1111 1111", "212-67-4038", "[code]", "words here ", "\uE000", "verification", "1234 567"}
+	for range 20_000 {
+		var b strings.Builder
+		for range 1 + r.IntN(30) {
+			b.WriteString(pieces[r.IntN(len(pieces))])
+		}
+		s := b.String()
+		at := r.IntN(len(s) + 1)
+		for at < len(s) && !utf8.RuneStart(s[at]) {
+			at++
+		}
+		checkCut(t, s[:at], s[at:])
+	}
+}
+
+func FuzzRedactCut(f *testing.F) {
+	for _, s := range cutSeeds {
+		f.Add(s[0], s[1])
+	}
+	f.Fuzz(func(t *testing.T, text, more string) {
+		if len(text)+len(more) > 16<<10 {
+			return
+		}
+		checkCut(t, text, more)
+	})
 }

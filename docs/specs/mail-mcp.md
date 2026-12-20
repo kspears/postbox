@@ -560,8 +560,9 @@ and `body`.
   first and the reply is redacted after, as origin/main does, so the redaction judges the
   reply as it is shown: a code word and a number that taking a quote out brings together
   (`Your code:`, a quoted line, then the number) hide the number, and a code word only the
-  quote holds does not hide the reply's number (open question 11). A cut that falls in a
-  quote ending the body goes with the quote.
+  quote holds does not hide the reply's number (open question 11). A cut that falls after an
+  Outlook-style header block goes with the block; after a `>` quote the cut's handling applies
+  (see below).
 - One body is cut at 4,000 characters with `truncated: true`; `uid` and `offset` read on.
 - The server reads at most 512 KiB of a message's body part, as sent and once decoded, far
   under Postbox's 4 MiB: turning HTML into text holds about a hundred times its size in memory
@@ -714,27 +715,30 @@ Text keeps its own space characters. The rules:
   its last word, and a mark the clip would split goes whole.
   A rule reads past a match to decide it (the code word after a number; the rest of a spaced
   card number), so the server keeps only what two redactions agree on: it redacts the cut text,
-  and the text without its last 192 bytes, and keeps what the two share from the start. From
-  that start it drops a link whose run reaches the end, from its `http` (a path segment or user
-  name cut short cannot be judged; nothing before the link goes with it), a mark cut short at
-  the end, and trailing white space, then marks the cut as that surface does (`…`, `[…]`, or the
-  body's last line). What the two agree on is exactly what the whole text's redaction shows
-  there when no mark lies between a number and the word that makes it a code, within 192 bytes
-  (192 is the code rules' reach with step 1's marks between, rounded up); then a body or name
-  cut this way loses about what its last 192 to 384 bytes redact to, plus a link that reaches
-  the cut, and the snippet read of 544 characters (160 and twice 192) usually leaves 160 to show.
-  In a conversation read, where a reply's quote reached the cut and is taken out (a trailing
-  quote, or everything after an Outlook-style header), what the cut dropped goes with the
-  quote, and the reply above it is shown whole, however short the quote. Where the reply's own
-  text reaches the cut, the cut's handling applies to it.
-  A mark between a code and its code word can bring the word within reach from further away,
-  and both redactions then agree on showing a code whose word is past the cut. A sender can
-  build each of these, as origin/main's rules are written (origin/main had no handling of cut
-  text at all): dates, each set aside as one character, whose time may end in any number of
-  fraction digits (and text holding U+E000 sets none aside); a long link query, which step 1
-  shortens to `?[…]`, or a token or user name it hides; and long numbers a rule marks
-  (`Ref 482913,` then three runs of 23 digits, each digit apart by U+3000, joined by commas,
-  shows `Ref 482913,[number]` when cut before `,code above`). Webmail's snippet is unchanged.
+  and the text without its last 192 bytes, and keeps what the two share from the start. The 192
+  bytes are counted with every link, date (its time and fraction included), long number and
+  SSN counted as nothing, since step 1 writes each as something shorter whatever its length (a
+  link's query as `?[…]`, a date as one character while the rules run), and a code word past
+  the cut could otherwise reach across one to a number before it; one of them that reaches the
+  cut counts from its start. After the shared start it keeps the plain run that follows: no rule
+  hides letters outside a link or reads digits it does not see, so the run goes on to the first
+  ASCII digit, link or `[` (but for the `> [quoted text omitted]` line). From there it drops a
+  link whose run reaches the end, from its `http` (a path segment or user name cut short cannot
+  be judged; nothing before the link goes with it), a mark cut short at the end, and trailing
+  white space, then marks the cut as that surface does (`…`, `[…]`, or the body's last line).
+  So a cut text never shows a run of digits that origin/main's redaction of the whole text
+  hides (a test over 20,000 assembled texts and a fuzz target check this, for any text and any
+  continuation); a short cut text such as a snippet whose read was mostly a style sheet keeps
+  its words (`Your weekly digest is here…`). A body or name cut this way loses about what its
+  last 192 to 384 bytes redact to, and more where links, dates or long numbers stand there,
+  plus a link that reaches the cut, and the snippet read of 544 characters (160 and twice 192)
+  usually leaves 160 to show.
+  In a conversation read, a reply above an Outlook-style header block that reaches the cut is
+  shown whole: everything from the block on goes, the cut's end with it. Above a `>` quote the
+  cut's handling applies, because the reply can go on after the quote, past the cut
+  (`Ref 482913`, a quoted line, then `That is your login code.` hides the number on origin/main,
+  which reads 4 MiB): the reply keeps what the rest could not change and the plain run after it.
+  Webmail's snippet is unchanged.
 - Known limits, as before this server's hardening: a run of 24 or more digits with no
   separator is not masked; digits glued to letters (`ID123456789`, `otp482913`) are not; a link
   glued straight after a letter, digit or `_` (`Reset_https://…?token=…`,

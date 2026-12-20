@@ -415,30 +415,60 @@ func looksLikeToken(seg string) bool {
 	return letters > 0 && (digits >= 3 || !separated && upper*4 >= letters && lower*4 >= letters)
 }
 
-// cutReach is how far before the cut redactCut makes its second redaction. redactCut keeps
-// what the redaction of the whole cut text and of the text without its last cutReach bytes
-// agree on from the start; nothing guarantees that agreement means what followed the cut could
-// not have changed it. It does when no mark lies between a number and the word that makes it a
-// code, within cutReach: the code rules read a code of up to 11 bytes, codeWindow (40) bytes
-// of step 1's output after it and a code word of up to 12 bytes, and step 1's marks are shorter
-// than what they replace by at most 45 to 19 ("[number ••1234]" for 23 digits and 22 spaces),
-// which with a step 1 code mark decided up to 53 bytes on, and a rune for glued, comes to 175,
-// rounded up to 192. A card, account or SSN run reaches 89 bytes and a rune.
-//
-// Where a mark does lie between a code and its word, the word can stand within codeWindow of
-// the code from further away than cutReach, and both redactions can agree on showing a code
-// whose word is past the cut. Each of these can be built by a sender (origin/main had no
-// handling of cut text at all):
-//
-//   - a date, set aside as one placeholder character before the number rules run, whose time
-//     may end in any number of fraction digits; text already holding the placeholder (U+E000)
-//     sets no date aside at all.
-//   - a link query, which step 1 turns into "?[…]" whatever its length; a token or user name
-//     step 1 hides.
-//   - long numbers a rule marks: "Ref 482913," then three runs of 23 digits, each digit apart
-//     by U+3000, joined by commas, then ",code above", shows "Ref 482913,[number]" when cut
-//     before the word.
+// cutReach is how far before the cut redactCut makes its second redaction, counted over the
+// text with every span step 1 shortens to a fixed mark counted as nothing (see reachStart).
+// redactCut keeps what the redaction of the whole cut text and of the text before that point
+// agree on from the start. The code rules read a code of up to 11 bytes, codeWindow (40) bytes
+// of step 1's output after it and a code word of up to 12 bytes, and a step 1 code mark decided
+// up to 53 bytes on, and a rune for glued: 175, rounded up to 192. A card, account or SSN run
+// reaches 89 bytes and a rune. Links, dates, long numbers and SSNs, which step 1 writes as
+// something shorter than their text whatever their length (a link's query as "?[…]", a date as
+// one placeholder character, 45 bytes of digits as "[number ••1234]"), count as nothing, so a
+// code word past the cut cannot reach across them to a number the second redaction decided.
 const cutReach = 192
+
+// shortened are the patterns of what step 1 or step 2 can write shorter than its text: links,
+// dates, long numbers and SSNs. reachStart counts their spans as nothing.
+var shortened = []*regexp.Regexp{reURL, mainRules.date, spaceRules.date, mainRules.digits, spaceRules.digits, reSSN}
+
+// reachStart is where redactCut's second redaction ends: the rune start cutReach bytes before
+// the end of text, with the spans of shortened counted as nothing. A span that reaches the end
+// may go on past the cut, so the end is taken to be its start.
+func reachStart(text string) int {
+	var spans [][]int
+	for _, re := range shortened {
+		spans = append(spans, re.FindAllStringIndex(text, -1)...)
+	}
+	slices.SortFunc(spans, func(a, b []int) int { return a[0] - b[0] })
+	// Merge them, so each byte is in at most one.
+	var merged [][]int
+	for _, sp := range spans {
+		if n := len(merged); n > 0 && sp[0] <= merged[n-1][1] {
+			merged[n-1][1] = max(merged[n-1][1], sp[1])
+			continue
+		}
+		merged = append(merged, []int{sp[0], sp[1]})
+	}
+	end := len(text)
+	if n := len(merged); n > 0 && merged[n-1][1] == end {
+		end = merged[n-1][0]
+		merged = merged[:n-1]
+	}
+	pos, counted := end, 0
+	for pos > 0 && counted < cutReach {
+		if n := len(merged); n > 0 && merged[n-1][1] == pos {
+			pos = merged[n-1][0]
+			merged = merged[:n-1]
+			continue
+		}
+		pos--
+		counted++
+	}
+	for pos > 0 && !utf8.RuneStart(text[pos]) {
+		pos--
+	}
+	return pos
+}
 
 // longestMark is the length in bytes of the longest mark redaction writes, "[number ••1234]".
 const longestMark = len("[number ••1234]")
@@ -457,11 +487,12 @@ func dropMarkCut(s string) string {
 // of a link, so redactCut keeps only the start of the redaction that what followed could not
 // change. The caller marks the cut.
 //
-// The whole text's redaction decides everything before its last cutReach bytes as the longer
-// text's would. To find where that part ends in it without mapping offsets, the text without its
-// last cutReach bytes is redacted too, and only what the two redactions share from the start is
-// kept: where they first differ, a decision could have gone either way, and nothing after it is
-// kept. Then, from that start:
+// The whole text's redaction decides everything before reachStart as the longer text's would.
+// To find where that part ends in it without mapping offsets, the text before reachStart is
+// redacted too, and what the two redactions share from the start is kept: where they first
+// differ, a decision could have gone either way. After it, the plain run that follows is kept
+// too (see plainRun): no rule hides its characters, and they hold no digits a rule could hide.
+// Then, from that start:
 //
 //   - a link whose run reaches the end goes, from its http: a path segment or user name cut short
 //     cannot be judged. Nothing before the link goes with it.
@@ -473,11 +504,7 @@ func redactCut(text string, cut bool) string {
 	if !cut {
 		return s
 	}
-	n := max(0, len(text)-cutReach)
-	for n > 0 && !utf8.RuneStart(text[n]) {
-		n--
-	}
-	s2 := redact(text[:n])
+	s2 := redact(text[:reachStart(text)])
 	k := 0
 	for k < len(s) && k < len(s2) && s[k] == s2[k] {
 		k++
@@ -485,7 +512,7 @@ func redactCut(text string, cut bool) string {
 	for k > 0 && k < len(s) && !utf8.RuneStart(s[k]) {
 		k--
 	}
-	s = dropMarkCut(s[:k])
+	s = dropMarkCut(s[:k+plainRun(s[k:])])
 	last := 0
 	for _, st := range reLink.FindAllStringIndex(s, -1) {
 		if st[0] < last {
@@ -499,4 +526,31 @@ func redactCut(text string, cut bool) string {
 		last = st[0] + len(run)
 	}
 	return strings.TrimRightFunc(s, unicode.IsSpace)
+}
+
+// plainRun is the length of the start of s, redacted text past where a cut text's two redactions
+// agree, that no rule can change whatever follows: it ends at the first ASCII digit (the rules
+// read only those), at a link's start (reLink: only a link's letters are ever hidden, as a token,
+// a user name or a query), and at "[", which starts a mark, but for the line quoteOmitted, which
+// stripQuoted writes. Code words in it hide nothing, as no digits follow them in it.
+func plainRun(s string) int {
+	link := len(s)
+	if m := reLink.FindStringIndex(s); m != nil {
+		link = m[0]
+	}
+	i := 0
+	for i < link {
+		switch {
+		case isDigit(s[i]):
+			return i
+		case s[i] == '[':
+			if !strings.HasPrefix(s[i:], quoteOmitted[2:]) || i < 2 || s[i-2:i] != "> " {
+				return i
+			}
+			i += len(quoteOmitted) - 2
+		default:
+			i++
+		}
+	}
+	return min(i, link)
 }

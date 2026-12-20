@@ -81,9 +81,11 @@ func (j job) run() result {
 	r.Text, r.Cut = bodyText(j.Source, j.HTML)
 	cut := j.Cut || r.Cut
 	if j.Strip {
-		// The quote that ends a reply goes whole, so the reply above it ends where it was
-		// written, and the cut's end, if any, went with the quote.
-		cut = cut && !endsInQuote(r.Text)
+		// Everything from an Outlook-style block on goes, so the reply above it ends where it
+		// was written, and the cut's end, if any, went with the block. A ">" quote is not
+		// enough: the reply can go on after it, past the cut, and that text counts for the
+		// reply's numbers.
+		cut = cut && !endsInOutlookQuote(r.Text)
 		r.Text, r.Quote = stripQuoted(r.Text)
 	}
 	if j.Redact {
