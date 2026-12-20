@@ -729,9 +729,19 @@ Text keeps its own space characters. The rules:
   link whose run reaches the end, from its `http` (a path segment or user name cut short cannot
   be judged; nothing before the link goes with it), a mark cut short at the end, and trailing
   white space, then marks the cut as that surface does (`…`, `[…]`, or the body's last line).
-  So a cut text never shows a run of digits that origin/main's redaction of the whole text
-  hides (a test over 20,000 assembled texts and a fuzz target check this, for any text and any
-  continuation); a short cut text such as a snippet whose read was mostly a style sheet keeps
+  So a cut text shows no run of digits that origin/main's redaction of the whole text hides,
+  with one exception a sender can build: origin/main sets no date aside in text that holds
+  U+E000 anywhere, so when only what follows the cut holds it, origin/main masks a date with
+  its time as a long number (`2026-12-11 07:15:37` becomes `[number ••1107]:15:37`) and with it
+  a number a space or dash joins to the date (`Ref 482913 2026-12-11 07:15:37`), and the cut
+  text, which sets its dates aside, shows them. A card, SSN, long number or code by its word
+  stays masked, though where origin/main's mark runs on into a date its last four come from the
+  date (`[card ••6467] 2026-12-11` in the cut text, `[number ••2612]-11` on origin/main).
+  Reading U+E000 in the cut text's place would end every cut text at its first date and time,
+  so this stays a known limit. Tests over 100,000 structured texts (a number, a bridge of long
+  links, tokens, dates, long digit runs, SSNs, quoted lines and multi-byte runs, a cut in or
+  after it, then a code word) and a fuzz target check the rest, for any text and any
+  continuation without U+E000; a short cut text such as a snippet whose read was mostly a style sheet keeps
   its words (`Your weekly digest is here…`). A body or name cut this way loses about what its
   last 192 to 384 bytes redact to, and more where links, dates or long numbers stand there,
   plus a link that reaches the cut, and the snippet read of 544 characters (160 and twice 192)

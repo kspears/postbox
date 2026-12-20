@@ -383,12 +383,108 @@ func TestRedactCutAgainstMain(t *testing.T) {
 	}
 }
 
+// A number, then a bridge of what the rules shorten, skip or join (long links, user names and
+// token paths, dates with long fractions, long digit runs, SSNs, words, quoted lines, brackets,
+// multi-byte runs), a cut inside or after the bridge, more bridge, a code word and sometimes
+// another number. Most of each text lies before the reach, so this checks what redactCut keeps
+// from the agreed part, not only the plain run. U+E000 is left out: see cutReach.
+func TestRedactCutBridge(t *testing.T) {
+	r := rand.New(rand.NewPCG(1803, 19))
+	many := func(s string, lo, hi int) string { return strings.Repeat(s, lo+r.IntN(hi-lo+1)) }
+	numbers := []string{"482913", "4829", "48291357", "4 8 2 9 1 3", "482-913", "G-482913", "482913.",
+		"4539 1488 0343 6467", "212-67-4038", "12345678901"}
+	words := []string{" is the login code", " code", " verification", "\nYour OTP", " pin", " one-time", " 2fa", ""}
+	bridge := func() string {
+		switch r.IntN(13) {
+		case 0:
+			return " https://x.test/r?" + many("a", 1, 700)
+		case 1:
+			return " https://u" + many("s", 1, 300) + ":pw@h.test/p"
+		case 2:
+			return " https://h.test/" + many("aB3dE9", 1, 100) + "/x"
+		case 3:
+			return " 2026-12-11 07:15:37." + many("1", 1, 700)
+		case 4:
+			return " 2026-12-11"
+		case 5:
+			return " " + many("7", 20, 60)
+		case 6:
+			return " " + many("7\u3000", 20, 40)
+		case 7:
+			return " 212-67-4038"
+		case 8:
+			return " " + many("w", 1, 60)
+		case 9:
+			return "\n> quoted " + many("q", 0, 50) + "\n"
+		case 10:
+			return " [" + many("x", 0, 5) + "]"
+		case 11:
+			return many("é", 1, 80)
+		default:
+			return []string{" ", ",", ".", "\n", "\u00a0", " - ", " (", ") "}[r.IntN(8)]
+		}
+	}
+	for range 100_000 {
+		var before, after strings.Builder
+		if r.IntN(2) == 0 {
+			before.WriteString("Ref ")
+		}
+		if r.IntN(6) == 0 {
+			before.WriteString(words[r.IntN(len(words))] + " ")
+		}
+		before.WriteString(numbers[r.IntN(len(numbers))])
+		for range r.IntN(6) {
+			before.WriteString(bridge())
+		}
+		for range r.IntN(3) {
+			after.WriteString(bridge())
+		}
+		after.WriteString(words[r.IntN(len(words))])
+		if r.IntN(3) == 0 {
+			after.WriteString(" " + numbers[r.IntN(len(numbers))] + bridge())
+		}
+		whole, at := before.String()+after.String(), before.Len()
+		if r.IntN(2) == 0 { // inside the bridge's last piece
+			at -= r.IntN(min(at, 40) + 1)
+		}
+		for at < len(whole) && !utf8.RuneStart(whole[at]) {
+			at++
+		}
+		checkCut(t, whole[:at], whole[at:])
+		if t.Failed() {
+			t.FailNow()
+		}
+	}
+}
+
+// The recorded limit (see cutReach): when only what follows the cut holds U+E000, origin/main
+// sets no date aside and masks dates, and what joins to them, as long numbers; the cut text sets
+// its dates aside and shows them. Pinned so that a change to either side is noticed.
+func TestRedactCutPlaceholderAfterCut(t *testing.T) {
+	words := " " + strings.Repeat("words here ", 30)
+	for _, c := range []struct{ text, cut, main string }{
+		{"Ref 482913 2026-12-11 07:15:37", "Ref 482913 2026-12-11 07:15:37", "Ref [number ••1107]:15:37"},
+		{"2026-12-11 07:15:37", "2026-12-11 07:15:37", "[number ••1107]:15:37"},
+		{"card 4539 1488 0343 6467 2026-12-11", "card [card ••6467] 2026-12-11", "card [number ••2612]-11"},
+		{"code 482913 2026-12-11", "code [code] 2026-12-11", "code [number ••1211]"},
+	} {
+		got, ref := redactCut(c.text+words, true), mainRedact(c.text+words+"\uE000")
+		if !strings.HasPrefix(got, c.cut+" words") || !strings.HasPrefix(ref, c.main+" words") {
+			t.Errorf("%q:\n cut  %.60q, want %q…\n main %.60q, want %q…", c.text, got, c.cut, ref, c.main)
+		}
+	}
+}
+
 func FuzzRedactCut(f *testing.F) {
 	for _, s := range cutSeeds {
 		f.Add(s[0], s[1])
 	}
 	f.Fuzz(func(t *testing.T, text, more string) {
 		if len(text)+len(more) > 16<<10 {
+			return
+		}
+		// A placeholder only past the cut is the recorded limit (see cutReach).
+		if strings.Contains(more, datePlaceholder) && !strings.Contains(text, datePlaceholder) {
 			return
 		}
 		checkCut(t, text, more)

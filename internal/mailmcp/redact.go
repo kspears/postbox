@@ -425,6 +425,17 @@ func looksLikeToken(seg string) bool {
 // something shorter than their text whatever their length (a link's query as "?[…]", a date as
 // one placeholder character, 45 bytes of digits as "[number ••1234]"), count as nothing, so a
 // code word past the cut cannot reach across them to a number the second redaction decided.
+//
+// One limit stays, and a sender can build it: origin/main sets no date aside in text that holds
+// the placeholder U+E000 anywhere (setDatesAside), so when only what follows the cut holds it,
+// the whole text's redaction on origin/main reads every date as digits, and the cut text, which
+// does set its dates aside, shows what that hides: a date with its time masked as a long number
+// ("2026-12-11 07:15:37" shows; origin/main writes "[number ••1107]:15:37"), and a number a space
+// or dash joins to such a date ("Ref 482913 2026-12-11 07:15:37" shows 482913). A card, SSN, long
+// number or code by its word stays masked, but where origin/main's mark runs on into a date its
+// last four come from the date ("card 4539 1488 0343 6467 2026-12-11": [card ••6467] here,
+// [number ••2612]-11 on origin/main). Reading the placeholder in the cut text's place would end
+// every cut text at its first date. TestRedactCutPlaceholderAfterCut pins the difference.
 const cutReach = 192
 
 // shortened are the patterns of what step 1 or step 2 can write shorter than its text: links,
