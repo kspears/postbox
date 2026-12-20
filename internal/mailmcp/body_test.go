@@ -154,6 +154,15 @@ func TestUnreadBodiesAreMarked(t *testing.T) {
 	if !deep.BodyCut || deep.Body != msgBodyComplex {
 		t.Errorf("deep: cut %v, body %q", deep.BodyCut, deep.Body)
 	}
+	// The body compose's work budget lets cost the most, which childMaxHeap is sized for. The
+	// race detector's instrumentation makes the helper hold more, and on a loaded machine its
+	// collector falls behind past that size (5 of 12 such helpers under -race with every core
+	// busy); the budget, not the memory limit, is what this checks.
+	if slow > 1 {
+		heap := childMaxHeap
+		childMaxHeap = 2 * heap
+		t.Cleanup(func() { childMaxHeap = heap })
+	}
 	var b strings.Builder
 	b.WriteString("<p>start")
 	for i := range 400 {
