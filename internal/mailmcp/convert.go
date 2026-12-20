@@ -53,8 +53,8 @@ type job struct {
 	HTML   bool   `json:"html"`
 	Strip  bool   `json:"strip,omitempty"`  // take out the earlier messages it quotes
 	Redact bool   `json:"redact,omitempty"` // redact the text
-	// Cut says Source is the start of a longer body, so the end of its text is redacted as
-	// redactCut does.
+	// Cut says Source is the start of a longer body, so its text is redacted as redactCutBody
+	// does.
 	Cut     bool `json:"cut,omitempty"`
 	MaxHeap int  `json:"max_heap"`
 	// Limit is the most time the helper is given, at most convertTimeout; 0 is convertTimeout.
@@ -79,17 +79,15 @@ type result struct {
 func (j job) run() result {
 	var r result
 	r.Text, r.Cut = bodyText(j.Source, j.HTML)
-	cut := j.Cut || r.Cut
 	if j.Strip {
-		// Everything from an Outlook-style block on goes, so the reply above it ends where it
-		// was written, and the cut's end, if any, went with the block. A ">" quote is not
-		// enough: the reply can go on after it, past the cut, and that text counts for the
-		// reply's numbers.
-		cut = cut && !endsInOutlookQuote(r.Text)
 		r.Text, r.Quote = stripQuoted(r.Text)
 	}
-	if j.Redact {
-		r.Text = redactCut(r.Text, cut)
+	switch {
+	case !j.Redact:
+	case j.Cut || r.Cut:
+		r.Text = redactCutBody(r.Text)
+	default:
+		r.Text = redact(r.Text)
 	}
 	return r
 }

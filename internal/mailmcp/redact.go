@@ -523,7 +523,12 @@ func redactCut(text string, cut bool) string {
 	for k > 0 && k < len(s) && !utf8.RuneStart(s[k]) {
 		k--
 	}
-	s = dropMarkCut(s[:k+plainRun(s[k:])])
+	s = dropLinkAtEnd(dropMarkCut(s[:k+plainRun(s[k:])]))
+	return strings.TrimRightFunc(s, unicode.IsSpace)
+}
+
+// dropLinkAtEnd is s without a link whose run reaches its end, from the link's http.
+func dropLinkAtEnd(s string) string {
 	last := 0
 	for _, st := range reLink.FindAllStringIndex(s, -1) {
 		if st[0] < last {
@@ -531,11 +536,31 @@ func redactCut(text string, cut bool) string {
 		}
 		run := reRun.FindString(s[st[0]:])
 		if st[0]+len(run) == len(s) {
-			s = s[:st[0]]
-			break
+			return s[:st[0]]
 		}
 		last = st[0] + len(run)
 	}
+	return s
+}
+
+var (
+	// reLastFour is a mark that shows a number's last four digits.
+	reLastFour = regexp.MustCompile(`\[(card|number) ••\d{4}\]`)
+	// reNumberRun is a run of ASCII digits, with the single separators that join a number's parts.
+	reNumberRun = regexp.MustCompile(`[0-9]+(?:[.,:/ -][0-9]+)*`)
+)
+
+// redactCutBody redacts the text of a body that is cut: the start of a longer body, or a body
+// too complex to convert whole. What follows the cut, or what the conversion did not reach (a
+// style rule, a table's foster parenting), could change how any number in it is read, so it
+// shows no ASCII digit at all: it is redacted, a link that reaches the end goes (a path segment
+// or user name cut short cannot be judged), the marks' last four digits go, and every digit run
+// left becomes a mark. The rules hide letters only inside links, so its words stay as redact
+// leaves them.
+func redactCutBody(text string) string {
+	s := dropLinkAtEnd(strings.TrimRightFunc(redact(text), unicode.IsSpace))
+	s = reLastFour.ReplaceAllString(s, "[$1]")
+	s = reNumberRun.ReplaceAllString(s, "[number]")
 	return strings.TrimRightFunc(s, unicode.IsSpace)
 }
 

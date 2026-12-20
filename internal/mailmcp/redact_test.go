@@ -562,14 +562,18 @@ var stripThenRedactSeeds = []string{
 }
 
 // With Strip and Redact both set, job.run takes the quotes out and redacts what is left, as
-// origin/main does, and a cut after an Outlook-style block goes with the block.
+// origin/main does; a cut body is redacted as redactCutBody does, whatever was taken out.
 func TestStripThenRedact(t *testing.T) {
 	for _, in := range slices.Concat(stripThenRedactSeeds, redactSeeds) {
 		for _, cut := range []bool{false, true} {
 			got := job{Source: in, Strip: true, Redact: true, Cut: cut}.run().Text
 			text, bodyCut := bodyText(in, false)
 			s, _ := stripQuoted(text)
-			if want := redactCut(s, (cut || bodyCut) && !endsInOutlookQuote(text)); got != want {
+			want := redact(s)
+			if cut || bodyCut {
+				want = redactCutBody(s)
+			}
+			if got != want {
 				t.Errorf("%q (cut %v):\n got  %q\n want %q", in, cut, got, want)
 			}
 		}

@@ -563,9 +563,8 @@ and `body`.
   first and the reply is redacted after, as origin/main does, so the redaction judges the
   reply as it is shown: a code word and a number that taking a quote out brings together
   (`Your code:`, a quoted line, then the number) hide the number, and a code word only the
-  quote holds does not hide the reply's number (open question 11). A cut that falls after an
-  Outlook-style header block goes with the block; after a `>` quote the cut's handling applies
-  (see below).
+  quote holds does not hide the reply's number (open question 11). A cut body stays cut
+  whatever is taken out of it (see below).
 - One body is cut at 4,000 characters with `truncated: true`; `uid` and `offset` read on.
 - The server reads at most 512 KiB of a message's body part, as sent and once decoded, far
   under Postbox's 4 MiB: turning HTML into text holds about a hundred times its size in memory
@@ -716,41 +715,43 @@ Text keeps its own space characters. The rules:
   the end of what was read: a read that stops inside a quoted line, which a snippet drops, ends
   where the kept text was written, so that snippet is not cut. A clipped snippet's `…` follows
   its last word, and a mark the clip would split goes whole.
-  A rule reads past a match to decide it (the code word after a number; the rest of a spaced
-  card number), so the server keeps only what two redactions agree on: it redacts the cut text,
-  and the text without its last 192 bytes, and keeps what the two share from the start. The 192
-  bytes are counted with every link, date (its time and fraction included), long number and
-  SSN counted as nothing, since step 1 writes each as something shorter whatever its length (a
-  link's query as `?[…]`, a date as one character while the rules run), and a code word past
-  the cut could otherwise reach across one to a number before it; one of them that reaches the
-  cut counts from its start. After the shared start it keeps the plain run that follows: no rule
-  hides letters outside a link or reads digits it does not see, so the run goes on to the first
-  ASCII digit, link or `[` (but for the `> [quoted text omitted]` line). From there it drops a
-  link whose run reaches the end, from its `http` (a path segment or user name cut short cannot
-  be judged; nothing before the link goes with it), a mark cut short at the end, and trailing
-  white space, then marks the cut as that surface does (`…`, `[…]`, or the body's last line).
-  So a cut text shows no run of digits that origin/main's redaction of the whole text hides,
-  with one exception a sender can build: origin/main sets no date aside in text that holds
-  U+E000 anywhere, so when only what follows the cut holds it, origin/main masks a date with
-  its time as a long number (`2026-12-11 07:15:37` becomes `[number ••1107]:15:37`) and with it
-  a number a space or dash joins to the date (`Ref 482913 2026-12-11 07:15:37`), and the cut
-  text, which sets its dates aside, shows them. A card, SSN, long number or code by its word
-  stays masked, though where origin/main's mark runs on into a date its last four come from the
-  date (`[card ••6467] 2026-12-11` in the cut text, `[number ••2612]-11` on origin/main).
-  Reading U+E000 in the cut text's place would end every cut text at its first date and time,
-  so this stays a known limit. Tests over 100,000 structured texts (a number, a bridge of long
-  links, tokens, dates, long digit runs, SSNs, quoted lines and multi-byte runs, a cut in or
-  after it, then a code word) and a fuzz target check the rest, for any text and any
-  continuation without U+E000; a short cut text such as a snippet whose read was mostly a style sheet keeps
-  its words (`Your weekly digest is here…`). A body or name cut this way loses about what its
-  last 192 to 384 bytes redact to, and more where links, dates or long numbers stand there,
-  plus a link that reaches the cut, and the snippet read of 544 characters (160 and twice 192)
-  usually leaves 160 to show.
-  In a conversation read, a reply above an Outlook-style header block that reaches the cut is
-  shown whole: everything from the block on goes, the cut's end with it. Above a `>` quote the
-  cut's handling applies, because the reply can go on after the quote, past the cut
-  (`Ref 482913`, a quoted line, then `That is your login code.` hides the number on origin/main,
-  which reads 4 MiB): the reply keeps what the rest could not change and the plain run after it.
+  A cut body (read from its first 512 KiB, or cut by the work budget or a broken encoding) shows no
+  ASCII digit: what follows the cut, or what the conversion did not reach, could change how any
+  number in it is read, and in HTML even what is text (a table's foster parenting, a style rule
+  past the cut). Its text is redacted as a whole body's is, a link whose run reaches the end
+  goes from its `http` (a path segment or user name cut short cannot be judged), the marks'
+  last four digits go (`[card ••6467]` becomes `[card]`), and every digit run left, with the
+  single `.`, `,`, `:`, `/`, `-` or space that joins its parts, becomes `[number]`. Its words
+  stay: outside links, no rule hides letters. Quotes are taken out first as for any body, and
+  the body stays cut whatever they took with them. Known limits: in a cut HTML body, text a
+  style rule past the cut would hide can show as words, never digits; a quote or Outlook-style
+  header block that straddles the cut is not taken out, and shows as words.
+  Subjects, snippets and attachment names that are cut keep their numbers where the rest could
+  not change them. A rule reads past a match to decide it (the code word after a number; the
+  rest of a spaced card number), so the server keeps only what two redactions agree on: it
+  redacts the cut text, and the text without its last 192 bytes, and keeps what the two share
+  from the start. The 192 bytes are counted with every link, date (its time and fraction
+  included), long number and SSN counted as nothing, since step 1 writes each as something
+  shorter whatever its length, and a code word past the cut could otherwise reach across one
+  to a number before it; one of them that reaches the cut counts from its start. After the
+  shared start it keeps the plain run that follows, to the first ASCII digit, link or `[` (but
+  for the `> [quoted text omitted]` line). From there it drops a link whose run reaches the
+  end, a mark cut short at the end, and trailing white space, then marks the cut as that
+  surface does (`…` or `[…]`). So such a text shows no run of digits that origin/main's
+  redaction of the whole text hides, with one exception a sender can build: origin/main sets
+  no date aside in text that holds U+E000 anywhere, so when only what follows the cut holds
+  it, origin/main reads every date as digits, and the cut text, which sets its dates aside,
+  shows what that hides. That is a date with its time, masked on origin/main as a long number
+  (`2026-12-11 07:15:37` becomes `[number ••1107]:15:37`); a number a space or dash joins to the
+  date (`Ref 482913 2026-12-11 07:15:37`); a number whose reading the date beside it changes
+  (`Your code`, then `93027.00 2026-12-11 07:15:37` on the next line, shows the number, where
+  origin/main gives `[code].[number ••1107]:15:37`); and where origin/main's mark runs on into a
+  date, the mark's last four (`[card ••6467] 2026-12-11` against `[number ••2612]-11`). Reading
+  U+E000 in the cut text's place would end every cut text at its first date and time, so this
+  stays a known limit. Tests over 100,000 structured texts and a fuzz target check the rest, for
+  any text and any continuation without U+E000; a short cut text such as a snippet whose read
+  was mostly a style sheet keeps its words (`Your weekly digest is here…`), and the snippet read
+  of 544 characters (160 and twice 192) usually leaves 160 to show.
   Webmail's snippet is unchanged.
 - Known limits, as before this server's hardening: a run of 24 or more digits with no
   separator is not masked; digits glued to letters (`ID123456789`, `otp482913`) are not; a link

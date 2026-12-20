@@ -176,15 +176,13 @@ func TestCutIsData(t *testing.T) {
 	}
 }
 
-// A reply above an Outlook-style block that reaches the cut comes back whole: everything from
-// the block on goes, the cut's end with it. Above a ">" quote the cut's handling applies, as the
-// reply can go on after the quote: what stays is the start the rest could not change, and the
-// plain run after it.
+// Quotes are taken out of a cut body as of any other, and what is left shows no digits: the cut
+// is never cleared, whatever was taken out with it.
 func TestCutReplyAboveQuote(t *testing.T) {
 	body := "Sounds good, see you at 3.\n\nOn Mon, Jan 5, 2026 at 9:00 AM Bob <bob@example.test> wrote:\n> " + strings.Repeat("old text ", 30)
 	cut := job{Source: body, Strip: true, Redact: true, Cut: true}.run()
 	whole := job{Source: body, Strip: true, Redact: true}.run()
-	if whole.Text != "Sounds good, see you at 3.\n\n"+quoteOmitted || cut.Text != "Sounds good, see you at" {
+	if whole.Text != "Sounds good, see you at 3.\n\n"+quoteOmitted || cut.Text != "Sounds good, see you at [number].\n\n"+quoteOmitted {
 		t.Errorf("cut %q, whole %q", cut.Text, whole.Text)
 	}
 	short := "Thanks, let's go ahead and schedule it for Tuesday.\n\nOn Mon, Jan 5, 2026 at 9:00 AM Bob <bob@example.test> wrote:\n> " + strings.Repeat("q", 150)
@@ -489,4 +487,56 @@ func FuzzRedactCut(f *testing.F) {
 		}
 		checkCut(t, text, more)
 	})
+}
+
+// The text of a cut body shows no ASCII digit, at any offset, whatever the text: what follows
+// the cut, or what the conversion did not reach, could change how any number in it is read.
+// Its words stay, and an uncut body is redacted as before.
+func TestCutBody(t *testing.T) {
+	for _, c := range []struct {
+		j    job
+		want string
+	}{
+		{job{Source: "Ref 482913\n-----Original Message-----", Strip: true}, "Ref [number]"},
+		{job{Source: "Thanks, code 4417 ok\n\nFrom: Bob\nSent: Monday 9:00", Strip: true}, "Thanks, code [code] ok\n\nFrom: Bob\nSent: Monday [number]"},
+		{job{Source: `<p>Card 4539 1488<span hidden> x</span> 0343 6467 charged.</p>`, HTML: true}, "Card [card] charged."},
+		{job{Source: `<p>Card 4539 1488<font> x</font> 0343 6467 charged.</p>`, HTML: true}, "Card [number] x [number] charged."},
+		{job{Source: `<table><tr><td>Your</td></tr><span>w</span>482913 is it</table>`, HTML: true}, "w[number] is it\nYour"},
+		{job{Source: "See https://x.test/a/b?t=REPLACE_ME"}, "See"},
+		{job{Source: "card 4539 1488 0343 6467 and 12345678901, ok"}, "card [card] and [number], ok"},
+		{job{Source: "Total 1,234.56 on 2026-12-11 at 07:15, ref 48-29/13"}, "Total [number] on [number] at [number], ref [number]"},
+	} {
+		c.j.Redact, c.j.Cut = true, true
+		if got := c.j.run().Text; got != c.want {
+			t.Errorf("%q:\n got  %q\n want %q", c.j.Source, got, c.want)
+		}
+	}
+	for in, want := range map[string]string{
+		"card 4539 1488 0343 6467 ok": "card [card ••6467] ok",
+		"code 482913":                 "code [code]",
+		"Ref 482913 on 2026-12-11":    "Ref 482913 on 2026-12-11",
+	} {
+		if got := (job{Source: in, Redact: true}).run().Text; got != want {
+			t.Errorf("uncut %q: %q, want %q", in, got, want)
+		}
+	}
+	r := rand.New(rand.NewPCG(1901, 7))
+	check := func(text string, html bool) {
+		got := job{Source: text, HTML: html, Strip: true, Redact: true, Cut: true}.run().Text
+		if i := strings.IndexFunc(got, func(c rune) bool { return '0' <= c && c <= '9' }); i >= 0 {
+			t.Fatalf("%q shows a digit at %d: %q", text, i, got)
+		}
+	}
+	for _, s := range slices.Concat(redactSeeds, stripThenRedactSeeds) {
+		check(s, false)
+		check(s, true)
+	}
+	for _, s := range cutSeeds {
+		check(s[0], false)
+	}
+	for range 20_000 {
+		s := strippedReply(r)
+		check(s[:r.IntN(len(s)+1)], false)
+		check("<p>"+strings.ReplaceAll(s, "\n", "<br>")+"</p>", true)
+	}
 }

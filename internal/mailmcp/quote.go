@@ -66,12 +66,6 @@ func stripQuoted(text string) (string, bool) {
 	return strings.TrimSpace(strings.Join(out, "\n")), true
 }
 
-// endsInOutlookQuote reports whether an Outlook-style block starts the message replied to in
-// text, so that stripQuoted takes out everything from it on, however the text goes on.
-func endsInOutlookQuote(text string) bool {
-	return outlookCut(strings.Split(text, "\n")) > 0
-}
-
 func isQuoted(line string) bool {
 	return strings.HasPrefix(strings.TrimLeft(line, " \t"), ">")
 }
