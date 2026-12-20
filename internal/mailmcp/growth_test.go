@@ -151,8 +151,8 @@ var readPathShapes = map[string]struct {
 }
 
 // readPath is everything read_conversation does to one body, the production conversion with
-// quotes taken out and the body taken as cut, so redactCut's cut handling and the stripped
-// reply's second redaction both run; and the length of the text.
+// quotes taken out and the body taken as cut, so redactCut's cut handling runs too; and the
+// length of the text.
 func readPath(body string, html bool) int {
 	return len(job{Source: body, HTML: html, Strip: true, Redact: true, Cut: true}.run().Text)
 }

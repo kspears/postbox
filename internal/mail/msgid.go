@@ -7,9 +7,11 @@ import (
 
 // readMessageID and readMsgIDList read a Message-ID and an In-Reply-To or References value as
 // go-message v0.18.2's Header.MessageID and Header.MsgIDList do, and give the same results, in
-// time linear in the value. go-message builds each comment a byte at a time, so a long parenthesised comment
-// costs the square of its length (a 30 KiB one took about 80 ms); a comment is skipped here
-// instead. The rest follows go-message's parser step by step.
+// time linear in the value, on the header fields Postbox reads itself. They were written while
+// go-message still built each comment a byte at a time, in the square of its length; the
+// repository's copy of go-message is now linear too (third_party/go-message/POSTBOX.md), and
+// these stay so that the fields' reading does not depend on that patch. A comment is skipped;
+// the rest follows go-message's parser step by step.
 
 // readMessageID is the message identifier of v, without angle brackets, or "" when v does not
 // hold one.

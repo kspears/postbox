@@ -37,7 +37,7 @@ var cutSecrets = []cutSecret{
 	// Step 1's marks between a spaced code and its word bring the word within reach.
 	{"use 8304\u00a07162 4111 1111 1111 1111 4012 8888 8888 1881 verification", "8304\u00a07162"},
 	{"Backup codes: 4821\u00a03907\u00a05516\u00a08264", "4821\u00a03907"},
-	{"sign in at https://user:[REDACTED]@host.example/x today", "pa55wordXyz"},
+	{"sign in at https://user:REPLACE_ME@host.example/x today", "REPLACE_ME"},
 	{"reset https://host.example/r/aB3dE5fG7hI9jK1lM3nO5pQ now", "aB3dE5fG7hI9jK1lM3nO5pQ"},
 	{"go https://host.example/r?token=Qz8SecretVal now", "Qz8SecretVal"},
 }

@@ -13,7 +13,8 @@ import (
 	gmail "github.com/emersion/go-message/mail"
 )
 
-// The parsing below is go-message v0.18.2's mail/header.go, verbatim but for the names, with
+// The parsing below is go-message v0.18.2's mail/header.go, renamed and with isMultibyte inlined
+// as utf8.RuneSelf but otherwise as written, with
 // the original consumeComment that builds the comment one byte at a time in quadratic time
 // (Copyright (c) 2016 emersion, MIT licence; third_party/go-message/LICENSE). The repository
 // carries a copy of go-message whose consumeComment runs in linear time
