@@ -1,7 +1,7 @@
 # Patched copy of go-message
 
 This directory is github.com/emersion/go-message v0.18.2, copied whole from the Go module
-cache, with one change. `go.mod` at the repository root points the module at it:
+cache: verbatim except `consumeComment` in `mail/header.go`. `go.mod` at the repository root points the module at it:
 
     replace github.com/emersion/go-message => ./third_party/go-message
 
@@ -12,7 +12,7 @@ cache, with one change. `go.mod` at the repository root points the module at it:
 the comment's length. `Header.MessageID` and `Header.MsgIDList` reach it through `skipCFWS`
 for every comment around a message identifier, and go-imap calls them on the Message-ID and
 In-Reply-To of every ENVELOPE, including the envelope of each attached message inside
-BODYSTRUCTURE. A sender can write those fields: one comment of 480 KiB took 9 to 12 s, and
+BODYSTRUCTURE. A sender can write those fields: one comment of 480 KiB took 8.8 to 12.7 s, and
 with an email attaching ten messages, each with 60 KiB comments in both fields, a folder
 listing took 29 s and search and read went past their 30 s limit.
 
@@ -73,7 +73,7 @@ reply and forward page reaches it; origin/main behaves the same. It is left as i
 
 ## Tests
 
-`internal/mail/gomessage_test.go` keeps the original parsing, verbatim, and checks that the
+`internal/mail/gomessage_test.go` keeps the original parsing (renamed, with `isMultibyte` inlined, otherwise as written) and checks that the
 built `MessageID` and `MsgIDList` give the same ids and errors (on seeds, 20,000 generated
 values and `FuzzMsgIDParse`) and parse a 480 KiB comment in linear time.
 `TestAttachedEnvelopeCommentsLinear` in `internal/mail/headline_test.go` lists a message whose

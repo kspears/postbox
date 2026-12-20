@@ -399,8 +399,9 @@ envelope of an attached message, inside the structure, which the 1 KiB check doe
 parses in linear time as well. One email attaching ten messages whose `Message-ID` and
 `In-Reply-To` each carry a 60 KiB comment made `list_conversations`, `search` and
 `read_conversation` take 27 to 30 s under production limits on the branch before the patch
-("before" here and below), and 0.12 to 0.19 s after; on origin/main all three failed at 31 to
-33 s. With 300 KiB comments, or a 5 MB email attaching 40 such messages, every call failed at
+("before" here and below; a later proof did not reproduce that split), and 0.12 to 0.59 s
+after (`search` 0.59 s in that proof); on origin/main `list_conversations` and
+`read_conversation` failed at 31 to 33 s and `search` took over 120 s. With 300 KiB comments, or a 5 MB email attaching 40 such messages, every call failed at
 its limit before and took 0.27 to 0.43 s after. Two such calls at once from one mailbox held
 another mailbox's list at a median of 26 s (worst 28 s) before; after, its worst was 0.224 s
 (median 0.091 s); on origin/main the container was killed for memory.
@@ -414,9 +415,10 @@ words and ends in `[…]`; a cut Message-ID or date is left out. A cut inside a 
 leaves out the Message-ID and date, makes the subject `[…]` alone and marks every list cut, as
 the cut field could be any of them. A field is otherwise read from its last copy before the
 cut: when the cut falls inside a copy of the Message-ID or date, that field is left out even
-if a whole copy came before it (so a cut second Message-ID gives none), and after a cut
-elsewhere (inside another field's value, or exactly at a line end) the last whole copy is used,
-though a later copy may lie past the cut. The sender writes every copy either way, so neither
+if a whole copy came before it (so a cut second Message-ID gives none), and so is one whose
+line ends exactly at the 32 KiB cut, since a section that reaches 32 KiB counts as cut; after a
+cut inside another field's value the last whole copy is used, though a later copy may lie past
+the cut. The sender writes every copy either way, so neither
 case lets anyone else's text in. The fields are decoded as
 ENVELOPE is (a repeated subject, Message-ID or date counts its last copy, repeated lists join,
 folding and tabs become spaces) and show what ENVELOPE shows, except a broken or grouped
@@ -484,9 +486,14 @@ and `body`.
   kept, can change the tree: `<a hidden>` inside a hidden `<a>` would close the outer one and
   show what follows), and is otherwise left as written and read as the reader shows it.
   Self-closed tags (`<script/>`, `<style/>`, `<title/>`, `<template/>`, `<object/>`, `<xmp/>`,
-  `<textarea/>`, …) are left as written and read as the reader shows them, as main reads them:
-  dropping the text after a self-closed script joined the words on each side and showed codes
-  and link tokens main hides. None of this can show text the reader hides: the letters and
+  `<textarea/>`, …) are left as written and read as the reader shows them. Main reads them so
+  only in a body without the word `hidden`; in one with it, main passes the body through an HTML
+  parser, which takes a self-closed raw-text tag as an ordinary start tag and drops what
+  follows up to its end tag, so there the branch shows text main hides
+  (`<p hidden>a</p>card 4539 1488<script/>x</script> 0343 6467` shows the whole card, where main
+  gives `card [card ••6467]`). Likewise `hidden` on a tag the sanitiser drops (`a`, `font`,
+  `big`, `bdo`) is left as written and its text shows, where main hides it. Both wait on the
+  owner's decision (open question 14). None of this can show text the reader hides: the letters and
   digits the assistant reads are a subsequence, character by character, of the letters and
   digits of Postbox's rendering of the body as written (a test and a fuzz target check this for
   every document). Whether the sanitiser keeps a start tag depends on the tag alone, so the
@@ -1436,6 +1443,16 @@ Live, by hand, after the deploy:
     decision). One sender-built conversation gave a 16.8 MB answer and a peak of 160 to
     165 MiB; eight such reads at once across two mailboxes got the server killed for memory
     (origin/main sooner). Related to question 10; a limit is the owner's call.
+14. **Hidden text read with origin/main's own code** (Kevin, waiting on the owner's decision).
+    Running origin/main's hidden-attribute rewrite (an HTML parse and re-serialisation) in the
+    conversion helper would read hidden text and self-closed raw-text tags exactly as main
+    does. Its parse is unbounded, so the helper's limits stop it: a 162 KB body of 400 open
+    fonts then 20,000 paragraphs fails in 0.1 s at a 74 MiB peak. But of the work-budget shapes
+    (`growth_test.go`) at 128, 256 and 512 KiB with "hidden" in them, 17 of 150 that convert
+    today would fail: attributes merged into `html` or `body` (time limit at 256 KiB and over),
+    and fonts ended in a table or select and long open attributes (memory limit). Ordinary
+    marketing mail with `overflow:hidden` converts as before. Whether to accept that is the
+    owner's call.
 
 ## Existing code touched
 
