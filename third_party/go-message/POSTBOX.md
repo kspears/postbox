@@ -12,9 +12,9 @@ cache, with one change. `go.mod` at the repository root points the module at it:
 the comment's length. `Header.MessageID` and `Header.MsgIDList` reach it through `skipCFWS`
 for every comment around a message identifier, and go-imap calls them on the Message-ID and
 In-Reply-To of every ENVELOPE, including the envelope of each attached message inside
-BODYSTRUCTURE. A sender can write those fields: one comment of 480 KiB took about 9 s, and
-an email attaching ten messages, each with 60 KiB comments in both fields, held a folder
-listing past a 30 s limit.
+BODYSTRUCTURE. A sender can write those fields: one comment of 480 KiB took 9 to 12 s, and
+with an email attaching ten messages, each with 60 KiB comments in both fields, a folder
+listing took 29 s and search and read went past their 30 s limit.
 
 The change builds the comment in a `strings.Builder`. It returns the same comment, the same
 `ok` and leaves the same input. The other parsing go-imap and Postbox call on sender-written
@@ -56,6 +56,20 @@ Upstream master and the latest release, v0.18.2, still have the quadratic line (
  
  func (p *headerParser) parseAtomText(dot bool) (string, error) {
 ```
+
+## What this means for upkeep
+
+- The `replace` names no version, so it applies to every go-message version: a bump in
+  `go.mod` changes nothing until this copy is replaced.
+- govulncheck looks the module up by its replace path, so it no longer checks go-message, and
+  Dependabot ignores it. go-message advisories must be checked by hand (the Go vulnerability
+  database and the upstream repository's security advisories).
+
+## Not fixed here
+
+go-message's multipart reader nests in time that grows with the square of the depth:
+`compose.Parse` of a message 2,000 parts deep took 0.58 s, 8,000 deep 9.6 s. Only the webmail
+reply and forward page reaches it; origin/main behaves the same. It is left as it is.
 
 ## Tests
 
