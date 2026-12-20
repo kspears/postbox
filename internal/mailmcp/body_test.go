@@ -224,15 +224,14 @@ func TestReplyLongHeader(t *testing.T) {
 	}
 }
 
-// A body's text is the text of Postbox's sanitised rendering of it: a head left open hides
-// what follows, in Postbox's reader and for the assistant alike. Each value below is what
-// render.HTML shows for the document as written, unless a comment says otherwise; "main" is
-// what origin/main's server gave.
+// A body's text is the text of Postbox's sanitised rendering of it, after origin/main's
+// hidden-attribute rewrite: a head left open hides what follows. Each value below is what
+// origin/main's server gives, which is what render.HTML shows unless a comment says otherwise.
 func TestBodyTextHeadLeftOpen(t *testing.T) {
 	for _, tt := range []struct{ file, want string }{
-		// main's MCP read "Hello": it rewrote a body with the hidden attribute through an HTML
-		// parser, which closes the head; main's webmail, like the branch, shows nothing.
-		{"30-head-unclosed-body", ""},
+		// "Hello", as on main: a body with the hidden attribute is rewritten through an HTML
+		// parser (unhideAttribute), which closes the head; Postbox's reader shows nothing.
+		{"30-head-unclosed-body", "Hello"},
 		{"31-head-unclosed-p", ""}, // main ""
 		{"32-head-meta-style", ""}, // main ""
 		// The rendering shows "Hello" (the self-closed script and style do not open the head's
@@ -285,34 +284,93 @@ func TestBodyTextHeadLeftOpen(t *testing.T) {
 	}
 }
 
-// The hidden attribute becomes display:none only on a tag the sanitiser keeps as written
-// without it. Postbox's sanitiser drops an <a> left with no attribute, so a hidden one is left
-// as written and its text reads as the reader shows it; with display:none added it would be
-// kept, and an <a> inside an <a> would close the outer, hidden one (main read "SECRETZ").
-func TestHiddenOnlyOnKeptTags(t *testing.T) {
-	for doc, want := range map[string]string{
-		`<a style="display:none" href="https://x.example/">A<a hidden>B</a>SECRET</a>Z`: "Z",
-		`<a style="display:none" href="https://x.example/">A<a hidden>B SECRET`:         "",
-		`<p>Hi</p><a hidden href=y>link</a>`:                                            "Hi\nlink",
-		`<p>Hi</p><a hidden href="https://x.example/">link</a>`:                         "Hi",
-		`<p hidden>a</p><p>b</p>`:                                                       "b",
+// An HTML body's hidden attribute is moved into its style by origin/main's own code
+// (unhideAttribute), so a body reads as it does on origin/main, hidden text, self-closed raw-text
+// tags and tags the sanitiser drops included. The expected values are origin/main's (3e662c4)
+// output for each body, read and redacted, taken by running its code.
+func TestHiddenTextLikeMain(t *testing.T) {
+	for _, c := range []struct{ html, main string }{
+		{`<p>Card 4539 1488<a hidden> x</a> 0343 6467 charged.</p>`,
+			`Card [card ••6467] charged.`},
+		{`<p>Card 4539 1488<font hidden> x</font> 0343 6467 charged.</p>`,
+			`Card [card ••6467] charged.`},
+		{`<p>Card 4539 1488<big hidden> x</big> 0343 6467 charged.</p>`,
+			`Card [card ••6467] charged.`},
+		{`<p>Card 4539 1488<bdo hidden> x</bdo> 0343 6467 charged.</p>`,
+			`Card [card ••6467] charged.`},
+		{`<p>Card 4539 1488<main hidden> x</main> 0343 6467 charged.</p>`,
+			"Card 4539 1488\n0343 6467 charged."},
+		{`<p>Card 4539 1488<span hidden> x</span> 0343 6467 charged.</p>`,
+			`Card [card ••6467] charged.`},
+		{`<p>Card 4539 1488<p hidden> x</p> 0343 6467 charged.</p>`,
+			"Card 4539 1488\n0343 6467 charged."},
+		{`<p>Card 4539 1488<div hidden> x</div> 0343 6467 charged.</p>`,
+			"Card 4539 1488\n0343 6467 charged."},
+		{`<p>Card 4539 1488<script/> x</script> 0343 6467 charged.</p>`,
+			`Card 4539 1488 x 0343 6467 charged.`},
+		{`<p hidden>a</p><p>Card 4539 1488<script/> x</script> 0343 6467 charged.</p>`,
+			`Card [card ••6467] charged.`},
+		{`<p>Card 4539 1488<style/> x</style> 0343 6467 charged.</p>`,
+			`Card 4539 1488 x 0343 6467 charged.`},
+		{`<p hidden>a</p><p>Card 4539 1488<style/> x</style> 0343 6467 charged.</p>`,
+			`Card [card ••6467] charged.`},
+		{`<p>Card 4539 1488<title/> x</title> 0343 6467 charged.</p>`,
+			`Card 4539 1488 x 0343 6467 charged.`},
+		{`<p hidden>a</p><p>Card 4539 1488<title/> x</title> 0343 6467 charged.</p>`,
+			`Card [card ••6467] charged.`},
+		{`<p>Card 4539 1488<textarea/> x</textarea> 0343 6467 charged.</p>`,
+			`Card 4539 1488 x 0343 6467 charged.`},
+		{`<p hidden>a</p><p>Card 4539 1488<textarea/> x</textarea> 0343 6467 charged.</p>`,
+			`Card [card ••6467] charged.`},
+		{`<p>Card 4539 1488<xmp/> x</xmp> 0343 6467 charged.</p>`,
+			`Card 4539 1488 x 0343 6467 charged.`},
+		{`<p hidden>a</p><p>Card 4539 1488<xmp/> x</xmp> 0343 6467 charged.</p>`,
+			"Card 4539 1488\n0343 6467 charged."},
+		{`<p>Card 4539 1488<iframe/> x</iframe> 0343 6467 charged.</p>`,
+			`Card 4539 1488 x 0343 6467 charged.`},
+		{`<p hidden>a</p><p>Card 4539 1488<iframe/> x</iframe> 0343 6467 charged.</p>`,
+			`Card [card ••6467] charged.`},
+		{`<p>Card 4539 1488<noscript/> x</noscript> 0343 6467 charged.</p>`,
+			`Card 4539 1488 x 0343 6467 charged.`},
+		{`<p hidden>a</p><p>Card 4539 1488<noscript/> x</noscript> 0343 6467 charged.</p>`,
+			`Card [card ••6467] charged.`},
+		{`<p>Card 4539 1488<object/> x</object> 0343 6467 charged.</p>`,
+			`Card 4539 1488 x 0343 6467 charged.`},
+		{`<p hidden>a</p><p>Card 4539 1488<object/> x</object> 0343 6467 charged.</p>`,
+			`Card [card ••6467] charged.`},
+		{`<p>Card 4539 1488<template/> x</template> 0343 6467 charged.</p>`,
+			`Card 4539 1488 x 0343 6467 charged.`},
+		{`<p hidden>a</p><p>Card 4539 1488<template/> x</template> 0343 6467 charged.</p>`,
+			`Card [card ••6467] charged.`},
+		{`<p hidden>a</p>card 4539 1488<script/>x</script> 0343 6467`,
+			`card [card ••6467]`},
+		{`<a style="display:none" href="https://x.test/">A<a hidden>B</a>SECRET</a>Z`,
+			`SECRETZ`},
+		{`<p>SSN 212-67<font hidden>x</font>-4038 on file.</p>`,
+			`SSN [ssn] on file.`},
+		{`<p>Your verification code is<a hidden> aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa </a> 482913</p>`,
+			`Your verification code is [code]`},
+		{`<p hidden>a</p><p>b</p>`,
+			`b`},
+		{`<div hidden><p>inner <b>bold</b></p></div><p>after</p>`,
+			`after`},
+		{`<div hidden><div hidden><p>deep</p></div>mid</div>end`,
+			`end`},
+		{`<P HIDDEN style="color:red">b</P>c`,
+			`c`},
+		{`<p class=hidden>not hidden &amp; kept</p>`,
+			`not hidden & kept`},
+		{`<table><tr><td hidden>1234</td><td>5678</td></tr></table>`,
+			`5678`},
+		{`<table hidden><tr><td>x</td></tr></table>y`,
+			`y`},
+		{`<table><p hidden>z</p><tr><td>a</td></tr></table>`,
+			`a`},
+		{`<table><tr><td>code</td></tr><span hidden>w</span>482913</table>`,
+			"[code]\ncode"},
 	} {
-		if got, _ := bodyText(doc, true); got != want {
-			t.Errorf("%s: %q, want %q (the reader shows %q)", doc, got, want, renderedText(doc))
-		}
-	}
-}
-
-// Text after a self-closed script or style is read as Postbox's reader and main read it, so
-// what it says counts for the redaction as it does on main.
-func TestSelfClosedScriptLikeMain(t *testing.T) {
-	for in, want := range map[string]string{
-		"<p>code<script/> </script>482913</p>":                                            "code [code]",
-		"<p><script/>code </script>482913</p>":                                            "code [code]",
-		"Visit<script/> </script>https://login.example/reset?token=Tok3nAbCdEf9XyQw2Er5K": "Visit https://login.example/reset?[…]",
-	} {
-		if got := (job{Source: in, HTML: true, Redact: true}).run().Text; got != want {
-			t.Errorf("%s: %q, want %q", in, got, want)
+		if got := (job{Source: c.html, HTML: true, Redact: true}).run().Text; got != c.main {
+			t.Errorf("%s:\n got  %q\n main %q", c.html, got, c.main)
 		}
 	}
 }

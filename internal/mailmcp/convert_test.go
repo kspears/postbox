@@ -1,12 +1,16 @@
 package mailmcp
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -294,5 +298,79 @@ func TestBodyLinesCut(t *testing.T) {
 	}
 	if sum > totalLimit || truncated != 1 {
 		t.Errorf("%d characters in all, %d truncated", sum, truncated)
+	}
+}
+
+// runHelperMeasured runs the helper on j as convert does, with convert's limits, and reports
+// its result, whether it gave one, how long it ran and its peak resident memory in bytes.
+func runHelperMeasured(t *testing.T, j job) (r result, ok bool, took time.Duration, peak int64) {
+	t.Helper()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	j.MaxHeap = childMaxHeap
+	in, err := json.Marshal(j)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), convertTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, exe, helperArgs...)
+	cmd.Env = []string{}
+	cmd.Stdin = bytes.NewReader(in)
+	start := time.Now()
+	out, err := cmd.Output()
+	took = time.Since(start)
+	if cmd.ProcessState != nil {
+		peak = cmd.ProcessState.SysUsage().(*syscall.Rusage).Maxrss
+		if runtime.GOOS != "darwin" { // Linux reports kilobytes, Darwin bytes
+			peak <<= 10
+		}
+	}
+	ok = err == nil && json.Unmarshal(out, &r) == nil
+	return r, ok, took, peak
+}
+
+// origin/main's hidden-attribute rewrite builds the whole tree before compose's work budget:
+// on this 162 KB body it allocated about 2.3 GB in the server. It now runs only in the helper,
+// whose memory limit stops it: the conversion fails well inside its time limit, and the
+// helper's peak resident memory stays near its 64 MiB limit.
+func TestHiddenRewriteBoundedInHelper(t *testing.T) {
+	var b strings.Builder
+	b.WriteString("<p hidden>")
+	for i := range 400 {
+		fmt.Fprintf(&b, "<font color=%d>", i)
+	}
+	b.WriteString(strings.Repeat("</p><p>x", 20_000))
+	j := job{Source: b.String(), HTML: true, Redact: true, Cut: true}
+	r, ok, took, peak := runHelperMeasured(t, j)
+	t.Logf("%d KB: gave a result %v, %v, peak %d MiB", b.Len()>>10, ok, took, peak>>20)
+	if ok {
+		t.Errorf("converted: %.80q", r.Text)
+	}
+	if took > convertTimeout/2 || peak > 2*int64(childMaxHeap) {
+		t.Errorf("took %v, peak %d MiB", took, peak>>20)
+	}
+	if res, err := convert(t.Context(), "a@example.test", j); err != nil || !res.Failed {
+		t.Errorf("convert: %+v, %v", res, err)
+	}
+}
+
+// A crafted body that main's hidden-attribute parse cannot finish in time, here attributes
+// merged into body 256 KiB long with the word hidden in it, ends at the helper's time limit as a
+// failed conversion: the accepted cost of reading hidden text with main's code (spec, known
+// limits). It takes the full limit, so -short skips it.
+func TestHiddenRewriteTimeLimit(t *testing.T) {
+	if testing.Short() {
+		t.Skip("takes convertTimeout")
+	}
+	src := `<div style="overflow:hidden">` + readPathShapes["attributes merged into body"].make(256<<10) + `</div>`
+	start := time.Now()
+	res, err := convert(t.Context(), "a@example.test", job{Source: src, HTML: true, Strip: true, Redact: true})
+	took := time.Since(start)
+	t.Logf("%d KB: failed %v in %v", len(src)>>10, res.Failed, took)
+	if err != nil || !res.Failed || took > convertTimeout+2*time.Second {
+		t.Errorf("got %d bytes, failed %v, %v, in %v", len(res.Text), res.Failed, err, took)
 	}
 }

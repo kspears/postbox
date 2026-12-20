@@ -1,2 +1,0 @@
-go test fuzz v1
-string("\xc4<stYle/>0</stYle>\x9d")

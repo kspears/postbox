@@ -1,7 +1,6 @@
 package mailmcp
 
 import (
-	"slices"
 	"strings"
 
 	nethtml "golang.org/x/net/html"
@@ -51,87 +50,64 @@ func bodyEnd(src pbmail.Source, complex bool) string {
 }
 
 // bodyText is a message body as plain text, without what Postbox's rendering would hide from a
-// person. An HTML body first goes through prepareHTML, which only hides more. cut reports that
-// the text is not the whole body, which is too complex to convert (see compose.VisibleText).
+// person. An HTML body's hidden attribute becomes display:none first, because the sanitiser
+// drops the attribute and the text would show; this is origin/main's code, and it runs only in
+// the conversion helper (see convert), whose memory limit bounds the tree it builds. cut reports
+// that the text is not the whole body, which is too complex to convert (see compose.VisibleText).
 func bodyText(source string, html bool) (text string, cut bool) {
 	if !html {
 		return strings.TrimSpace(source), false
 	}
-	prepared := source
 	if strings.Contains(strings.ToLower(source), "hidden") {
-		prepared = prepareHTML(source)
+		source = unhideAttribute(source)
 	}
-	res := render.HTML(prepared, render.Options{})
+	res := render.HTML(source, render.Options{})
 	return compose.VisibleText(res.HTML, res.CSS)
 }
 
-// prepareHTML readies a body for the sanitiser, so that the text it shows is never more than
-// Postbox's own rendering of the body shows: an element with the hidden attribute, which the
-// sanitiser drops, carries display:none in its style instead, so its text stays hidden, but only
-// when the sanitiser keeps the tag as written without the attribute (asked of the sanitiser once
-// per distinct tag): a tag it would drop, kept, can change the tree, as an <a> inside an <a>
-// closes the outer one. It goes over the tags once and builds no tree, since it runs on mail
-// before compose's work budget (see compose.VisibleText); every other byte stays as it was.
-func prepareHTML(doc string) string {
-	var b strings.Builder
-	changed := false
-	keeps := map[string]bool{} // whether the sanitiser keeps a hidden tag, by the tag as written
-	z := nethtml.NewTokenizer(strings.NewReader(doc))
-	for {
-		tt := z.Next()
-		if tt == nethtml.ErrorToken {
-			break
-		}
-		raw := string(z.Raw()) // before Token, which lowers the tag name in place
-		if tt == nethtml.StartTagToken || tt == nethtml.SelfClosingTagToken {
-			t := z.Token()
-			if hidden(t) {
-				ok, seen := keeps[raw]
-				if !seen {
-					ok = render.KeepsStartTag(withoutHidden(t).String(), t.Data)
-					keeps[raw] = ok
-				}
-				if ok {
-					unhide(&t)
-					raw, changed = t.String(), true
+// unhideAttribute rewrites every element with the hidden attribute to carry display:none in its
+// style instead.
+func unhideAttribute(doc string) string {
+	root, err := nethtml.Parse(strings.NewReader(doc))
+	if err != nil {
+		return doc
+	}
+	found := false
+	var walk func(*nethtml.Node)
+	walk = func(n *nethtml.Node) {
+		if n.Type == nethtml.ElementNode {
+			for i, a := range n.Attr {
+				if strings.EqualFold(a.Key, "hidden") {
+					n.Attr = append(n.Attr[:i], n.Attr[i+1:]...)
+					setStyle(n)
+					found = true
+					break
 				}
 			}
 		}
-		b.WriteString(raw)
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			walk(c)
+		}
 	}
-	if !changed {
+	walk(root)
+	if !found {
+		return doc
+	}
+	var b strings.Builder
+	if err := nethtml.Render(&b, root); err != nil {
 		return doc
 	}
 	return b.String()
 }
 
-// hidden reports whether t carries the hidden attribute.
-func hidden(t nethtml.Token) bool {
-	return slices.ContainsFunc(t.Attr, func(a nethtml.Attribute) bool { return a.Key == "hidden" })
-}
-
-// withoutHidden is t without its hidden attribute, as Postbox's sanitiser, which drops that
-// attribute, reads it.
-func withoutHidden(t nethtml.Token) nethtml.Token {
-	t.Attr = slices.DeleteFunc(slices.Clone(t.Attr), func(a nethtml.Attribute) bool { return a.Key == "hidden" })
-	return t
-}
-
-// unhide moves t's hidden attribute, if it has one, into its style as display:none.
-func unhide(t *nethtml.Token) bool {
-	i := slices.IndexFunc(t.Attr, func(a nethtml.Attribute) bool { return a.Key == "hidden" })
-	if i < 0 {
-		return false
-	}
-	t.Attr = append(t.Attr[:i:i], t.Attr[i+1:]...)
-	for i, a := range t.Attr {
-		if a.Key == "style" {
-			t.Attr[i].Val = "display:none;" + a.Val
-			return true
+func setStyle(n *nethtml.Node) {
+	for i, a := range n.Attr {
+		if strings.EqualFold(a.Key, "style") {
+			n.Attr[i].Val = "display:none;" + a.Val
+			return
 		}
 	}
-	t.Attr = append(t.Attr, nethtml.Attribute{Key: "style", Val: "display:none"})
-	return true
+	n.Attr = append(n.Attr, nethtml.Attribute{Key: "style", Val: "display:none"})
 }
 
 // cut returns text from character offset on, at most limit characters, and whether more

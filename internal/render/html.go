@@ -76,23 +76,6 @@ var notContent = []string{"script", "style", "title", "head", "noscript", "templ
 // NotContent reports an element whose text is never message content.
 func NotContent(tag string) bool { return slices.Contains(notContent, tag) }
 
-// KeepsStartTag reports whether the sanitiser keeps tag, a single start tag on its own, as a
-// start tag of name. Whether bluemonday keeps a start tag depends only on the tag itself (its
-// name and what is left of its attributes), never on what surrounds it.
-func KeepsStartTag(tag, name string) bool {
-	z := nethtml.NewTokenizer(strings.NewReader(policy.Sanitize(tag)))
-	for {
-		switch z.Next() {
-		case nethtml.ErrorToken:
-			return false
-		case nethtml.StartTagToken, nethtml.SelfClosingTagToken:
-			if n, _ := z.TagName(); string(n) == name {
-				return true
-			}
-		}
-	}
-}
-
 // A data: URL that holds a bitmap image. SVG is left out: it can carry script and references.
 var dataImage = regexp.MustCompile(`^image/(png|gif|jpeg|jpg|webp|bmp);base64,[A-Za-z0-9+/=\s]*$`)
 

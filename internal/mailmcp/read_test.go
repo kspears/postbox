@@ -1,11 +1,8 @@
 package mailmcp
 
 import (
-	"fmt"
-	"runtime"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/emersion/go-imap/v2"
 )
@@ -31,40 +28,6 @@ func TestBodyTextDropsHiddenText(t *testing.T) {
 		if strings.Contains(got, s) {
 			t.Errorf("%q left in %q", s, got)
 		}
-	}
-}
-
-// The hidden attribute becomes display:none in one pass over the tags, building no tree, so it
-// costs the same whatever the document's shape; the rest of the document is left as it was.
-func TestUnhideAttribute(t *testing.T) {
-	for in, want := range map[string]string{
-		`<p hidden>a</p>`:                       `<p style="display:none">a</p>`,
-		`<P HIDDEN style="color:red">b</P>`:     `<p style="display:none;color:red">b</P>`,
-		`<style>a>b{}</style><div hidden="">c`:  `<style>a>b{}</style><div style="display:none">c`,
-		`<p class=hidden>not hidden &amp; kept`: `<p class=hidden>not hidden &amp; kept`,
-		// Self-closed tags and bytes that are not UTF-8 are left as written.
-		`a<script/>x</script>b`:             `a<script/>x</script>b`,
-		`<title/>T</title><template/>u`:     `<title/>T</title><template/>u`,
-		`<script/></script><p hidden>e</p>`: `<script/></script><p style="display:none">e</p>`,
-		"\xc4<p hidden>0</p>\x9d":           "\xc4<p style=\"display:none\">0</p>\x9d",
-	} {
-		if got := prepareHTML(in); got != want {
-			t.Errorf("prepareHTML(%q)\n got  %q\n want %q", in, got, want)
-		}
-	}
-	var b strings.Builder
-	b.WriteString("<p hidden>")
-	for i := range 400 {
-		fmt.Fprintf(&b, "<font color=%d>", i)
-	}
-	b.WriteString(strings.Repeat("</p><p>x", 20_000))
-	var before, after runtime.MemStats
-	runtime.GC()
-	runtime.ReadMemStats(&before)
-	prepareHTML(b.String())
-	runtime.ReadMemStats(&after)
-	if mem := after.TotalAlloc - before.TotalAlloc; mem > 50<<20 {
-		t.Errorf("allocated %d MB for %d KB", mem>>20, b.Len()>>10)
 	}
 }
 
@@ -109,19 +72,17 @@ func TestKept(t *testing.T) {
 	}
 }
 
-// Whether the sanitiser keeps a hidden tag is asked once per distinct tag as written, so a body
-// of 512 KiB of distinct hidden tags costs about a tenth of a second, and identical ones cost
-// one question.
-func TestHiddenTagQuestionsCost(t *testing.T) {
-	for _, shape := range []string{`<p hidden class=c%d>`, `<a hidden title=%d>`, `<a hidden title=x>%d`} {
-		var b strings.Builder
-		for i := 0; b.Len() < 512<<10; i++ {
-			fmt.Fprintf(&b, shape, i)
-		}
-		start := time.Now()
-		prepareHTML(b.String())
-		if took := time.Since(start); took > slow*time.Second {
-			t.Errorf("%s: %v", shape, took)
+// Elements a browser's own style sheet hides: rp is let through by the sanitiser and dropped;
+// dialog and datalist are not let through, so their text is shown in Postbox's reader as plain
+// text, and is read as shown.
+func TestBrowserHiddenElements(t *testing.T) {
+	for doc, want := range map[string]string{
+		`<p>Hello<ruby><rp>RP TEXT</rp></ruby></p>`: "Hello",
+		`<p>Hello</p><dialog>Shown</dialog>`:        "Hello\nShown",
+		`<p>Hello</p><datalist>Shown</datalist>`:    "Hello\nShown",
+	} {
+		if got, _ := bodyText(doc, true); got != want {
+			t.Errorf("%s: %q, want %q", doc, got, want)
 		}
 	}
 }
