@@ -42,15 +42,11 @@ func TestUnhideAttribute(t *testing.T) {
 		`<P HIDDEN style="color:red">b</P>`:     `<p style="display:none;color:red">b</P>`,
 		`<style>a>b{}</style><div hidden="">c`:  `<style>a>b{}</style><div style="display:none">c`,
 		`<p class=hidden>not hidden &amp; kept`: `<p class=hidden>not hidden &amp; kept`,
-		// A self-closed script or style, its raw text and end tag become an empty comment;
-		// other self-closed tags stay as written.
-		`a<script/>x</script>b`:             `a<!---->b`,
-		`<STYLE/>.x{}</Style ><p>c`:         `<!----><p>c`,
-		`<style/><p>d`:                      `<!---->`,
+		// Self-closed tags and bytes that are not UTF-8 are left as written.
+		`a<script/>x</script>b`:             `a<script/>x</script>b`,
 		`<title/>T</title><template/>u`:     `<title/>T</title><template/>u`,
-		`<script/></script><p hidden>e</p>`: `<!----><p style="display:none">e</p>`,
-		// Bytes that are not UTF-8 become U+FFFD, so the halves of a character cannot join.
-		"\xc4<stYle/>0</stYle>\x9d": "\uFFFD<!---->\uFFFD",
+		`<script/></script><p hidden>e</p>`: `<script/></script><p style="display:none">e</p>`,
+		"\xc4<p hidden>0</p>\x9d":           "\xc4<p style=\"display:none\">0</p>\x9d",
 	} {
 		if got := prepareHTML(in); got != want {
 			t.Errorf("prepareHTML(%q)\n got  %q\n want %q", in, got, want)

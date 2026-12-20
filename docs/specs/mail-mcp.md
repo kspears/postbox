@@ -460,7 +460,8 @@ and `body`.
   any other way (compound or descendant selectors, colour, zero height with hidden overflow,
   positioning, nested or `calc()` opacity, the content of a closed `<details>`, which
   Postbox's reader shows collapsed) is kept; so is text that Postbox's reader shows but other
-  mail clients hide (after a self-closed `<template/>`), which the assistant reads as the
+  mail clients hide (after a self-closed `<template/>`, and the text after a self-closed
+  `<script/>` or `<style/>`, as `var x=1Hi` from `<body><script/>var x=1</script>Hi`), which the assistant reads as the
   reader shows it; and so is text hidden by a style rule past
   the first 512 KiB of the body, which the server converts while webmail reads 4 MiB
   (`<div class="note">…</div>`, 530 KiB more, then `<style>.note{display:none}</style>`; the
@@ -474,25 +475,22 @@ and `body`.
   sanitiser drops a head's content up to its end tag (fixtures 30 to 32 of `testdata/hostile`
   read as nothing, as main's webmail shows them; main's MCP read fixture 30 as "Hello", since
   it passed a body with the `hidden` attribute through an HTML parser, which closes the head);
-  making the reader show what a browser shows there is a separate change. Before the sanitiser, the server only hides more: an element with the
+  making the reader show what a browser shows there is a separate change. Before the sanitiser, the server does one thing, which only hides more: an element with the
   `hidden` attribute, which the sanitiser drops, carries `display:none` instead when the
   sanitiser, asked about that tag alone without the attribute, keeps it (a tag it would drop,
   kept, can change the tree: `<a hidden>` inside a hidden `<a>` would close the outer one and
-  show what follows), and is otherwise left as written and read as the reader shows it; in text,
-  a byte that is not UTF-8 becomes U+FFFD, as a browser shows it; and a
-  self-closed `<script/>` or `<style/>`, the raw text after it and its end tag are replaced by
-  an empty comment, which the sanitiser drops and which keeps the text on each side from
-  joining into a tag, so that text is neither read nor applied as a style sheet (main showed `var x=1` from
-  `<body><script/>var x=1</script>Hi`, as Postbox's reader does). Every other self-closed tag
-  (`<title/>`, `<template/>`, `<object/>`, `<xmp/>`, `<textarea/>`, …) is left as written and
-  read as the reader shows it. None of these can show text the reader hides: the letters and
+  show what follows), and is otherwise left as written and read as the reader shows it.
+  Self-closed tags (`<script/>`, `<style/>`, `<title/>`, `<template/>`, `<object/>`, `<xmp/>`,
+  `<textarea/>`, …) are left as written and read as the reader shows them, as main reads them:
+  dropping the text after a self-closed script joined the words on each side and showed codes
+  and link tokens main hides. None of this can show text the reader hides: the letters and
   digits the assistant reads are a subsequence, character by character, of the letters and
   digits of Postbox's rendering of the body as written (a test and a fuzz target check this for
   every document). Whether the sanitiser keeps a start tag depends on the tag alone, so the
   answer is kept for each distinct tag: 512 KiB of distinct hidden tags cost roughly 0.1 to 0.2 s more. The `rp` element, which a
   browser's own style sheet hides, is dropped; `dialog` and `datalist` are not let through
   the sanitiser, so their text is shown in the reader and read. Previews are Postbox's own:
-  a preview still shows the raw text after a self-closed `<script/>`, as Postbox shows it. The same conversion makes `save_draft`'s quote. `snippet` is
+  The same conversion makes `save_draft`'s quote. `snippet` is
   Postbox's own. Remote content is never fetched.
 - A conversation of more than 100 messages in its folder is read as the folder's newest 100
   by arrival: the arrival time of every message of the thread is read, one fetch per 1,000

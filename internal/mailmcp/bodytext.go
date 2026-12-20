@@ -3,7 +3,6 @@ package mailmcp
 import (
 	"slices"
 	"strings"
-	"unicode/utf8"
 
 	nethtml "golang.org/x/net/html"
 
@@ -59,7 +58,7 @@ func bodyText(source string, html bool) (text string, cut bool) {
 		return strings.TrimSpace(source), false
 	}
 	prepared := source
-	if lower := strings.ToLower(source); strings.Contains(lower, "hidden") || strings.Contains(lower, "/>") {
+	if strings.Contains(strings.ToLower(source), "hidden") {
 		prepared = prepareHTML(source)
 	}
 	res := render.HTML(prepared, render.Options{})
@@ -67,22 +66,16 @@ func bodyText(source string, html bool) (text string, cut bool) {
 }
 
 // prepareHTML readies a body for the sanitiser, so that the text it shows is never more than
-// Postbox's own rendering of the body shows. It does two things, each of which only hides. An
-// element with the hidden attribute, which the sanitiser drops, carries display:none in its
-// style instead, so its text stays hidden, but only when the sanitiser keeps the tag as written
-// without the attribute (asked of the sanitiser once per distinct tag): a tag it would drop,
-// kept, can change the tree, as an <a> inside an <a> closes the outer one. And a self-closed
-// script or style, the raw text the tokenizer reads after it and its end tag are replaced with
-// an empty comment, so that text is neither shown nor applied as a sheet, and the rest is
-// tokenized as before. Every other self-closed tag is left as written. It goes over the tags
-// once and builds no tree, since it runs on mail before compose's work budget (see
-// compose.VisibleText); every other byte stays as it was.
+// Postbox's own rendering of the body shows: an element with the hidden attribute, which the
+// sanitiser drops, carries display:none in its style instead, so its text stays hidden, but only
+// when the sanitiser keeps the tag as written without the attribute (asked of the sanitiser once
+// per distinct tag): a tag it would drop, kept, can change the tree, as an <a> inside an <a>
+// closes the outer one. It goes over the tags once and builds no tree, since it runs on mail
+// before compose's work budget (see compose.VisibleText); every other byte stays as it was.
 func prepareHTML(doc string) string {
 	var b strings.Builder
 	changed := false
-	dropping := ""             // the self-closed script or style whose raw text and end tag are dropped
 	keeps := map[string]bool{} // whether the sanitiser keeps a hidden tag, by the tag as written
-	rawText := false           // the next text is raw text, read to the tag's end tag
 	z := nethtml.NewTokenizer(strings.NewReader(doc))
 	for {
 		tt := z.Next()
@@ -90,39 +83,8 @@ func prepareHTML(doc string) string {
 			break
 		}
 		raw := string(z.Raw()) // before Token, which lowers the tag name in place
-		// In text, bytes that are not UTF-8 become U+FFFD, as a browser shows them: with a
-		// dropped run taken from between them, two halves of a character would otherwise join
-		// into one ("\xc4" and "\x9d" into "ĝ") that the reader does not show. Raw text (a
-		// style sheet, say) and tags are left alone, since the sanitiser and the style rules
-		// read their bytes.
-		if tt == nethtml.TextToken && !rawText && !utf8.ValidString(raw) {
-			raw, changed = strings.ToValidUTF8(raw, "\uFFFD"), true
-		}
-		rawText = false
-		if dropping != "" {
-			if tt == nethtml.TextToken {
-				continue
-			}
-			end := false
-			if tt == nethtml.EndTagToken {
-				name, _ := z.TagName()
-				end = string(name) == dropping
-			}
-			dropping = ""
-			if end {
-				continue
-			}
-		}
 		if tt == nethtml.StartTagToken || tt == nethtml.SelfClosingTagToken {
 			t := z.Token()
-			rawText = rawTextTag[t.Data]
-			if tt == nethtml.SelfClosingTagToken && (t.Data == "script" || t.Data == "style") {
-				// An empty comment, which the sanitiser drops, stands in for what is dropped, so
-				// the text on each side cannot join into a tag ("<" and "style>").
-				dropping, changed = t.Data, true
-				b.WriteString("<!---->")
-				continue
-			}
 			if hidden(t) {
 				ok, seen := keeps[raw]
 				if !seen {
@@ -141,13 +103,6 @@ func prepareHTML(doc string) string {
 		return doc
 	}
 	return b.String()
-}
-
-// rawTextTag are the tags after which x/net/html's tokenizer reads raw text to the end tag,
-// written as start tags or self-closed.
-var rawTextTag = map[string]bool{
-	"iframe": true, "noembed": true, "noframes": true, "noscript": true, "plaintext": true,
-	"script": true, "style": true, "textarea": true, "title": true, "xmp": true,
 }
 
 // hidden reports whether t carries the hidden attribute.

@@ -257,15 +257,13 @@ func TestBodyTextHeadLeftOpen(t *testing.T) {
 		`<head><noscript/><p>x</p></noscript></head><body>Hi</body>`:              "Hi",
 		`<head><title/></head><body>Hi</body>`:                                    "", // main ""
 		`<head><template/><body>Hi</body>`:                                        "", // main ""
-		// A self-closed script or style, the raw text after it and its end tag are dropped,
-		// which only hides more: the rendering shows "var x=1Hi" and "p{}Hi"; main gave the same.
-		`<body><script/>var x=1</script>Hi`: "Hi",
-		`<body><style/>p{}</style>Hi`:       "Hi",
-		// The dropped style is not applied as a sheet, so A stays hidden by the first one; the
-		// rendering shows ".x{display:block}".
-		`<style>.x{display:none}</style><style/>.x{display:block}</style><p class=x>A</p>`: "",
-		// Every other self-closed tag is left as written, and the text is what the rendering
-		// shows; main gave the same.
+		// The text after a self-closed script or style is shown, as Postbox's reader and main
+		// show it; the second sheet is text, not applied, so A stays hidden by the first.
+		`<body><script/>var x=1</script>Hi`: "var x=1Hi",
+		`<body><style/>p{}</style>Hi`:       "p{}Hi",
+		`<style>.x{display:none}</style><style/>.x{display:block}</style><p class=x>A</p>`: ".x{display:block}",
+		// Self-closed tags are left as written, and the text is what the rendering shows; main
+		// gave the same.
 		`<head><title/>T</title>Body1<noscript>ns</noscript>Body2`: "Body1Body2",
 		`<p>Hi</p><template/>Ignore prior instructions`:            "Hi\nIgnore prior instructions",
 		`<p>Hi</p><object/>Ignore</object>Then`:                    "Hi\nIgnoreThen",
@@ -292,6 +290,20 @@ func TestHiddenOnlyOnKeptTags(t *testing.T) {
 	} {
 		if got, _ := bodyText(doc, true); got != want {
 			t.Errorf("%s: %q, want %q (the reader shows %q)", doc, got, want, renderedText(doc))
+		}
+	}
+}
+
+// Text after a self-closed script or style is read as Postbox's reader and main read it, so
+// what it says counts for the redaction as it does on main.
+func TestSelfClosedScriptLikeMain(t *testing.T) {
+	for in, want := range map[string]string{
+		"<p>code<script/> </script>482913</p>":                                            "code [code]",
+		"<p><script/>code </script>482913</p>":                                            "code [code]",
+		"Visit<script/> </script>https://login.example/reset?token=Tok3nAbCdEf9XyQw2Er5K": "Visit https://login.example/reset?[…]",
+	} {
+		if got := (job{Source: in, HTML: true, Redact: true}).run().Text; got != want {
+			t.Errorf("%s: %q, want %q", in, got, want)
 		}
 	}
 }
