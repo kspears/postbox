@@ -20,7 +20,7 @@ func TestBodyTextDropsHiddenText(t *testing.T) {
 	html := `<html><head><style>.x{display:none}</style></head><body>
 <p>Visible words</p><p hidden>attribute hidden</p><p class="x">sheet hidden</p>
 <p style="display:none">inline hidden</p><script>alert(1)</script></body></html>`
-	got, _ := bodyText(html, true)
+	got, _, _ := bodyText(html, true)
 	if !strings.Contains(got, "Visible words") {
 		t.Errorf("visible text missing: %q", got)
 	}
@@ -81,7 +81,7 @@ func TestBrowserHiddenElements(t *testing.T) {
 		`<p>Hello</p><dialog>Shown</dialog>`:        "Hello\nShown",
 		`<p>Hello</p><datalist>Shown</datalist>`:    "Hello\nShown",
 	} {
-		if got, _ := bodyText(doc, true); got != want {
+		if got, _, _ := bodyText(doc, true); got != want {
 			t.Errorf("%s: %q, want %q", doc, got, want)
 		}
 	}

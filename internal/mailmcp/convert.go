@@ -64,8 +64,9 @@ type job struct {
 }
 
 // result is a job's text. Cut: the body was too complex to convert whole (bodyText); Quote:
-// quoted text was taken out. Failed: the conversion did not finish, by time, memory, a crash or
-// an answer that is not one, and Text is empty.
+// quoted text was taken out. Failed: the conversion did not finish, by time, memory, a crash, an
+// answer that is not one or hidden attributes that could not be rewritten (bodyText), and Text
+// is empty.
 type result struct {
 	Text   string `json:"text"`
 	Cut    bool   `json:"cut,omitempty"`
@@ -80,7 +81,10 @@ type result struct {
 
 func (j job) run() result {
 	var r result
-	r.Text, r.Cut = bodyText(j.Source, j.HTML)
+	var ok bool
+	if r.Text, r.Cut, ok = bodyText(j.Source, j.HTML); !ok {
+		return result{Failed: true}
+	}
 	if j.Strip {
 		r.Text, r.Quote = stripQuoted(r.Text)
 	}
@@ -174,7 +178,11 @@ func RunConverter() int {
 	go watchHeap(uint64(j.MaxHeap))
 	enc := json.NewEncoder(os.Stdout)
 	enc.SetEscapeHTML(false)
-	if err := enc.Encode(j.run()); err != nil {
+	r := j.run()
+	if r.Failed {
+		return 2
+	}
+	if err := enc.Encode(r); err != nil {
 		return 2
 	}
 	return 0

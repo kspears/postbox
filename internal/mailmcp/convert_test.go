@@ -374,3 +374,33 @@ func TestHiddenRewriteTimeLimit(t *testing.T) {
 		t.Errorf("got %d bytes, failed %v, %v, in %v", len(res.Text), res.Failed, err, took)
 	}
 }
+
+// A body nested deeper than the parser allows cannot have its hidden attributes rewritten.
+// origin/main then reads it as sent, so text under a hidden attribute shows: whenever the
+// sanitiser drops the deep tags, and also whenever the work budget cuts the body before them.
+// Here the conversion fails instead, in the helper and so for a read and a reply's quote alike.
+func TestHiddenRewriteFailsClosed(t *testing.T) {
+	deep := map[string]string{
+		"tags the sanitiser drops": `<p>Visible</p><p hidden>SECRET hidden attr</p>` + strings.Repeat("<x>", 600) + `<p>tail</p>`,
+		"cut by the work budget":   `<p hidden>SECRET hidden words</p><p>visible</p>` + strings.Repeat("<br>", 50_001) + strings.Repeat("<div>", 600) + "end",
+	}
+	for name, src := range deep {
+		j := job{Source: src, HTML: true, Redact: true}
+		if r := j.run(); !r.Failed || r.Text != "" {
+			t.Errorf("%s: run gave %.60q, failed %v", name, r.Text, r.Failed)
+		}
+		if r, err := convert(t.Context(), "a@example.test", j); err != nil || !r.Failed || r.Text != "" {
+			t.Errorf("%s: convert gave %.60q, failed %v, %v", name, r.Text, r.Failed, err)
+		}
+	}
+	// The same bodies read as before when they are not too deep, or do not say hidden at all.
+	for src, want := range map[string]string{
+		`<p>Visible</p><p hidden>SECRET</p>` + strings.Repeat("<x>", 100) + `<p>tail</p>`: "Visible\ntail",
+		`<p>Visible</p>` + strings.Repeat("<x>", 600) + `<p>tail</p>`:                     "Visible\ntail",
+	} {
+		r, err := convert(t.Context(), "a@example.test", job{Source: src, HTML: true, Redact: true})
+		if err != nil || r.Failed || r.Text != want {
+			t.Errorf("%.40q: got %q, failed %v, %v; want %q", src, r.Text, r.Failed, err, want)
+		}
+	}
+}

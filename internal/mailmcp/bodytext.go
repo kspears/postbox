@@ -54,23 +54,30 @@ func bodyEnd(src pbmail.Source, complex bool) string {
 // drops the attribute and the text would show; this is origin/main's code, and it runs only in
 // the conversion helper (see convert), whose memory limit bounds the tree it builds. cut reports
 // that the text is not the whole body, which is too complex to convert (see compose.VisibleText).
-func bodyText(source string, html bool) (text string, cut bool) {
+// ok is false when the hidden attributes could not be rewritten: the body is then not read at
+// all, because its hidden text would show.
+func bodyText(source string, html bool) (text string, cut, ok bool) {
 	if !html {
-		return strings.TrimSpace(source), false
+		return strings.TrimSpace(source), false, true
 	}
 	if strings.Contains(strings.ToLower(source), "hidden") {
-		source = unhideAttribute(source)
+		if source, ok = unhideAttribute(source); !ok {
+			return "", false, false
+		}
 	}
 	res := render.HTML(source, render.Options{})
-	return compose.VisibleText(res.HTML, res.CSS)
+	text, cut = compose.VisibleText(res.HTML, res.CSS)
+	return text, cut, true
 }
 
 // unhideAttribute rewrites every element with the hidden attribute to carry display:none in its
-// style instead.
-func unhideAttribute(doc string) string {
+// style instead. It reports false when the body cannot be parsed, which is one nested deeper
+// than the parser allows, or written back: origin/main reads such a body as it was sent, hidden
+// text included.
+func unhideAttribute(doc string) (string, bool) {
 	root, err := nethtml.Parse(strings.NewReader(doc))
 	if err != nil {
-		return doc
+		return "", false
 	}
 	found := false
 	var walk func(*nethtml.Node)
@@ -91,13 +98,13 @@ func unhideAttribute(doc string) string {
 	}
 	walk(root)
 	if !found {
-		return doc
+		return doc, true
 	}
 	var b strings.Builder
 	if err := nethtml.Render(&b, root); err != nil {
-		return doc
+		return "", false
 	}
-	return b.String()
+	return b.String(), true
 }
 
 func setStyle(n *nethtml.Node) {
