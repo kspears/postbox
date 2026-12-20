@@ -466,8 +466,8 @@ and `body`.
   positioning, nested or `calc()` opacity, the content of a closed `<details>`, which
   Postbox's reader shows collapsed) is kept; so is text that Postbox's reader shows but other
   mail clients hide (after a self-closed `<template/>`, and the text after a self-closed
-  `<script/>` or `<style/>`, as `var x=1Hi` from `<body><script/>var x=1</script>Hi`), which the assistant reads as the
-  reader shows it; and so is text hidden by a style rule past
+  `<script/>` or `<style/>`, as `var x=1Hi` from `<body><script/>var x=1</script>Hi`, in a body
+  without the word `hidden`), which the assistant reads as origin/main does; and so is text hidden by a style rule past
   the first 512 KiB of the body, which the server converts while webmail reads 4 MiB
   (`<div class="note">…</div>`, 530 KiB more, then `<style>.note{display:none}</style>`; the
   body is marked cut); the README says so. The style sheet is read in one pass by the parser that filters
@@ -477,27 +477,18 @@ and `body`.
   CPU. What a declaration's value does is decided once, when the rule or style attribute is
   read, so a long value costs its length once, not once per element it styles. A `head` left
   open hides what follows, in Postbox's reader and for the assistant alike, as Postbox's
-  sanitiser drops a head's content up to its end tag (fixtures 30 to 32 of `testdata/hostile`
-  read as nothing, as main's webmail shows them; main's MCP read fixture 30 as "Hello", since
-  it passed a body with the `hidden` attribute through an HTML parser, which closes the head);
-  making the reader show what a browser shows there is a separate change. Before the sanitiser, the server does one thing, which only hides more: an element with the
-  `hidden` attribute, which the sanitiser drops, carries `display:none` instead when the
-  sanitiser, asked about that tag alone without the attribute, keeps it (a tag it would drop,
-  kept, can change the tree: `<a hidden>` inside a hidden `<a>` would close the outer one and
-  show what follows), and is otherwise left as written and read as the reader shows it.
-  Self-closed tags (`<script/>`, `<style/>`, `<title/>`, `<template/>`, `<object/>`, `<xmp/>`,
-  `<textarea/>`, …) are left as written and read as the reader shows them. Main reads them so
-  only in a body without the word `hidden`; in one with it, main passes the body through an HTML
-  parser, which takes a self-closed raw-text tag as an ordinary start tag and drops what
-  follows up to its end tag, so there the branch shows text main hides
-  (`<p hidden>a</p>card 4539 1488<script/>x</script> 0343 6467` shows the whole card, where main
-  gives `card [card ••6467]`). Likewise `hidden` on a tag the sanitiser drops (`a`, `font`,
-  `big`, `bdo`) is left as written and its text shows, where main hides it. Both wait on the
-  owner's decision (open question 14). None of this can show text the reader hides: the letters and
-  digits the assistant reads are a subsequence, character by character, of the letters and
-  digits of Postbox's rendering of the body as written (a test and a fuzz target check this for
-  every document). Whether the sanitiser keeps a start tag depends on the tag alone, so the
-  answer is kept for each distinct tag: 512 KiB of distinct hidden tags cost roughly 0.1 to 0.2 s more. The `rp` element, which a
+  sanitiser drops a head's content up to its end tag (fixtures 31 and 32 of `testdata/hostile`
+  read as nothing), except in a body with the word `hidden` (below), whose parse closes the head
+  (fixture 30 reads "Hello", as on origin/main); making the reader show what a browser shows
+  there is a separate change. Before the sanitiser, a body whose source holds the word `hidden`
+  goes through origin/main's own code, unchanged: it is parsed as HTML, each element with the
+  `hidden` attribute, which the sanitiser drops, carries `display:none` in its style instead,
+  and the tree is written back out. So an uncut HTML body reads exactly as origin/main reads it,
+  including where that differs from Postbox's reader (a tag the sanitiser drops, such as `<a>`,
+  can come back with the style and close an outer one; a self-closed `<script/>` becomes an
+  ordinary start tag, and what follows up to its end tag goes). The parse builds the whole tree
+  before compose's work budget applies, and it runs only in the conversion helper, whose limits
+  bound it (see the known limits below). The `rp` element, which a
   browser's own style sheet hides, is dropped; `dialog` and `datalist` are not let through
   the sanitiser, so their text is shown in the reader and read. Previews are Postbox's own:
   The same conversion makes `save_draft`'s quote. `snippet` is
@@ -779,6 +770,24 @@ Text keeps its own space characters. The rules:
   quote does not hide a code in the reply's preview (`Here it is 482913` above `> what's the
   login code they sent?` shows the code in the snippet and in a conversation read; reading the
   message alone with `uid` hides it).
+- Known limit: a crafted HTML body that origin/main's hidden-attribute parse cannot finish
+  within the helper's limits reads as "[This message could not be turned into text.]", marked
+  `body_cut`. Measured in the helper (darwin; the first also in a Linux container) with the word
+  `hidden` in each body, against a conversion that succeeded before this change:
+
+  | Body | Size | Ends | Time | Peak memory |
+  |---|---|---|---|---|
+  | 400 open fonts, then 20,000 paragraphs, with a hidden attribute | 162 KB | memory limit | 0.1 to 0.2 s | 70 to 74 MiB |
+  | Attributes merged into `html` or `body` | 128 KiB | converts | 4.6 to 4.8 s | 26 to 27 MiB |
+  | Attributes merged into `html` or `body` | 256 and 512 KiB | time limit | 10 s | 32 to 40 MiB |
+  | 400 fonts ended in a table | 128 to 512 KiB | memory limit | 0.1 s | 72 to 73 MiB |
+  | 400 fonts ended in a select | 128 KiB | memory limit | 0.1 s | 72 MiB |
+  | One element left open with many attributes or long attribute names, then paragraphs | 128 to 512 KiB | memory limit | 0.1 s | 72 to 77 MiB |
+
+  The other 133 of the 150 work-budget shapes and sizes (`growth_test.go`, 128, 256 and
+  512 KiB) convert as before; marketing-style mail of layout tables with `overflow:hidden`
+  converts unchanged at 128 to 511 KiB (21 to 25 MiB, under 0.1 s). origin/main parses the same
+  bodies in the server process, with no limit.
 
 `offset` counts characters of the redacted text, so reading on lines up with what was read.
 
@@ -1356,7 +1365,7 @@ Live, by hand, after the deploy:
 | Quoted history | Left out of every message of a conversation read but the oldest | The result already holds the messages quoted | Kevin, 2026-12-11 |
 | Redaction | Codes, card, SSN and long numbers, link tokens, before any result leaves the server | Keeps secrets in mail out of the model by default; best effort | Kevin, 2026-12-11 |
 | Redaction steps | main's rules on the text as written, then the number rules reading Unicode spaces as spaces on whole words only, then the query pass; spaces kept | Reading Unicode spaces as plain ones before main's rules showed what main hid in the same text (42 shapes); each step can only hide more | agent default |
-| Text cut before redaction | Snippets read at 544 characters and shown at 160; a cut text keeps the start its redaction shares with the redaction of the text without its last 192 bytes, less a link reaching the end; cuts travel as flags, never read from the text | A code word, the rest of a card or a password's `@` past the cut left the end judged without them; 192 bytes is the code rules' look-ahead (175) rounded up, exact when no mark lies between a code and its word; a date, a hidden link query or token, or long marked numbers between them reach further, as listed above; comparing two redactions needs no mapping of offsets | agent default |
+| Text cut before redaction | A cut body shows no ASCII digit (marks lose their last four, digit runs become `[number]`) and is never uncut by taking a quote out; a cut subject, snippet or attachment name keeps the start its redaction shares with the redaction of the text without its last 192 bytes (links, dates, long numbers and SSNs counted as nothing), and the plain run after it, less a link reaching the end; cuts travel as flags, never read from the text | A code word, the rest of a card or a password's `@` past the cut left the end judged without them. A cut HTML body's text is not a prefix of the whole body's (foster parenting, style rules past the cut), so no agreement between two redactions can be trusted there; for short surfaces it holds, but for U+E000 past the cut, as listed above | Kevin, 2026-12-19 (bodies); agent default (the rest) |
 | Times | UTC everywhere | The server knows no owner's time zone | agent default |
 | Throttling | Postbox's figures, new code, by mailbox and by caller, known pairs exempt | Postbox's is bound to its database and browser sign-in | agent default |
 | Process logs | No subjects, senders or content | That record belongs in the mailbox, encrypted | agent default |
@@ -1443,16 +1452,6 @@ Live, by hand, after the deploy:
     decision). One sender-built conversation gave a 16.8 MB answer and a peak of 160 to
     165 MiB; eight such reads at once across two mailboxes got the server killed for memory
     (origin/main sooner). Related to question 10; a limit is the owner's call.
-14. **Hidden text read with origin/main's own code** (Kevin, waiting on the owner's decision).
-    Running origin/main's hidden-attribute rewrite (an HTML parse and re-serialisation) in the
-    conversion helper would read hidden text and self-closed raw-text tags exactly as main
-    does. Its parse is unbounded, so the helper's limits stop it: a 162 KB body of 400 open
-    fonts then 20,000 paragraphs fails in 0.1 s at a 74 MiB peak. But of the work-budget shapes
-    (`growth_test.go`) at 128, 256 and 512 KiB with "hidden" in them, 17 of 150 that convert
-    today would fail: attributes merged into `html` or `body` (time limit at 256 KiB and over),
-    and fonts ended in a table or select and long open attributes (memory limit). Ordinary
-    marketing mail with `overflow:hidden` converts as before. Whether to accept that is the
-    owner's call.
 
 ## Existing code touched
 
