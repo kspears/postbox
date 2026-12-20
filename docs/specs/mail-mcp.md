@@ -203,6 +203,12 @@ Throttling, held in memory, counting only logins the mail server refused:
 - An address and password pair that has signed in since the server started is never blocked
   by either rule, and keeps that standing until the mail server refuses it. This is what stops
   one caller's failures locking out the other people behind a shared caller address.
+- Known limits, as on origin/main: mailbox names are free-form and callers are counted by /64,
+  so refusals for made-up names from many addresses can fill the 50,000-entry table, and then
+  any sign-in that needs a new entry is refused until windows expire. The pairs that signed in
+  are held in memory and lost on restart, so five wrong passwords every 15 minutes keep an
+  owner out after each deploy, and 20 refusals from a shared caller address block that address
+  for every mailbox (open question 14).
 
 The caller's address is not passed to the mail server. Callers from claude.ai and cloud
 scheduled tasks share Anthropic's addresses, and the mail jails would ban those on every port
@@ -483,14 +489,21 @@ and `body`.
   there is a separate change. Before the sanitiser, a body whose source holds the word `hidden`
   goes through origin/main's own code, unchanged: it is parsed as HTML, each element with the
   `hidden` attribute, which the sanitiser drops, carries `display:none` in its style instead,
-  and the tree is written back out. So an uncut HTML body reads exactly as origin/main reads it,
+  and the tree is written back out. So an uncut HTML body reads as origin/main reads it,
   including where that differs from Postbox's reader (a tag the sanitiser drops, such as `<a>`,
   can come back with the style and close an outer one; a self-closed `<script/>` becomes an
-  ordinary start tag, and what follows up to its end tag goes). The parse builds the whole tree
-  before compose's work budget applies, and it runs only in the conversion helper, whose limits
-  bound it (see the known limits below). The `rp` element, which a
-  browser's own style sheet hides, is dropped; `dialog` and `datalist` are not let through
-  the sanitiser, so their text is shown in the reader and read. Previews are Postbox's own:
+  ordinary start tag, and what follows up to its end tag goes), with three places where it
+  hides more: `<rp>` text is dropped (even with `style="display:inline"`, which webmail shows),
+  quotes deeper than 10 are written 10 deep, and a body with the word `hidden` that the parser
+  refuses (nested deeper than 512 elements) reads as "[This message could not be turned into
+  text.]", for a read and for a reply's quote, where origin/main reads it as sent, hidden text
+  included (`<p hidden>SECRET</p>` then 600 `<x>` shows SECRET there). The parse builds the
+  whole tree before compose's work budget applies, and it runs only in the conversion helper,
+  whose limits bound it (see the known limits below). The `rp` element, which a browser's own
+  style sheet hides, is dropped. `hidden` or `display:none` on an element the sanitiser removes
+  while keeping its text (`dialog`, `datalist`, `label`, `button`, `form`, `legend`, custom
+  elements) leaves the text showing: a browser hides it, Postbox's own reader shows it, and it
+  is read, as on origin/main. Previews are Postbox's own:
   The same conversion makes `save_draft`'s quote. `snippet` is
   Postbox's own. Remote content is never fetched.
 - A conversation of more than 100 messages in its folder is read as the folder's newest 100
@@ -548,7 +561,9 @@ and `body`.
 - The searches for the owner's replies, here and for `replied` in `list_conversations`, leave
   out a Message-ID longer than 984 characters, the most that fits RFC 5322's 998-character
   line as `Message-ID: <…>` (a Message-ID cannot be folded, so a longer one is not a real one,
-  and nothing answers it). They name at most 20 Message-IDs and 12 KiB of them at a time, so
+  and nothing answers it). The field can be folded before the id, which on its own continuation
+  line can reach 995 characters; one of 985 to 995 is left out too, so a reply to it is not
+  found. They name at most 20 Message-IDs and 12 KiB of them at a time, so
   a search stays under about 26 KiB, well inside dovecot's 64 KiB command line.
 - In a conversation read, every message but the oldest leaves out the earlier messages it
   quotes, which the result already holds: each run of lines starting `>` (an HTML
@@ -604,7 +619,9 @@ and `body`.
   its text ends in "[The rest of this message is too complex to read here.]" and it is marked
   `body_cut`. A newsletter of the largest size read here, written with every element styled
   and old templates' open fonts, uses under half of each budget.
-- A body the HTML parser refuses, nested over 512 elements deep, is that line alone. A body
+- A body the HTML parser refuses, nested over 512 elements deep, is that line alone; one that
+  also holds the word `hidden` is "[This message could not be turned into text.]" instead,
+  since the hidden-attribute rewrite cannot parse it (above). A body
   whose transfer encoding (base64 or quoted-printable) breaks part-way is read up to the fault
   and ends in "[The rest of this message could not be decoded.]". Both are marked `body_cut`;
   when several apply, the line names the one that cuts the text first. Webmail shows such
@@ -711,7 +728,11 @@ Text keeps its own space characters. The rules:
   before the part ended or its transfer encoding failed part-way (data trimmed from an
   incomplete base64 quantum or `=X` escape counts as a failure) while the text it keeps reaches
   the end of what was read: a read that stops inside a quoted line, which a snippet drops, ends
-  where the kept text was written, so that snippet is not cut. A clipped snippet's `…` follows
+  where the kept text was written, so that snippet is not cut. As a consequence, with a link of
+  roughly 150 to 530 characters before it, which redaction shortens, a number followed by a
+  quoted line longer than the read, with its code word after that line, shows in the snippet;
+  origin/main's 160-character snippet would not reach the number, and with a short link
+  origin/main shows it too. A clipped snippet's `…` follows
   its last word, and a mark the clip would split goes whole.
   A cut body (read from its first 512 KiB, or cut by the work budget or a broken encoding) shows no
   ASCII digit: what follows the cut, or what the conversion did not reach, could change how any
@@ -723,7 +744,14 @@ Text keeps its own space characters. The rules:
   stay: outside links, no rule hides letters. Quotes are taken out first as for any body, and
   the body stays cut whatever they took with them. Known limits: in a cut HTML body, text a
   style rule past the cut would hide can show as words, never digits; a quote or Outlook-style
-  header block that straddles the cut is not taken out, and shows as words.
+  header block that straddles the cut is not taken out, and shows as words; and a link cut
+  short is dropped only when its run reaches the end of the text, so when the converter writes
+  something after it (an anchor's ` <href>`, or text a table's foster parenting moves), up to
+  19 letters of a token, or the start of a user name and password whose `@` lies past the cut,
+  can show (`<a href="https://example.com/reset/ABCDEFGHIJKLMNOPQRSTuvwxyzabcdefGHIJ">https://example.com/reset/ABCDEFGHIJKLMNOPQRS`
+  cut there shows the 19 letters; `<table><tr><td>Hi there</td></tr>Log in:
+  https://admin:SuperSecretPassw` shows the password's start). Digits never show; origin/main
+  reads the whole body and shows `[token]`.
   Subjects, snippets and attachment names that are cut keep their numbers where the rest could
   not change them. A rule reads past a match to decide it (the code word after a number; the
   rest of a spaced card number), so the server keeps only what two redactions agree on: it
@@ -770,8 +798,15 @@ Text keeps its own space characters. The rules:
   quote does not hide a code in the reply's preview (`Here it is 482913` above `> what's the
   login code they sent?` shows the code in the snippet and in a conversation read; reading the
   message alone with `uid` hides it).
+- Known limit: `save_draft` quotes the start of a cut body in the clear (a draft is the owner's
+  mail) and returns `quote_truncated`. Read back from Drafts, the draft is an ordinary whole
+  body, so a number that straddled the cut can show in part (`Your card 4539 1488`, where the
+  whole body would give `[card ••6467]`).
+- Known limit: a reply's quote and a read take the HTML part of a multipart/alternative
+  whatever its size, so one with an empty text/html and a real text/plain reads as empty (as on
+  origin/main) and its reply now quotes nothing, where origin/main's reply quoted the plain text.
 - Known limit: a crafted HTML body that origin/main's hidden-attribute parse cannot finish
-  within the helper's limits reads as "[This message could not be turned into text.]", marked
+  within the helper's limits, or refuses (nested deeper than 512 elements), reads as "[This message could not be turned into text.]", marked
   `body_cut`. Measured in the helper (darwin; the first also in a Linux container) with the word
   `hidden` in each body, against a conversion that succeeded before this change:
 
@@ -1451,7 +1486,19 @@ Live, by hand, after the deploy:
 13. **Memory for a whole `read_conversation` answer** (Kevin, waiting on the owner's
     decision). One sender-built conversation gave a 16.8 MB answer and a peak of 160 to
     165 MiB; eight such reads at once across two mailboxes got the server killed for memory
-    (origin/main sooner). Related to question 10; a limit is the owner's call.
+    (origin/main sooner). Related to question 10; a limit is the owner's call. One crafted cut
+    body can also make the server itself hold about 54 MiB while it answers: the helper's
+    answer comes just under the 8 MiB `maxHelperOutput` (the `[number]` marks grow a
+    digit-heavy text about 1.9 times), then the copies made reading and paging it. The
+    conversion slot is released before that memory is, and the "two children and the server
+    fit 256 MiB" sum does not count it. Not measured in a container; origin/main converts in
+    the server with no limit.
+14. **Sign-in lockout by refusals** (Kevin, waiting on the owner's decision). The throttle's
+    table can be filled with made-up mailbox names from many /64s, after which new sign-ins are
+    refused until windows expire; known-good pairs are lost on restart, so an attacker's five
+    wrong passwords every 15 minutes keep the owner out after each deploy; 20 refusals from a
+    shared caller address block it for every mailbox. Same on origin/main. Persisting known
+    pairs or a different key is the owner's call.
 
 ## Existing code touched
 
