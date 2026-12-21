@@ -203,7 +203,7 @@ Throttling, held in memory, counting only logins the mail server refused:
 - An address and password pair that has signed in since the server started is never blocked
   by either rule, and keeps that standing until the mail server refuses it. This is what stops
   one caller's failures locking out the other people behind a shared caller address.
-- Known limits, as on origin/main: mailbox names are free-form and callers are counted by /64,
+- Known limits, as on origin/main: mailbox names are free-form and callers are counted by address (IPv6 by /64),
   so refusals for made-up names from many addresses can fill the 50,000-entry table, and then
   any sign-in that needs a new entry is refused until windows expire. The pairs that signed in
   are held in memory and lost on restart, so five wrong passwords every 15 minutes keep an
@@ -799,15 +799,22 @@ Text keeps its own space characters. The rules:
   login code they sent?` shows the code in the snippet and in a conversation read; reading the
   message alone with `uid` hides it).
 - Known limit: `save_draft` quotes the start of a cut body in the clear (a draft is the owner's
-  mail) and returns `quote_truncated`. Read back from Drafts, the draft is an ordinary whole
-  body, so a number that straddled the cut can show in part (`Your card 4539 1488`, where the
-  whole body would give `[card ••6467]`).
+  mail) and returns `quote_truncated`. Read back from Drafts, a draft under 512 KiB is an
+  ordinary whole body, so a number that straddled the cut can show in part (`Your card 4539
+  1488`, where the whole body would give `[card ••6467]`). That is the case when the original
+  was HTML, whose text is usually far shorter than its source, or was cut for being too complex
+  (checked in the converter, not on a live server). The quote of a plain-text body cut at
+  512 KiB makes the draft itself longer than that, so it reads as a cut body and shows no digit
+  (measured live).
 - Known limit: a reply's quote and a read take the HTML part of a multipart/alternative
   whatever its size, so one with an empty text/html and a real text/plain reads as empty (as on
   origin/main) and its reply now quotes nothing, where origin/main's reply quoted the plain text.
 - Known limit: a crafted HTML body that origin/main's hidden-attribute parse cannot finish
-  within the helper's limits, or refuses (nested deeper than 512 elements), reads as "[This message could not be turned into text.]", marked
-  `body_cut`. Measured in the helper (darwin; the first also in a Linux container) with the word
+  within the helper's limits, or refuses (nested deeper than 512 elements), reads as "[This
+  message could not be turned into text.]", marked `body_cut`. The word `hidden` is enough to
+  send a body through that parse, `overflow:hidden` in a style included, so old mail with
+  hundreds of unclosed `<font>` tags and such a style now reads as that line where it read as
+  its text before. Measured in the helper (darwin; the first also in a Linux container) with the word
   `hidden` in each body, against a conversion that succeeded before this change:
 
   | Body | Size | Ends | Time | Peak memory |
@@ -1491,8 +1498,12 @@ Live, by hand, after the deploy:
     answer comes just under the 8 MiB `maxHelperOutput` (the `[number]` marks grow a
     digit-heavy text about 1.9 times), then the copies made reading and paging it. The
     conversion slot is released before that memory is, and the "two children and the server
-    fit 256 MiB" sum does not count it. Not measured in a container; origin/main converts in
-    the server with no limit.
+    fit 256 MiB" sum does not count it. Measured in a container with the production limits
+    (0.5 CPU, 256 MiB): that body read from two mailboxes at once, then eight reads at once
+    across the two, several rounds, peaked at 214 MiB in one run and 127 MiB in another, every
+    call was answered and nothing was killed; with two helpers sharing the CPU most of those
+    conversions ran into the 10 s limit. origin/main, which converts in the server with no
+    limit, was killed for memory by the two reads alone.
 14. **Sign-in lockout by refusals** (Kevin, waiting on the owner's decision). The throttle's
     table can be filled with made-up mailbox names from many /64s, after which new sign-ins are
     refused until windows expire; known-good pairs are lost on restart, so an attacker's five

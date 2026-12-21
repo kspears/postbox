@@ -335,7 +335,8 @@ func runHelperMeasured(t *testing.T, j job) (r result, ok bool, took time.Durati
 // origin/main's hidden-attribute rewrite builds the whole tree before compose's work budget:
 // on this 162 KB body it allocated about 2.3 GB in the server. It now runs only in the helper,
 // whose memory limit stops it: the conversion fails well inside its time limit, and the
-// helper's peak resident memory stays near its 64 MiB limit.
+// helper's peak resident memory stays near its 64 MiB limit (the race detector's own memory,
+// about three times as much again, aside).
 func TestHiddenRewriteBoundedInHelper(t *testing.T) {
 	var b strings.Builder
 	b.WriteString("<p hidden>")
@@ -349,7 +350,7 @@ func TestHiddenRewriteBoundedInHelper(t *testing.T) {
 	if ok {
 		t.Errorf("converted: %.80q", r.Text)
 	}
-	if took > convertTimeout/2 || peak > 2*int64(childMaxHeap) {
+	if took > convertTimeout/2 || peak > 2*int64(childMaxHeap)*slow {
 		t.Errorf("took %v, peak %d MiB", took, peak>>20)
 	}
 	if res, err := convert(t.Context(), "a@example.test", j); err != nil || !res.Failed {
@@ -376,9 +377,10 @@ func TestHiddenRewriteTimeLimit(t *testing.T) {
 }
 
 // A body nested deeper than the parser allows cannot have its hidden attributes rewritten.
-// origin/main then reads it as sent, so text under a hidden attribute shows: whenever the
-// sanitiser drops the deep tags, and also whenever the work budget cuts the body before them.
-// Here the conversion fails instead, in the helper and so for a read and a reply's quote alike.
+// origin/main then reads it as sent, so text under a hidden attribute shows whenever the
+// sanitiser drops the deep tags. Before this was a failure, this branch showed it in one more
+// case, where its work budget cut the body before the deep tags and origin/main showed nothing.
+// The conversion fails instead, in the helper and so for a read and a reply's quote alike.
 func TestHiddenRewriteFailsClosed(t *testing.T) {
 	deep := map[string]string{
 		"tags the sanitiser drops": `<p>Visible</p><p hidden>SECRET hidden attr</p>` + strings.Repeat("<x>", 600) + `<p>tail</p>`,

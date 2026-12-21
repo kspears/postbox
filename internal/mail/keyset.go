@@ -100,8 +100,9 @@ func (c *Conn) ConversationsBefore(folder string, before *Cursor) (convs []Conve
 }
 
 // maxMessageIDLen is the longest Message-ID, without its angle brackets, that the searches for
-// replies name: the most that fits RFC 5322's line of 998 characters as "Message-ID: <id>". A
-// Message-ID cannot be folded, so a longer one is not a real one and nothing answers it.
+// replies name: the most that fits RFC 5322's line of 998 characters as "Message-ID: <id>". The
+// field can be folded before the id, which lets one reach 995 characters; one that long is left
+// out as well (spec, known limits).
 const maxMessageIDLen = 998 - len("Message-ID: <>")
 
 // maxSearchIDBytes bounds the Message-IDs one search names. repliesIn names each twice, so a

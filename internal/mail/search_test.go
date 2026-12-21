@@ -108,14 +108,14 @@ func TestEachFolderPanic(t *testing.T) {
 	defer log.SetOutput(os.Stderr)
 	_, err := eachFolder([]string{"a", "b", "c"}, func(f string) ([]int, error) {
 		if f == "b" {
-			panic("Subject: fake private words")
+			panic("Subject: fake zebraquartz words")
 		}
 		return []int{1}, nil
 	})
-	if !errors.Is(err, ErrInternal) || strings.Contains(err.Error(), "private") {
+	if !errors.Is(err, ErrInternal) || strings.Contains(err.Error(), "zebraquartz") {
 		t.Errorf("error %v, want ErrInternal", err)
 	}
-	if !strings.Contains(logged.String(), "panic") || strings.Contains(logged.String(), "private") {
+	if !strings.Contains(logged.String(), "panic") || strings.Contains(logged.String(), "zebraquartz") {
 		t.Errorf("log: %q", logged.String())
 	}
 	var nilMap map[string]int
