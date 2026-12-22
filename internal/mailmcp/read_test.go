@@ -1,6 +1,7 @@
 package mailmcp
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -69,6 +70,36 @@ func TestKept(t *testing.T) {
 		if got := isKept(tt.folder, tt.flags); got != tt.want {
 			t.Errorf("%s %v: %v", tt.folder, tt.flags, got)
 		}
+	}
+}
+
+// Text hidden by an element the sanitiser removes while keeping its text is not read, in the
+// process and through the helper: hidden, display:none, a class rule and a zero size.
+func TestHiddenOnRemovedElements(t *testing.T) {
+	run := func(doc string) string {
+		j := job{Source: doc, HTML: true, Redact: true}
+		got := j.run()
+		if r, err := convert(t.Context(), "a@example.test", j); err != nil || r.Failed || r.Text != got.Text {
+			t.Errorf("%s: helper gave %q, failed %v, %v; run %q", doc, r.Text, r.Failed, err, got.Text)
+		}
+		return got.Text
+	}
+	for _, tag := range []string{"label", "button", "form", "legend", "x-y", "dialog", "datalist"} {
+		for _, hide := range []string{`hidden`, `style="display:none"`, `class="h"`, `style="font-size:0"`} {
+			doc := fmt.Sprintf(`<style>.h{display:none}</style><p>Before</p><%s %s>SECRET <b>SECRET</b></%[1]s><p>After</p>`, tag, hide)
+			if got := run(doc); strings.Join(strings.Fields(got), " ") != "Before After" {
+				t.Errorf("%s: %q", doc, got)
+			}
+		}
+		// The same element shown reads as before.
+		doc := fmt.Sprintf(`<style>.h{display:none}</style><p>Before</p><%s class="k">Shown</%[1]s><p>After</p>`, tag)
+		if got := run(doc); strings.Join(strings.Fields(got), " ") != "Before Shown After" {
+			t.Errorf("%s: %q", doc, got)
+		}
+	}
+	if got := run(`<style>.h{display:none}</style><label style="display:none">SECRET1</label><button hidden>SECRET2</button>` +
+		`<form hidden>SECRET3</form><label class="h">SECRET4</label><x-y hidden>SECRET5</x-y><legend style="font-size:0">SECRET6</legend>`); got != "" {
+		t.Errorf("all six: %q", got)
 	}
 }
 

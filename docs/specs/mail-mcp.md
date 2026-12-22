@@ -500,10 +500,17 @@ and `body`.
   included (`<p hidden>SECRET</p>` then 600 `<x>` shows SECRET there). The parse builds the
   whole tree before compose's work budget applies, and it runs only in the conversion helper,
   whose limits bound it (see the known limits below). The `rp` element, which a browser's own
-  style sheet hides, is dropped. `hidden` or `display:none` on an element the sanitiser removes
-  while keeping its text (`dialog`, `datalist`, `label`, `button`, `form`, `legend`, custom
-  elements) leaves the text showing: a browser hides it, Postbox's own reader shows it, and it
-  is read, as on origin/main. Previews are Postbox's own:
+  style sheet hides, is dropped. Text hidden, in any of the ways
+  above, by an element the sanitiser removes while keeping its text (`label`, `button`, `form`,
+  `legend`, `dialog`, `datalist`, `body`, custom elements, an `<a>` with no attribute left) is
+  left out too, link addresses included, though Postbox's own reader shows it: the hiding goes
+  with the tag, so it is read before the sanitiser runs (`compose.DropHidden`). A body with
+  such an element has a copy parsed with every tag in place, as a browser builds it; the text
+  that copy hides is taken out of the source, tags left where they were, and what is left is
+  read as any other body, so such an element can only take text away. `dialog` and `datalist` with nothing that hides them, which
+  a browser's own style sheet hides, are read as Postbox's reader shows them. The copy is
+  parsed within compose's work budget: past it the text is left out and the body is marked
+  `body_cut`. Previews are Postbox's own:
   The same conversion makes `save_draft`'s quote. `snippet` is
   Postbox's own. Remote content is never fetched.
 - A conversation of more than 100 messages in its folder is read as the folder's newest 100
@@ -825,6 +832,10 @@ Text keeps its own space characters. The rules:
   | 400 fonts ended in a table | 128 to 512 KiB | memory limit | 0.1 s | 72 to 73 MiB |
   | 400 fonts ended in a select | 128 KiB | memory limit | 0.1 s | 72 MiB |
   | One element left open with many attributes or long attribute names, then paragraphs | 128 to 512 KiB | memory limit | 0.1 s | 72 to 77 MiB |
+
+  An element the sanitiser removes that hides text (above) costs a second budgeted parse: put
+  before the same shapes at 128 and 500 KiB, it makes 400 fonts ended in a table or a select
+  pass the memory limit too, and cuts some others sooner; each is marked `body_cut`.
 
   The other 133 of the 150 work-budget shapes and sizes (`growth_test.go`, 128, 256 and
   512 KiB) convert as before; marketing-style mail of layout tables with `overflow:hidden`

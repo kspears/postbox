@@ -50,9 +50,10 @@ func bodyEnd(src pbmail.Source, complex bool) string {
 }
 
 // bodyText is a message body as plain text, without what Postbox's rendering would hide from a
-// person. An HTML body's hidden attribute becomes display:none first, because the sanitiser
-// drops the attribute and the text would show; this is origin/main's code, and it runs only in
-// the conversion helper (see convert), whose memory limit bounds the tree it builds. cut reports
+// person, or would hide but for the sanitiser removing the tag that hides it (see
+// compose.DropHidden). An HTML body's hidden attribute becomes display:none first, because the
+// sanitiser drops the attribute and the text would show; that rewrite runs only in the
+// conversion helper (see convert), whose memory limit bounds the tree it builds. cut reports
 // that the text is not the whole body, which is too complex to convert (see compose.VisibleText).
 // ok is false when the hidden attributes could not be rewritten: the body is then not read at
 // all, because its hidden text would show.
@@ -66,8 +67,13 @@ func bodyText(source string, html bool) (text string, cut, ok bool) {
 		}
 	}
 	res := render.HTML(source, render.Options{})
+	visible, dropCut := compose.DropHidden(source, res.CSS)
+	if visible != source {
+		// The sheet stays the whole body's: its text can be among what was dropped.
+		res.HTML = render.HTML(visible, render.Options{}).HTML
+	}
 	text, cut = compose.VisibleText(res.HTML, res.CSS)
-	return text, cut, true
+	return text, cut || dropCut, true
 }
 
 // unhideAttribute rewrites every element with the hidden attribute to carry display:none in its
