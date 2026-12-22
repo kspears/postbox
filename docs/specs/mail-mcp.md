@@ -477,7 +477,8 @@ and `body`.
   under 0.1, by a style attribute or by a style sheet rule whose selector is a plain tag, class
   or id, with a later or more specific visible value winning as in a browser. A style
   attribute over 64 KiB hides nothing: Postbox's sanitiser drops it whole, so what it would
-  hide shows in Postbox's reader and is read here too. Inside an
+  hide shows in Postbox's reader and is read here too. The `hidden` attribute hides whatever the
+  length of the style beside it. Inside an
   `@media` whose type is `screen`, `all`, absent or negated, only declarations that hide count,
   and its conditions are not read: a rule there may hide more from Claude than a person sees,
   but no rule shows Claude text that a person would see only at some window size. Text hidden

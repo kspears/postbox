@@ -157,10 +157,16 @@ func unhideAttribute(doc string) (string, bool) {
 	return b.String(), true
 }
 
+// setStyle puts display:none first in n's style, or alone when the style with it would be longer
+// than the sanitiser keeps, which would drop it too and show the text.
 func setStyle(n *nethtml.Node) {
+	const none = "display:none;"
 	for i, a := range n.Attr {
 		if strings.EqualFold(a.Key, "style") {
-			n.Attr[i].Val = "display:none;" + a.Val
+			if len(none)+len(a.Val) > render.MaxInlineStyle {
+				a.Val = ""
+			}
+			n.Attr[i].Val = none + a.Val
 			return
 		}
 	}
