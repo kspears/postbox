@@ -141,6 +141,7 @@ func TestHiddenTextKeepsMasks(t *testing.T) {
 		`<p>Login to see</p><table><tr><td><label hidden>Units: </label>150</td><td><label hidden>Sold: </label>120</td></tr></table>`:                                                         "Login to see\n150  120",
 		`A</p><label hidden>x</label></p>B`:                                                                                                                                                    "A\n\nB",
 		`<form hidden>Login</form><p>Order 5188505</p><p>` + strings.Repeat("a ", 30) + `<a href="https://shop.test/o/5188505">Track 5188505</a></p>`:                                          "Order [number]\n" + strings.Repeat("a ", 30) + "Track [number] <https://shop.test/o/5188505>",
+		`<label hidden>Your code: </label>see https://x.test/o/482913 and 482913`:                                                                                                              "see https://x.test/o/[number] and [number]",
 		`<label hidden>x</label><p>Order 100234: https://shop.test/o?id=100234</p>`:                                                                                                            "Order 100234: https://shop.test/o?[…]",
 		`<form hidden>Login</form><p>Paid $45.99 on 2026-12-14. See https://shop.test/u</p>`:                                                                                                   "Paid $45.99 on 2026-12-14. See https://shop.test/u",
 	} {

@@ -518,8 +518,9 @@ and `body`.
   compared by value: one that is masked with the text in place is "[number]" wherever it stands,
   even where it was shown, but in a link that was shown whole. A number the hidden text had
   digits joined to is "[number]" too, unless the same number also stands alone and was shown:
-  no number is read that is not shown with the text in place. A link's token is masked only if what is left reads as a link: a
-  sender who hides the start of a link shows its token. A link no part
+  no digits are read that are not shown with the text in place. A link's token, or a user name and password in it, is
+  masked only if what is left reads as one link: a sender who hides the start or the middle of a
+  link shows them. A link no part
   of which is seen, for a hidden visibility or a zero font size such an element gives it, is read
   without its address; one with an image in it keeps it at a zero font size. `dialog` and `datalist` with nothing that hides them, which
   a browser's own style sheet hides, are read as Postbox's reader shows them. The copy is
