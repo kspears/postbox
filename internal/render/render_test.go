@@ -2,6 +2,7 @@ package render
 
 import (
 	"regexp"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -125,6 +126,29 @@ func TestViewportUnitsAreDropped(t *testing.T) {
 	got := FilterInlineStyle(`min-height: 100vh; height: 50dvh; width: 10vmax; margin: 4px; padding: 2em`)
 	if got != "margin:4px;padding:2em;" {
 		t.Errorf("got %q", got)
+	}
+}
+
+// A style attribute longer than maxInlineStyle is dropped whole, before the CSS parser holds
+// its tokens: a 4 MiB one took 600 MB.
+func TestLongInlineStyleIsDropped(t *testing.T) {
+	style := func(n int) string { return "color:red;x:" + strings.Repeat("y", n-len("color:red;x:")) }
+	if got := FilterInlineStyle(style(maxInlineStyle)); got != "color:red;" {
+		t.Errorf("a style of %d bytes: %q", maxInlineStyle, got)
+	}
+	if got := FilterInlineStyle(style(maxInlineStyle + 1)); got != "" {
+		t.Errorf("a style of %d bytes: %q", maxInlineStyle+1, got)
+	}
+	doc := `<p style="font-size:` + strings.Repeat("1 ", 2<<20) + `">x</p>`
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	got := HTML(doc, Options{}).HTML
+	runtime.ReadMemStats(&after)
+	if got != "<p>x</p>" {
+		t.Errorf("got %.100q", got)
+	}
+	if n := after.TotalAlloc - before.TotalAlloc; n > 256<<20 {
+		t.Errorf("a 4 MiB style attribute allocated %d MB", n>>20)
 	}
 }
 

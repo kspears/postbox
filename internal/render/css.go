@@ -155,8 +155,16 @@ func FilterStyleSheet(sheet string) string {
 	return escapeForStyleElement(b.String())
 }
 
-// FilterInlineStyle filters a style attribute's declarations the same way.
+// maxInlineStyle is the longest style attribute kept. The parser holds every token of a
+// declaration at once, well over a hundred times its size: one 4 MiB attribute took 600 MB.
+const maxInlineStyle = 64 << 10
+
+// FilterInlineStyle filters a style attribute's declarations the same way. One longer than
+// maxInlineStyle is dropped whole.
 func FilterInlineStyle(style string) string {
+	if len(style) > maxInlineStyle {
+		return ""
+	}
 	p := css.NewParser(parse.NewInputString(style), true)
 	var b strings.Builder
 	for {
