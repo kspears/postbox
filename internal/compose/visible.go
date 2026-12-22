@@ -37,7 +37,7 @@ func VisibleText(html, sheet string) (text string, cut bool) {
 		return "", true
 	}
 	p := pruner{rules: indexSheet(sheet), seen: map[styleKey][nProps]effect{}}
-	p.prune(root, false, false)
+	p.prune(root, false, false, false)
 	text, full := treeToText(root, textLimit(html))
 	return text, cut || full
 }
@@ -48,8 +48,8 @@ func VisibleText(html, sheet string) (text string, cut bool) {
 // render.HTML's style sheet for doc, and what hides is what VisibleText says hides. A doc with
 // no such tag is returned as it is.
 //
-// Only text and link addresses are taken out, never a tag, and each text leaves a dropped in its
-// place, which VisibleText removes: text decides where the parser reopens a <b> left open. So
+// Only text and link addresses are taken out, never a tag, and each text leaves a Dropped in its
+// place, for the caller to take out of VisibleText's text: text decides where the parser reopens a <b> left open. So
 // the result parses to the tree doc does, and cannot show what doc would not. Which go is read from a tree of doc with
 // every tag in place, as a browser builds it, since the removed tags decide what is inside
 // what. That tree is built from a copy with a mark in place of each text and address, and one
@@ -82,7 +82,7 @@ func DropHidden(doc, sheet string) (visible string, cut bool) {
 		case nethtml.TextToken:
 			// White space, and the NUL the parser ignores, reopen nothing and stay.
 			if strings.Trim(string(z.Text()), " \t\r\n\f\x00") != "" {
-				hidden[at] = dropped
+				hidden[at] = Dropped
 				raw = fmt.Sprintf("%s%d;", mark, at)
 			}
 			marked.WriteString(raw)
@@ -111,7 +111,7 @@ func DropHidden(doc, sheet string) (visible string, cut bool) {
 		n.Attr = hideByAttr(n.Attr)
 	}
 	p.links = true
-	p.prune(root, false, false)
+	p.prune(root, false, false, false)
 	for n := range root.Descendants() {
 		marks := attr(n, "href")
 		if n.Type == nethtml.TextNode {
@@ -189,8 +189,8 @@ func hideByAttr(attrs []nethtml.Attribute) []nethtml.Attribute {
 // markup finds a tag or a comment in text, which only raw text (a <style>, a <noembed>) can hold.
 var markup = regexp.MustCompile(`<[a-zA-Z/!?]`)
 
-// dropped stands for a text DropHidden took out: a code point no text uses.
-const dropped = "\uFDD0"
+// Dropped stands for a text DropHidden took out: a code point no text uses.
+const Dropped = "\uFDD0"
 
 func setHref(t nethtml.Token, to string) {
 	for i, a := range t.Attr {
@@ -487,8 +487,8 @@ type styleKey struct{ tag, id, class, style string }
 // style or class.
 type pruner struct {
 	rules ruleIndex
-	// links takes the address off a link no part of which is seen for its inherited visibility
-	// or font size.
+	// links takes the address off a link no part of which is seen, for the visibility or font size
+	// it inherits from an element render.HTML removes.
 	links bool
 	seen  map[styleKey][nProps]effect
 }
@@ -504,14 +504,13 @@ func (p *pruner) style(n *nethtml.Node) [nProps]effect {
 }
 
 // prune removes what a person would not see. hidden and zero are the inherited visibility
-// and font size. shows reports that text or an image to see is left in n.
-func (p *pruner) prune(n *nethtml.Node, hidden, zero bool) (shows bool) {
+// and font size, and removed whether an element render.HTML removes set one. shows reports that text or an image to see is left in n.
+func (p *pruner) prune(n *nethtml.Node, hidden, zero, removed bool) (shows bool) {
 	for c := n.FirstChild; c != nil; {
 		next := c.NextSibling
 		switch c.Type {
 		case nethtml.TextNode:
-			c.Data = strings.ReplaceAll(c.Data, dropped, "")
-			if hidden || zero || c.Data == "" {
+			if hidden || zero {
 				n.RemoveChild(c)
 				break
 			}
@@ -531,9 +530,11 @@ func (p *pruner) prune(n *nethtml.Node, hidden, zero bool) (shows bool) {
 			if size := st[fontSize]; size.set {
 				z = size.hides || zero && size.relative
 			}
+			r := removed || p.links && (st[visibility].hides || st[fontSize].hides) &&
+				render.Unwraps(nethtml.Token{Type: nethtml.StartTagToken, Data: c.Data, Attr: c.Attr})
 			// A font size does not hide an image; newsletters set it to zero around them.
-			inside := p.prune(c, h, z) || c.Data == "img" && !h
-			if p.links && c.Data == "a" && (h || z) && !inside {
+			inside := p.prune(c, h, z, r) || c.Data == "img" && !h
+			if r && c.Data == "a" && (h || z) && !inside {
 				// Nothing of the link is seen, so neither is its address.
 				c.Attr = slices.DeleteFunc(c.Attr, func(a nethtml.Attribute) bool { return a.Key == "href" })
 			}

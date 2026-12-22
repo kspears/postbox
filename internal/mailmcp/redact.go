@@ -47,21 +47,26 @@ type numberRules struct {
 	wholeWords bool
 }
 
-// keepMasks masks each number in s, a redacted text with hidden text taken out of it, that was,
-// the redacted text with the hidden text in it, does not show. The hidden text can name a code
-// or part a number from the next word, and without it no rule may find the number.
+// keepMasks masks each number in s, a redacted text with hidden text taken out of it, that is
+// masked in was, the text before both. The hidden text can name a code or part a number from the
+// next word, and without it no rule may find the number.
 func keepMasks(s, was string) string {
-	shown := map[string]bool{}
-	for _, d := range reDigits.FindAllString(reLastFour.ReplaceAllString(was, ""), -1) {
-		shown[d] = true
+	set := func(re *regexp.Regexp, s string) map[string]bool {
+		found := map[string]bool{}
+		for _, v := range re.FindAllString(s, -1) {
+			found[v] = true
+		}
+		return found
 	}
+	redacted := reLastFour.ReplaceAllString(redact(was), "[]")
+	before, shown, parts := set(reNumberRun, was), set(reNumberRun, redacted), set(reDigits, redacted)
 	return reMarkOrRun.ReplaceAllStringFunc(s, func(run string) string {
-		if !strings.HasPrefix(run, "[") {
-			for _, d := range reDigits.FindAllString(run, -1) {
-				if !shown[d] {
-					return "[number]"
-				}
-			}
+		if run[0] == '[' || shown[run] {
+			return run
+		}
+		// A run was does not have is one that numbers parted by hidden text make together.
+		if before[run] || slices.ContainsFunc(reDigits.FindAllString(run, -1), func(d string) bool { return !parts[d] }) {
+			return "[number]"
 		}
 		return run
 	})

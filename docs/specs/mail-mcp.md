@@ -514,10 +514,11 @@ and `body`.
   what a browser shows in two cases, both read as hidden: in a body with no doctype, where a
   browser gives a table its own font size inside `font-size:0`, and a button inside one. A
   number that is masked with that text in place stays masked without it, as "[number]" when no
-  rule finds it any more: the text can name a code, or part a number from the next word. In
-  such a body a link no part
-  of which is seen, for a hidden visibility or a zero font size around it, is read without its
-  address; one with an image in it keeps it at a zero font size. `dialog` and `datalist` with nothing that hides them, which
+  rule finds it any more: the text can name a code, or part a number from the next word, from
+  which a space parts it now. A link's token is masked only if what is left reads as a link: a
+  sender who hides the start of a link shows its token. A link no part
+  of which is seen, for a hidden visibility or a zero font size such an element gives it, is read
+  without its address; one with an image in it keeps it at a zero font size. `dialog` and `datalist` with nothing that hides them, which
   a browser's own style sheet hides, are read as Postbox's reader shows them. The copy is
   parsed within compose's work budget: past it the text is left out and the body is marked
   `body_cut`; one whose text to take out is raw text holding tags (`<noembed><b></noembed>`) or
@@ -847,8 +848,8 @@ Text keeps its own space characters. The rules:
   | 400 fonts ended in a select | 128 KiB | memory limit | 0.1 s | 72 MiB |
   | One element left open with many attributes or long attribute names, then paragraphs | 128 to 512 KiB | memory limit | 0.1 s | 72 to 77 MiB |
 
-  An element the sanitiser removes that hides text (above) costs more parses, about twice the time at worst (128 KiB of
-  attributes merged into `body`, 3.8 s to 7.8 s on a laptop): put
+  An element the sanitiser removes that hides text (above) costs more parses, about twice the time at worst: 128 KiB of
+  attributes merged into `body`, 4 to 5 s without one on a laptop, can reach the time limit. Put
   before the same shapes at 128 and 500 KiB, 400 fonts ended in a table or a select reach the
   memory limit or are cut, and some others are cut sooner; each is marked `body_cut`.
 

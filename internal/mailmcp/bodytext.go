@@ -1,7 +1,10 @@
 package mailmcp
 
 import (
+	"regexp"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	nethtml "golang.org/x/net/html"
 
@@ -79,8 +82,32 @@ func bodyText(source string, html bool) (text string, cut bool, was string, ok b
 	was = text
 	// The sheet stays the whole body's: its text can be among what was dropped.
 	text, cut = compose.VisibleText(render.HTML(doc, render.Options{}).HTML, res.CSS)
-	return text, cut || dropCut, was, true
+	return closeGaps(text), cut || dropCut, was, true
 }
+
+var goneLine = regexp.MustCompile(`(?m)^[ \t]*` + compose.Dropped + `[ \t` + compose.Dropped + `]*(?:\n|\z)`)
+
+// closeGaps takes compose.Dropped out of s, with the lines that hold nothing else. A number keeps
+// a space from a letter or digit the text taken out parted it from.
+func closeGaps(s string) string {
+	parts := strings.Split(goneLine.ReplaceAllString(s, ""), compose.Dropped)
+	var b strings.Builder
+	last := ' ' // the last rune written
+	for _, part := range parts {
+		if part == "" {
+			continue
+		}
+		next, _ := utf8.DecodeRuneInString(part)
+		if unicode.IsDigit(last) && (unicode.IsDigit(next) || unicode.IsLetter(next)) || unicode.IsLetter(last) && unicode.IsDigit(next) {
+			b.WriteByte(' ')
+		}
+		b.WriteString(part)
+		last, _ = utf8.DecodeLastRuneInString(part)
+	}
+	return strings.TrimSpace(blankLines.ReplaceAllString(b.String(), "\n\n"))
+}
+
+var blankLines = regexp.MustCompile(`\n{3,}`)
 
 // unhide is unhideAttribute for a body that may have the attribute.
 func unhide(doc string) (string, bool) {

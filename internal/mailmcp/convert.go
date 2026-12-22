@@ -88,6 +88,7 @@ func (j job) run() result {
 	}
 	if j.Strip {
 		r.Text, r.Quote = stripQuoted(r.Text)
+		was, _ = stripQuoted(was)
 	}
 	switch {
 	case !j.Redact:
@@ -96,7 +97,7 @@ func (j job) run() result {
 	default:
 		r.Text = redact(r.Text)
 		if was != "" {
-			r.Text = keepMasks(r.Text, redact(was))
+			r.Text = keepMasks(r.Text, was)
 		}
 	}
 	return r
