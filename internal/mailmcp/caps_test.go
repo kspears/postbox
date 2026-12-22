@@ -2,6 +2,8 @@ package mailmcp
 
 import (
 	"encoding/json"
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -238,5 +240,60 @@ func TestAttachmentNameRedactedShort(t *testing.T) {
 	want := clipCut(redactCut(firstBytes(name, maxNameRedacted), true), true, maxName, cutMark)
 	if got := o.Attachments[0].Name; got != want || !strings.HasSuffix(got, cutMark) {
 		t.Errorf("name %q, want %q", got, want)
+	}
+}
+
+// headerBytes is the bytes msgs' headers take in a result.
+func headerBytes(msgs []messageOut) int {
+	total := 0
+	for _, m := range msgs {
+		b, _ := json.Marshal(m)
+		total += len(b) + 1
+	}
+	return total
+}
+
+// A conversation's messages are kept newest first while their headers fit maxAnswerHeaders;
+// the newest is kept whatever its size. Ordinary mail is nowhere near the limit.
+func TestHeadersFit(t *testing.T) {
+	wide := strings.Repeat("😀", 400)
+	person := pbmail.Person{Name: wide, Email: wide}
+	people := slices.Repeat([]pbmail.Person{person}, maxPeople+5)
+	attachments := slices.Repeat([]pbmail.Attachment{{Name: wide, Type: wide, Size: 1}}, maxAttachments+5)
+	hostile := messageHeaders(pbmail.Message{Folder: "INBOX", Subject: wide, From: people, To: people, Cc: people, Attachments: attachments})
+	small := messageHeaders(pbmail.Message{Folder: "INBOX", Subject: "Hi", From: []pbmail.Person{{Name: "A", Email: "a@example.org"}}})
+	one := headerBytes([]messageOut{hostile})
+	t.Logf("a hostile message's headers: %d KB", one>>10)
+
+	msgs := slices.Repeat([]messageOut{hostile}, maxConversationMessages)
+	n := headersFit(msgs)
+	if kept := msgs[len(msgs)-n:]; headerBytes(kept) > maxAnswerHeaders || headerBytes(msgs[len(msgs)-n-1:]) <= maxAnswerHeaders {
+		t.Errorf("kept %d of %d hostile messages, %d bytes", n, len(msgs), headerBytes(kept))
+	}
+	// The newest is kept even past the limit on its own, and with it nothing older.
+	huge := hostile
+	huge.Attachments = slices.Repeat(hostile.Attachments, 20)
+	if n := headersFit([]messageOut{small, small, huge}); n != 1 {
+		t.Errorf("kept %d behind a newest message past the limit, want 1", n)
+	}
+	if n := headersFit([]messageOut{huge}); n != 1 {
+		t.Errorf("a read by uid of a message past the limit kept %d", n)
+	}
+
+	// A busy thread: 100 replies, each to 8 people and copied to 4, with two attachments.
+	var to, cc []pbmail.Person
+	for i := range 8 {
+		to = append(to, pbmail.Person{Name: fmt.Sprintf("Colleague Number%d", i), Email: fmt.Sprintf("colleague.number%d@example-company.com", i)})
+	}
+	cc = to[:4]
+	ordinary := messageHeaders(pbmail.Message{
+		Folder: "INBOX", Subject: "Re: Re: Q3 planning: agenda, budget figures and the offsite schedule",
+		From: to[:1], To: to, Cc: cc, Date: time.Now(),
+		Attachments: []pbmail.Attachment{{Name: "Q3 budget v4 (final).xlsx", Type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", Size: 48213}, {Name: "agenda.pdf", Type: "application/pdf", Size: 91234}},
+	})
+	thread := slices.Repeat([]messageOut{ordinary}, maxConversationMessages)
+	t.Logf("an ordinary message's headers: %d bytes; a 100-message thread: %d KB", headerBytes(thread[:1]), headerBytes(thread)>>10)
+	if n := headersFit(thread); n != len(thread) {
+		t.Errorf("an ordinary thread kept %d of %d", n, len(thread))
 	}
 }

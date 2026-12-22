@@ -2,6 +2,7 @@ package mailmcp
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -446,7 +447,7 @@ func (h *Handler) readConversation(ctx context.Context, s *session, in readArgs)
 	var out struct {
 		Messages []messageOut `json:"messages"`
 		// MessagesOmitted counts the conversation's older messages left out past
-		// maxConversationMessages, read one at a time with uid.
+		// maxConversationMessages or maxAnswerHeaders, read one at a time with uid.
 		MessagesOmitted int `json:"messages_omitted,omitempty"`
 	}
 	var msgs []pbmail.Message
@@ -468,6 +469,14 @@ func (h *Handler) readConversation(ctx context.Context, s *session, in readArgs)
 			return folderError(err, in.Folder)
 		}
 		out.Messages = make([]messageOut, len(msgs))
+		for i, m := range msgs {
+			out.Messages[i] = messageHeaders(m)
+		}
+		// Past maxAnswerHeaders, the older messages are left out, as past
+		// maxConversationMessages, before anything more is read for them.
+		left := len(msgs) - headersFit(out.Messages)
+		msgs, out.Messages = msgs[left:], out.Messages[left:]
+		out.MessagesOmitted += left
 		// The unsubscribe headers, for the conversation's own folder only: the owner's replies
 		// from Sent never offer one.
 		var own []imap.UID
@@ -481,7 +490,6 @@ func (h *Handler) readConversation(ctx context.Context, s *session, in readArgs)
 			return err
 		}
 		for i, m := range msgs {
-			out.Messages[i] = messageHeaders(m)
 			if target, _ := oneClick(headers[m.UID]); m.Folder == in.Folder && target != nil {
 				out.Messages[i].CanUnsubscribe = true
 			}
@@ -500,6 +508,36 @@ func (h *Handler) readConversation(ctx context.Context, s *session, in readArgs)
 // maxConversationMessages is how many of a conversation's messages, the newest, a read
 // returns: a sender can thread thousands together.
 const maxConversationMessages = 100
+
+// maxAnswerHeaders is the most bytes of message headers, as written in the result, that one
+// read holds (owner's decision, 2026-12-22): every header value is capped, but a sender can
+// fill a hundred messages' headers to their caps, about 170 KB each.
+const maxAnswerHeaders = 1 << 20
+
+// headersFit is how many of msgs, the newest last, fit maxAnswerHeaders counted from the
+// newest. The newest always fits, so a read by uid and a conversation's newest message are
+// always given.
+func headersFit(msgs []messageOut) int {
+	total := 0
+	for i := len(msgs) - 1; i >= 0; i-- {
+		var n byteCount
+		enc := json.NewEncoder(&n)
+		enc.SetEscapeHTML(false) // as the result is written
+		enc.Encode(msgs[i])
+		if total += int(n); total > maxAnswerHeaders && i < len(msgs)-1 {
+			return len(msgs) - 1 - i
+		}
+	}
+	return len(msgs)
+}
+
+// byteCount counts the bytes written to it.
+type byteCount int
+
+func (c *byteCount) Write(p []byte) (int, error) {
+	*c += byteCount(len(p))
+	return len(p), nil
+}
 
 // maxConversionTime is the most time one read spends in helpers (see convert): past it, the
 // bodies left are omitted, as past totalLimit, so a sender's thread of bodies that are slow to
