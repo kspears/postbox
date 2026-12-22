@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"io"
 	"mime"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -38,11 +39,14 @@ func Parse(raw []byte, folder string, uid uint32) (*Original, error) {
 		return nil, err
 	}
 	o := fromHeader(gomail.Header{Header: entity.Header})
-	err = entity.Walk(func(path []int, part *message.Entity, err error) error {
+	err = walk(entity, func(path []int, part *message.Entity, err error) error {
 		if err != nil && !message.IsUnknownCharset(err) && !message.IsUnknownEncoding(err) {
 			return nil // a broken part is skipped, not fatal
 		}
 		mediaType, params, _ := mime.ParseMediaType(part.Header.Get("Content-Type"))
+		if strings.HasPrefix(mediaType, "multipart/") && len(path) == maxNesting-1 {
+			mediaType = "application/octet-stream" // as Dovecot has it: one part, not taken apart
+		}
 		if strings.HasPrefix(mediaType, "multipart/") {
 			return nil
 		}
@@ -83,6 +87,49 @@ func Parse(raw []byte, folder string, uid uint32) (*Original, error) {
 		o.Text = HTMLToText(o.HTML)
 	}
 	return o, nil
+}
+
+// maxNesting is how many multipart levels Dovecot takes apart, the message's own included (its
+// default limit on nested MIME parts). To Dovecot the multipart at the last level is one part
+// of type application/octet-stream holding all that is inside it, and the parts in there have
+// no part number: the reading pane lists that one part, and it is what a forward or a draft
+// saved again fetches. Parse reads the message the same way, so they carry everything the
+// message holds. That also bounds its work: go-message reads every byte through one reader per
+// level, so 16,000 levels took 42 seconds.
+const maxNesting = 100
+
+// walk is message.Entity.Walk, but for the multipart at the last of maxNesting levels, which
+// fn is given as one part, without the parts inside it.
+func walk(e *message.Entity, fn message.WalkFunc) error {
+	var readers []message.MultipartReader
+	var path []int
+	part := e
+	for {
+		var err error
+		if part == nil {
+			if len(readers) == 0 {
+				return nil
+			}
+			part, err = readers[len(readers)-1].NextPart()
+			if err == io.EOF {
+				readers, path = readers[:len(readers)-1], path[:len(path)-1]
+				continue
+			}
+			if err != nil && !message.IsUnknownEncoding(err) && !message.IsUnknownCharset(err) {
+				return err
+			}
+			path[len(path)-1]++
+		}
+		if err := fn(slices.Clone(path), part, err); err != nil {
+			return err
+		}
+		if len(path) < maxNesting-1 {
+			if mr := part.MultipartReader(); mr != nil {
+				readers, path = append(readers, mr), append(path, -1)
+			}
+		}
+		part = nil
+	}
 }
 
 // ParseHeader reads a message's header alone, as a reply needs it: everything Parse gives but

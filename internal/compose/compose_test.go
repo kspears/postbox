@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"mime"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -155,6 +156,51 @@ func TestParseOriginal(t *testing.T) {
 	}
 	if o.Text != "Hello there\nSecond" || o.ReplyTo[0].Email != "lists@example.test" || o.MessageID != "m2@example.test" || o.References[0] != "m1@example.test" {
 		t.Errorf("got %+v", o)
+	}
+}
+
+// nested is a message of depth multiparts, each the only part of the one around it, with a PDF
+// in the innermost. No boundary starts with another: Dovecot would take the longer for both.
+func nested(depth int) string {
+	var b strings.Builder
+	b.WriteString("From: a@example.test\r\nTo: b@example.test\r\nSubject: Deep\r\nMIME-Version: 1.0\r\n")
+	for i := range depth {
+		fmt.Fprintf(&b, "Content-Type: multipart/mixed; boundary=b%05d\r\n\r\n--b%05d\r\n", i, i)
+	}
+	b.WriteString("Content-Type: application/pdf\r\nContent-Disposition: attachment; filename=x.pdf\r\n" +
+		"Content-Transfer-Encoding: base64\r\n\r\nSGVsbG8=\r\n")
+	for i := depth - 1; i >= 0; i-- {
+		fmt.Fprintf(&b, "--b%05d--\r\n", i)
+	}
+	return b.String()
+}
+
+// Parse reads nested multiparts as Dovecot 2.4 does: 100 levels, the message's own included,
+// and the multipart at the last of them one attachment holding all that is inside it. That is
+// the part the reading pane lists and a forward fetches. 16,000 levels took 42 s.
+func TestParseReadsNestingAsDovecot(t *testing.T) {
+	deepest := strings.TrimSuffix(strings.Repeat("1.", maxNesting-1), ".")
+	for _, depth := range []int{maxNesting - 1, maxNesting, 16_000} {
+		raw := nested(depth)
+		want := Attachment{Folder: "INBOX", UID: 9, Part: deepest, Name: "x.pdf", Type: "application/pdf", Size: 5}
+		if depth >= maxNesting {
+			// From the last level's first delimiter to its closing one.
+			_, inside, _ := strings.Cut(raw, "boundary=b00099\r\n\r\n")
+			inside, _, _ = strings.Cut(inside, "\r\n--b00098--")
+			want.Name, want.Type, want.Size = "attachment", "application/octet-stream", int64(len(inside))
+		}
+		start := time.Now()
+		o, err := Parse([]byte(raw), "INBOX", 9)
+		took := time.Since(start)
+		if err != nil {
+			t.Fatalf("%d levels: %v", depth, err)
+		}
+		if len(o.Attachments) != 1 || !reflect.DeepEqual(o.Attachments[0], want) {
+			t.Errorf("%d levels: attachments %+v, want %+v", depth, o.Attachments, want)
+		}
+		if took > 5*time.Second {
+			t.Errorf("%d levels took %v", depth, took)
+		}
 	}
 }
 
