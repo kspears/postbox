@@ -64,6 +64,14 @@ func TestSnippet(t *testing.T) {
 		{"addresses in a plain part kept", "From: Ann <a@example.com>\r\nTo: <p.jones@example.com>\r\n<p>Hi</p><br>", plain, "From: Ann <a@example.com> To: <p.jones@example.com> Hi"},
 		{"stray angle brackets in a plain part", "I have <a few ideas\nfor you> and <p>more</p>", plain, "I have <a few ideas for you> and more"},
 		{"long tracking link in a plain part", "Shipped.<br><a href=\"https://click.example.com/?u=" + strings.Repeat("x", 600) + "\">Track it</a>", plain, "Shipped. Track it"},
+		{"entities in a plain part", "<p>Caf&eacute; &quot;A&quot; &lt;b&gt;&nbsp;&ndash; 5 &amp; 6</p><br>", plain, "Caf\u00e9 \"A\" <b> \u2013 5 & 6"},
+		{"a link's entities stay", "<p>Hi</p> https://x.test/r?id=5&gt=T1&nbsp;T2&gtoken=T3 <br>", plain, "Hi https://x.test/r?id=5&gt=T1&nbsp;T2&gtoken=T3"},
+		{"a link's entities stay after a number in groups", "<p>Hi</p> https://x.test/4539 1488&nbsp;5?t=1&gt;T2 <br>", plain, "Hi https://x.test/4539 1488&nbsp;5?t=1&gt;T2"},
+		{"entities that could join a number or word stay", "<p>&#36;482913 12&#45;34 code&#95;x 1&#97; &bull;&bull;4829</p><br>", plain, "&#36;482913 12&#45;34 code&#95;x 1&#97; \u2022&bull;4829"},
+		{"table cells of digits stay apart", "<tr><td>12345</td> <td>4539 1488</td><td>5&nbsp;6</td><td>x</td></tr>", plain, "12345 | 4539 1488 | 5 | 6 x"},
+		{"digits a zero-width entity parted stay apart", "<p>4539 1488<p>&#8203;<b>1</b> &zwnj; 2</p>", plain, "4539 1488 | 1 | 2"},
+		{"xml with an html-like element stays text", "<?xml version=\"1.0\"?><report><htmlTitle>A</htmlTitle><body status=\"ok\"/></report>", plain, "<?xml version=\"1.0\"?><report><htmlTitle>A</htmlTitle><body status=\"ok\"/></report>"},
+		{"xhtml after a comment and a doctype", "<?xml version=\"1.0\"?>\n<!-- x > y -->\n<!DOCTYPE html PUBLIC \"-//W3C//DTD XHTML 1.0 Strict//EN\">\n<html><body><p>Hi</p></body></html>", plain, "Hi"},
 		{"one tag in a plain part kept", "Use <br> to break a line &amp; more", plain, "Use <br> to break a line &amp; more"},
 	}
 	for _, tt := range tests {
@@ -94,6 +102,14 @@ func TestTextPart(t *testing.T) {
 	emptyAlt := &imap.BodyStructureMultiPart{Subtype: "alternative", Children: []imap.BodyStructure{empty, html}}
 	if path, p := textPart(emptyAlt); p != html || len(path) != 1 || path[0] != 2 {
 		t.Errorf("empty plain beside html: %v %v", path, p)
+	}
+	// Only the HTML stands in for a blank plain part, not a later plain part.
+	later := &imap.BodyStructureMultiPart{Subtype: "mixed", Children: []imap.BodyStructure{emptyAlt, plain}}
+	if _, p := textPart(later); p != html {
+		t.Errorf("a plain part after an empty one and html: %v", p)
+	}
+	if _, p := textPart(&imap.BodyStructureMultiPart{Subtype: "mixed", Children: []imap.BodyStructure{empty, plain}}); p != empty {
+		t.Errorf("a plain part after an empty one: %v", p)
 	}
 }
 
