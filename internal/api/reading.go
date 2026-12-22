@@ -127,10 +127,14 @@ func (a *apiHandler) body(w http.ResponseWriter, r *http.Request, s *session.Ses
 	images := r.URL.Query().Get("images") == "1" && fromAppFrame(r)
 	// An error answer is shown in the reading pane's frame too, which must be allowed to hold it.
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'self'; sandbox allow-same-origin")
+	var fetched *mail.Unrendered
 	var res render.Result
-	if !a.withMail(w, r, s, func(c *mail.Conn) (err error) {
-		res, err = c.Body(folder, uid, images)
+	if !a.withMessage(w, r, s, func(c *mail.Conn) (err error) {
+		fetched, err = c.FetchBody(folder, uid, images)
 		return err
+	}, func() error {
+		res = fetched.Render()
+		return nil
 	}) {
 		return
 	}

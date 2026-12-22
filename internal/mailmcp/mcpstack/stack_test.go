@@ -372,7 +372,8 @@ func TestPlainLabelNotTrusted(t *testing.T) {
 	pool, acct := owner(t, "mcpread@example.test")
 	var res render.Result
 	err := pool.Do(t.Context(), acct, func(c *pbmail.Conn) (err error) {
-		res, err = c.Body("INBOX", imap.UID(uids[labelled]), false)
+		u, err := c.FetchBody("INBOX", imap.UID(uids[labelled]), false)
+		res = u.Render()
 		return err
 	})
 	if err != nil || !strings.Contains(res.HTML, "<p>Your order has shipped.</p>") || strings.Contains(res.HTML, "&lt;") {

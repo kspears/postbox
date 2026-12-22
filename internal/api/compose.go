@@ -69,48 +69,58 @@ func (a *apiHandler) composer(w http.ResponseWriter, r *http.Request, s *session
 	view := composerView{Identities: ids}
 	if mode == "new" {
 		view.Draft = compose.NewDraft(people(ids)[0])
-	} else if !a.withMail(w, r, s, func(c *mail.Conn) error {
-		if mode == "draft" && folder == "" {
+	} else {
+		var raw []byte
+		if !a.withMessage(w, r, s, func(c *mail.Conn) error {
+			if mode == "draft" && folder == "" {
+				var err error
+				if folder, err = c.RoleFolder(mail.RoleDrafts); err != nil {
+					return err
+				}
+			}
+			if mode == "draft" {
+				// Saving the draft from a composer would replace the copy the outbox is about to send.
+				waiting, err := a.Store.SendWaiting(r.Context(), s.Account, folder, uint32(uid))
+				if err != nil {
+					return err
+				}
+				if waiting {
+					return errDraftSending
+				}
+			}
 			var err error
-			if folder, err = c.RoleFolder(mail.RoleDrafts); err != nil {
-				return err
-			}
-		}
-		if mode == "draft" {
-			// Saving the draft from a composer would replace the copy the outbox is about to send.
-			waiting, err := a.Store.SendWaiting(r.Context(), s.Account, folder, uint32(uid))
-			if err != nil {
-				return err
-			}
-			if waiting {
-				return errDraftSending
-			}
-		}
-		raw, err := c.Raw(folder, uid)
-		if err != nil {
+			raw, err = c.Raw(folder, uid)
 			return err
-		}
-		if mode == "draft" {
-			view.Draft, err = compose.FromDraft(raw, folder, uint32(uid))
-			if err == nil {
-				view.Draft.From = sender(ids, view.Draft.From)
-			}
+		}, func() error {
+			var err error
+			view.Draft, err = opened(raw, mode, folder, uint32(uid), ids)
 			return err
+		}) {
+			return
 		}
-		original, err := compose.Parse(raw, folder, uint32(uid))
-		if err != nil {
-			return err
-		}
-		view.Draft = compose.Respond(original, mode, people(ids))
-		return nil
-	}) {
-		return
 	}
 	view.SizeLimit = a.Submit.SizeLimit(r.Context())
 	writeJSON(w, http.StatusOK, view)
 }
 
 var errDraftSending = errors.New("the draft is being sent")
+
+// opened is the draft a composer opens with for raw, a saved draft or the message answered.
+func opened(raw []byte, mode, folder string, uid uint32, ids []store.Identity) (*compose.Draft, error) {
+	if mode == "draft" {
+		d, err := compose.FromDraft(raw, folder, uid)
+		if err != nil {
+			return nil, err
+		}
+		d.From = sender(ids, d.From)
+		return d, nil
+	}
+	original, err := compose.Parse(raw, folder, uid)
+	if err != nil {
+		return nil, err
+	}
+	return compose.Respond(original, mode, people(ids)), nil
+}
 
 // readDraft reads a composer's content from the request and makes it the account's own: the
 // sender is one of the account's identities, and the rest is checked for size and for

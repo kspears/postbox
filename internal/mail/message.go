@@ -363,11 +363,30 @@ func (c *Conn) repliesIn(sent string, msgs []Message, most int) ([]Message, erro
 	return c.messages(sent, uids)
 }
 
-// Body renders one message's body. It reports ErrNotFound when the message is gone.
-func (c *Conn) Body(folder string, uid imap.UID, remoteImages bool) (render.Result, error) {
+// Unrendered is one message's body as fetched, to be rendered once the connection is free.
+type Unrendered struct {
+	text string
+	html bool
+	opts render.Options
+}
+
+// Render renders the body; nil, a message without one, is the empty result.
+func (u *Unrendered) Render() render.Result {
+	switch {
+	case u == nil:
+		return render.Result{}
+	case u.html:
+		return render.HTML(u.text, u.opts)
+	}
+	return render.Text(u.text)
+}
+
+// FetchBody fetches one message's body to render, or nil when it has none. It reports
+// ErrNotFound when the message is gone.
+func (c *Conn) FetchBody(folder string, uid imap.UID, remoteImages bool) (*Unrendered, error) {
 	l, err := c.bodyLayout(folder, uid)
 	if err != nil || l.bodyPart == nil {
-		return render.Result{}, err
+		return nil, err
 	}
 
 	body := section(l.body, maxBodyBytes)
@@ -384,10 +403,10 @@ func (c *Conn) Body(folder string, uid imap.UID, remoteImages bool) (render.Resu
 	}
 	bufs, err := c.Fetch(imap.UIDSetNum(uid), &imap.FetchOptions{UID: true, BodySection: sections}).Collect()
 	if err != nil {
-		return render.Result{}, err
+		return nil, err
 	}
 	if len(bufs) == 0 {
-		return render.Result{}, ErrNotFound
+		return nil, ErrNotFound
 	}
 
 	opts := render.Options{RemoteImages: remoteImages, Inline: map[string]string{}}
@@ -399,10 +418,7 @@ func (c *Conn) Body(folder string, uid imap.UID, remoteImages bool) (render.Resu
 		}
 	}
 	text := decodeBody(bufs[0].FindBodySection(body), l.bodyPart)
-	if isHTML(l.bodyPart, text) {
-		return render.HTML(text, opts), nil
-	}
-	return render.Text(text), nil
+	return &Unrendered{text: text, html: isHTML(l.bodyPart, text), opts: opts}, nil
 }
 
 // bodyLayout selects folder and plans what uid's structure says to show. It reports
