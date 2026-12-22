@@ -506,8 +506,11 @@ and `body`.
   left out too, link addresses included, though Postbox's own reader shows it: the hiding goes
   with the tag, so it is read before the sanitiser runs (`compose.DropHidden`). A body with
   such an element has a copy parsed with every tag in place, as a browser builds it; the text
-  that copy hides is taken out of the source, tags left where they were, and what is left is
-  read as any other body, so such an element can only take text away. `dialog` and `datalist` with nothing that hides them, which
+  that copy hides is taken out of the source, and what is left is read as any other body. Tags
+  stay, and so does a placeholder for each text, removed at the end, as text decides where the
+  parser reopens an element left open: such an element can only take text away. A link no part
+  of which is seen, for a hidden visibility or a zero font size around it, is read without its
+  address, whatever element hides it; one with an image in it keeps it at a zero font size. `dialog` and `datalist` with nothing that hides them, which
   a browser's own style sheet hides, are read as Postbox's reader shows them. The copy is
   parsed within compose's work budget: past it the text is left out and the body is marked
   `body_cut`. Previews are Postbox's own:

@@ -48,8 +48,9 @@ func VisibleText(html, sheet string) (text string, cut bool) {
 // render.HTML's style sheet for doc, and what hides is what VisibleText says hides. A doc with
 // no such tag is returned as it is.
 //
-// Only text and link addresses are taken out, never a tag, so the result sanitises to what doc
-// does less those: it cannot show what doc would not. Which go is read from a tree of doc with
+// Only text and link addresses are taken out, never a tag, and each text leaves a dropped in its
+// place, which VisibleText removes: text decides where the parser reopens a <b> left open. So
+// the result parses to the tree doc does, and cannot show what doc would not. Which go is read from a tree of doc with
 // every tag in place, as a browser builds it, since the removed tags decide what is inside
 // what. That tree is built from a copy with a mark in place of each text and address, and one
 // whose mark is not in the tree once pruned goes. The marks start with a random number, so a
@@ -72,8 +73,9 @@ func DropHidden(doc, sheet string) (visible string, cut bool) {
 		raw := string(z.Raw())
 		switch tt {
 		case nethtml.TextToken:
-			if strings.Trim(raw, " \t\r\n\f") != "" {
-				hidden[at] = ""
+			// White space, and the NUL the parser ignores, reopen nothing and stay.
+			if strings.Trim(string(z.Text()), " \t\r\n\f\x00") != "" {
+				hidden[at] = dropped
 				raw = fmt.Sprintf("%s%d;", mark, at)
 			}
 			marked.WriteString(raw)
@@ -153,6 +155,9 @@ func filteredToken(z *nethtml.Tokenizer) nethtml.Token {
 	return t
 }
 
+// dropped stands for a text DropHidden took out: a code point no text uses.
+const dropped = "\uFDD0"
+
 func setHref(t nethtml.Token, to string) {
 	for i, a := range t.Attr {
 		if a.Key == "href" {
@@ -203,7 +208,7 @@ type selectorStyle [nProps][2]winner
 type ruleIndex map[string]*selectorStyle
 
 // simpleSelector is a selector the cascade understands: a tag, a class or an id.
-var simpleSelector = regexp.MustCompile(`^([a-zA-Z][a-zA-Z0-9]*|[.#][a-zA-Z_-][a-zA-Z0-9_-]*)$`)
+var simpleSelector = regexp.MustCompile(`^([a-zA-Z][a-zA-Z0-9_-]*|[.#][a-zA-Z_-][a-zA-Z0-9_-]*)$`)
 
 // indexSheet reads sheet in one pass, with the parser render.FilterStyleSheet uses, so it
 // sees the rules the browser does. Each rule keeps only its last declaration of each property
@@ -462,15 +467,18 @@ func (p *pruner) style(n *nethtml.Node) [nProps]effect {
 }
 
 // prune removes what a person would not see. hidden and zero are the inherited visibility
-// and font size.
-func (p *pruner) prune(n *nethtml.Node, hidden, zero bool) {
+// and font size. shows reports that text or an image to see is left in n.
+func (p *pruner) prune(n *nethtml.Node, hidden, zero bool) (shows bool) {
 	for c := n.FirstChild; c != nil; {
 		next := c.NextSibling
 		switch c.Type {
 		case nethtml.TextNode:
-			if hidden || zero {
+			c.Data = strings.ReplaceAll(c.Data, dropped, "")
+			if hidden || zero || c.Data == "" {
 				n.RemoveChild(c)
+				break
 			}
+			shows = shows || strings.TrimSpace(c.Data) != ""
 		case nethtml.ElementNode, nethtml.DocumentNode:
 			st := p.style(c)
 			// rp is hidden by a browser's own style sheet. Of the other elements that sheet
@@ -486,10 +494,17 @@ func (p *pruner) prune(n *nethtml.Node, hidden, zero bool) {
 			if size := st[fontSize]; size.set {
 				z = size.hides || zero && size.relative
 			}
-			p.prune(c, h, z)
+			// A font size does not hide an image; newsletters set it to zero around them.
+			inside := p.prune(c, h, z) || c.Data == "img" && !h
+			if c.Data == "a" && (h || z) && !inside {
+				// Nothing of the link is seen, so neither is its address.
+				c.Attr = slices.DeleteFunc(c.Attr, func(a nethtml.Attribute) bool { return a.Key == "href" })
+			}
+			shows = shows || inside
 		}
 		c = next
 	}
+	return shows
 }
 
 var number = regexp.MustCompile(`([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)([a-z%]*)`)

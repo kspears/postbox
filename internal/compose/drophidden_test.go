@@ -1,6 +1,7 @@
 package compose
 
 import (
+	"regexp"
 	"strings"
 	"testing"
 
@@ -40,6 +41,14 @@ func TestDropHidden(t *testing.T) {
 		// What only Postbox's reading hides stays hidden: a form ends the paragraph in a
 		// browser, not once the sanitiser removes it.
 		`<p` + none + `>X<form>X<label` + none + `>X</label></form></p>B`: "B",
+		// Taking a text out does not change where the parser reopens an element left open.
+		`<p><b` + none + `></p><dialog` + none + `>x</dialog><table><td>X</table>`:      "",
+		`<p><b` + none + `></p><label` + none + `>&#32;</label><table><td>note</table>`: "",
+		// A link no part of which is seen; an image in a link of size zero is.
+		`A<label style="visibility:hidden"><a href="https://x.test/X">X</a></label>B`:                            "AB",
+		`A<label style="font-size:0"><a href="https://x.test/X">X</a></label>B`:                                  "AB",
+		`A<label style="font-size:0"><a href="https://x.test/">X<img alt=i src="https://x.test/i"></a></label>B`: "A <https://x.test/>B",
+		`<style>x-y{display:none}</style>A<x-y>X</x-y>B`:                                                         "AB",
 		// No mark can be written by the sender, and raw text keeps its style sheet.
 		`A<label` + none + `>X</label>m00000000-1;B`:                                                      "Am00000000-1;B",
 		`<body style="font-size:0"><style>.h{display:none}</style><p class=h style="font-size:9px">X</p>`: "",
@@ -75,8 +84,12 @@ func TestDropHiddenFailsClosed(t *testing.T) {
 	}
 }
 
+// address is a link's address as treeToText writes it.
+var address = regexp.MustCompile(` <https?://[^>]*>`)
+
 // Taking hidden text out never shows what the body did not show before, whatever its tags: the
-// text read is the old text with characters left out.
+// text read is the old text with characters left out. Link addresses are compared apart: one
+// that was the link's own text is written after it once part of that text is gone.
 func FuzzDropHidden(f *testing.F) {
 	for _, s := range []string{
 		`<head><label style="display:none">a</label><p>b</p>`,
@@ -87,6 +100,8 @@ func FuzzDropHidden(f *testing.F) {
 		`<noframes style="display:none"><p>a</p></noframes><plaintext style="opacity:0">b</p>`,
 		`<style/>.h{display:none}</style><label style="display:none">a</label><script/>b</script>c`,
 		`<template/><label style="display:none">a</label>b<svg/>c<math><x-y style="display:none">d`,
+		`<p><b style="display:none"></p><dialog style="display:none">x</dialog><table><td>note</table>`,
+		`<a href="https://example.org">https://<label style="display:none">example</label>.org</a>`,
 	} {
 		f.Add(s)
 	}
@@ -97,7 +112,12 @@ func FuzzDropHidden(f *testing.F) {
 		if cut {
 			return
 		}
-		squeeze := func(s string) string { return strings.Join(strings.Fields(s), "") }
+		for _, l := range address.FindAllString(after, -1) {
+			if !strings.Contains(before, strings.Trim(l, " <>")) {
+				t.Fatalf("shows a link:\n doc    %q\n before %q\n after  %q", doc, before, after)
+			}
+		}
+		squeeze := func(s string) string { return strings.Join(strings.Fields(address.ReplaceAllString(s, "")), "") }
 		rest := []rune(squeeze(before))
 		for _, r := range squeeze(after) {
 			i := 0
