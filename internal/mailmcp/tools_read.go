@@ -453,25 +453,23 @@ func (h *Handler) readConversation(ctx context.Context, s *session, in readArgs)
 		MessagesOmitted int `json:"messages_omitted,omitempty"`
 	}
 	var msgs []pbmail.Message
-	// A conversation's place among the loads is held until its headers are cut to the answer's
-	// budget, and given up before any body is converted, so a read never holds it and a
-	// conversion slot at once.
-	loaded := func() {}
-	if in.ID != 0 {
-		done, err := loads.acquire(ctx, s.mailbox)
-		if err != nil {
-			return nil, err
-		}
-		loaded = sync.OnceFunc(done)
-		defer loaded()
-	}
 	err := h.pool.Do(ctx, s.account(), func(c *pbmail.Conn) error {
 		var err error
+		// A conversation's place among the loads is taken once the connection is held, and
+		// given up once its headers are cut to the answer's budget, before any body is
+		// converted, so a read never holds it and a conversion slot at once.
+		loaded := func() {}
 		if in.ID != 0 {
 			var sent string
 			if sent, err = c.SentFolder(); err != nil {
 				return err
 			}
+			done, err := loads.acquire(ctx, s.mailbox)
+			if err != nil {
+				return err
+			}
+			loaded = sync.OnceFunc(done)
+			defer loaded()
 			msgs, out.MessagesOmitted, err = c.Conversation(in.Folder, in.ID, sent, maxConversationMessages)
 		} else {
 			msgs, err = c.Messages(in.Folder, []imap.UID{in.UID})
@@ -489,16 +487,22 @@ func (h *Handler) readConversation(ctx context.Context, s *session, in readArgs)
 		// Past maxAnswerHeaders, the folder's older messages are left out, as past
 		// maxConversationMessages, before anything more is read for them.
 		keep := keepHeaders(in.Folder, out.Messages)
+		// The bodies need no more of a message than its folder, uid and whether it has a body;
+		// the rest, uncut, is freed before the place among the loads is given up.
 		var keptMsgs []pbmail.Message
 		var keptOut []messageOut
 		for i, k := range keep {
-			if k {
-				keptMsgs, keptOut = append(keptMsgs, msgs[i]), append(keptOut, out.Messages[i])
-			} else {
+			m := msgs[i]
+			switch {
+			case k:
+				keptMsgs = append(keptMsgs, pbmail.Message{Folder: m.Folder, UID: m.UID, HasBody: m.HasBody, Unreadable: m.Unreadable})
+				keptOut = append(keptOut, out.Messages[i])
+			case m.Folder == in.Folder:
 				out.MessagesOmitted++
 			}
 		}
 		msgs, out.Messages = keptMsgs, keptOut
+		loaded()
 		// The unsubscribe headers, for the conversation's own folder only: the owner's replies
 		// from Sent never offer one.
 		var own []imap.UID
@@ -515,13 +519,9 @@ func (h *Handler) readConversation(ctx context.Context, s *session, in readArgs)
 			if target, _ := oneClick(headers[m.UID]); m.Folder == in.Folder && target != nil {
 				out.Messages[i].CanUnsubscribe = true
 			}
-			// The bodies need no more of a message than this; the rest, uncut, is freed before
-			// the place among the loads is given up.
-			msgs[i] = pbmail.Message{Folder: m.Folder, UID: m.UID, HasBody: m.HasBody, Unreadable: m.Unreadable}
 		}
 		return nil
 	})
-	loaded()
 	if err != nil {
 		return nil, err
 	}
@@ -550,28 +550,38 @@ var loads = slots{size: maxLoads}
 // fill a hundred messages' headers to their caps, about 170 KB each.
 const maxAnswerHeaders = 1 << 20
 
-// keepHeaders says which of msgs a read of folder keeps: the owner's replies from other folders
-// (Sent) always, then the folder's messages from the last to arrive (the highest uid; a sender
-// writes the Date) while every kept message's headers fit maxAnswerHeaders. The folder's last
-// message is always kept, so a read by uid and a conversation's newest message are always given;
-// those left out are older than every kept one and each is read alone by uid.
+// keepHeaders says which of msgs a read of folder keeps while every kept message's headers fit
+// maxAnswerHeaders, each group from the last to arrive (the highest uid; a sender writes the
+// Date): the folder's last message always, then the owner's replies from other folders (Sent),
+// which a sender cannot push out, then the folder's other messages. The folder's messages left
+// out are older than every one kept, each read alone by uid; replies left out are not counted,
+// as those past the most a conversation gives are not.
 func keepHeaders(folder string, msgs []messageOut) []bool {
+	var own, replies []int
+	for i, m := range msgs {
+		if m.Folder == folder {
+			own = append(own, i)
+		} else {
+			replies = append(replies, i)
+		}
+	}
+	byArrival := func(a, b int) int { return cmp.Compare(msgs[b].UID, msgs[a].UID) }
+	slices.SortFunc(own, byArrival)
+	slices.SortFunc(replies, byArrival)
 	keep := make([]bool, len(msgs))
 	total := 0
-	var own []int
-	for i, m := range msgs {
-		if m.Folder != folder {
-			keep[i], total = true, total+headerSize(m)
-			continue
-		}
-		own = append(own, i)
+	if len(own) > 0 {
+		keep[own[0]], total = true, headerSize(msgs[own[0]])
+		own = own[1:]
 	}
-	slices.SortFunc(own, func(a, b int) int { return cmp.Compare(msgs[b].UID, msgs[a].UID) })
-	for n, i := range own {
-		if total += headerSize(msgs[i]); total > maxAnswerHeaders && n > 0 {
-			break
+	for _, group := range [][]int{replies, own} {
+		for _, i := range group {
+			if total += headerSize(msgs[i]); total > maxAnswerHeaders {
+				total -= headerSize(msgs[i])
+				break
+			}
+			keep[i] = true
 		}
-		keep[i] = true
 	}
 	return keep
 }

@@ -306,13 +306,21 @@ func TestKeepHeaders(t *testing.T) {
 	if got := kept([]messageOut{huge}); len(got) != 1 {
 		t.Errorf("a read by uid of a message past the limit kept %d", len(got))
 	}
-	// The owner's replies from Sent are always kept and count toward the budget.
+	// The owner's replies from Sent come after the folder's last message and before its others,
+	// within the same budget: hostile folder messages cannot push them out, and large replies
+	// cannot pass the budget.
 	reply := hostile
 	reply.Folder = "Sent"
-	withReplies := append(withUIDs(slices.Repeat([]messageOut{hostile}, 3)), slices.Repeat([]messageOut{reply}, 6)...)
-	got = kept(withReplies)
-	if n := len(got); n != 7 || got[0].UID != 3 {
-		t.Errorf("with six large replies: kept %d, want the six and the folder's last", n)
+	smallReply := small
+	smallReply.Folder = "Sent"
+	got = kept(append(withUIDs(slices.Repeat([]messageOut{hostile}, 10)), withUIDs(slices.Repeat([]messageOut{smallReply}, 5))...))
+	if replies := slices.DeleteFunc(slices.Clone(got), func(m messageOut) bool { return m.Folder != "Sent" }); len(replies) != 5 || !slices.ContainsFunc(got, func(m messageOut) bool { return m.Folder == "INBOX" && m.UID == 10 }) {
+		t.Errorf("small replies beside hostile messages: kept %d replies of 5", len(replies))
+	}
+	got = kept(append(withUIDs(slices.Repeat([]messageOut{hostile}, 3)), withUIDs(slices.Repeat([]messageOut{reply}, 10))...))
+	if headerBytes(got) > maxAnswerHeaders || len(got) < 2 || got[0].Folder != "INBOX" || got[0].UID != 3 ||
+		slices.ContainsFunc(got[1:], func(m messageOut) bool { return m.Folder == "INBOX" }) || got[1].UID != imap.UID(10-len(got)+2) {
+		t.Errorf("large replies: kept %d, %d bytes", len(got), headerBytes(got))
 	}
 
 	// A busy thread: 100 replies, each to 8 people and copied to 4, with two attachments.
