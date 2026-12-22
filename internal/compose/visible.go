@@ -57,9 +57,8 @@ func VisibleText(html, sheet string) (text string, cut bool) {
 // sender cannot write one.
 //
 // cut reports that doc passed the work budget (see budget), and what is past it is dropped; or
-// that the result is empty, because the parser refused doc, or doc has raw text with tags in it
-// or a CDATA section after an <svg> or <math>, where a parser can read tags in what is text
-// here. No mail needs those.
+// that the result is empty, because the parser refused doc or the text to drop cannot be
+// edited (see fixed).
 func DropHidden(doc, sheet string) (visible string, cut bool) {
 	p := pruner{rules: indexSheet(sheet), seen: map[styleKey][nProps]effect{}}
 	if !p.hiddenByRemoved(doc) {
@@ -71,10 +70,13 @@ func DropHidden(doc, sheet string) (visible string, cut bool) {
 	hidden := map[int]string{}
 	z := nethtml.NewTokenizer(strings.NewReader(doc))
 	at, foreign := 0, false
+	// fixed are the tokens that cannot be edited: after an <svg> or <math>, a parser can read tags
+	// in raw text, and a CDATA section up to its end, so an edit there could change the tree.
+	var fixed []int
 	for tt := z.Next(); tt != nethtml.ErrorToken; tt = z.Next() {
 		raw := string(z.Raw())
-		if foreign && (tt == nethtml.TextToken && markup.MatchString(raw) || strings.HasPrefix(raw, "<![CDATA[")) {
-			return "", true
+		if foreign && (tt == nethtml.TextToken && markup.MatchString(raw) || strings.Contains(raw, "]]>")) {
+			fixed = append(fixed, at)
 		}
 		switch tt {
 		case nethtml.TextToken:
@@ -104,6 +106,11 @@ func DropHidden(doc, sheet string) (visible string, cut bool) {
 	if err != nil {
 		return "", true
 	}
+	// Read from the tree, where a second <body> or <html> has added its attributes to the first.
+	for n := range root.Descendants() {
+		n.Attr = hideByAttr(n.Attr)
+	}
+	p.links = true
 	p.prune(root, false, false)
 	for n := range root.Descendants() {
 		marks := attr(n, "href")
@@ -116,6 +123,9 @@ func DropHidden(doc, sheet string) (visible string, cut bool) {
 				delete(hidden, i)
 			}
 		}
+	}
+	if slices.ContainsFunc(fixed, func(i int) bool { _, ok := hidden[i]; return ok }) {
+		return "", true
 	}
 	var b strings.Builder
 	z = nethtml.NewTokenizer(strings.NewReader(doc))
@@ -141,7 +151,7 @@ func (p *pruner) hiddenByRemoved(doc string) bool {
 			continue
 		}
 		t := filteredToken(z)
-		st := p.style(&nethtml.Node{Data: t.Data, Attr: t.Attr})
+		st := p.style(&nethtml.Node{Data: t.Data, Attr: hideByAttr(t.Attr)})
 		if slices.ContainsFunc(st[:], func(e effect) bool { return e.hides }) && render.Unwraps(t) {
 			return true
 		}
@@ -150,8 +160,7 @@ func (p *pruner) hiddenByRemoved(doc string) bool {
 }
 
 // filteredToken is z's current tag with its style filtered as render.HTML filters it, so that
-// a declaration a browser would not read does not count, and with display:none in it for a
-// hidden attribute.
+// a declaration a browser would not read does not count.
 func filteredToken(z *nethtml.Tokenizer) nethtml.Token {
 	t := z.Token()
 	for i, a := range t.Attr {
@@ -159,16 +168,22 @@ func filteredToken(z *nethtml.Tokenizer) nethtml.Token {
 			t.Attr[i].Val = render.FilterInlineStyle(a.Val)
 		}
 	}
-	if !slices.ContainsFunc(t.Attr, func(a nethtml.Attribute) bool { return a.Key == "hidden" }) {
-		return t
-	}
-	i := slices.IndexFunc(t.Attr, func(a nethtml.Attribute) bool { return a.Key == "style" })
-	if i < 0 {
-		i = len(t.Attr)
-		t.Attr = append(t.Attr, nethtml.Attribute{Key: "style"})
-	}
-	t.Attr[i].Val = "display:none;" + t.Attr[i].Val
 	return t
+}
+
+// hideByAttr is attrs with display:none in the style if there is a hidden attribute.
+func hideByAttr(attrs []nethtml.Attribute) []nethtml.Attribute {
+	if !slices.ContainsFunc(attrs, func(a nethtml.Attribute) bool { return a.Key == "hidden" }) {
+		return attrs
+	}
+	attrs = slices.Clone(attrs)
+	i := slices.IndexFunc(attrs, func(a nethtml.Attribute) bool { return a.Key == "style" })
+	if i < 0 {
+		i = len(attrs)
+		attrs = append(attrs, nethtml.Attribute{Key: "style"})
+	}
+	attrs[i].Val = "display:none;" + attrs[i].Val
+	return attrs
 }
 
 // markup finds a tag or a comment in text, which only raw text (a <style>, a <noembed>) can hold.
@@ -472,6 +487,9 @@ type styleKey struct{ tag, id, class, style string }
 // style or class.
 type pruner struct {
 	rules ruleIndex
+	// links takes the address off a link no part of which is seen for its inherited visibility
+	// or font size.
+	links bool
 	seen  map[styleKey][nProps]effect
 }
 
@@ -515,7 +533,7 @@ func (p *pruner) prune(n *nethtml.Node, hidden, zero bool) (shows bool) {
 			}
 			// A font size does not hide an image; newsletters set it to zero around them.
 			inside := p.prune(c, h, z) || c.Data == "img" && !h
-			if c.Data == "a" && (h || z) && !inside {
+			if p.links && c.Data == "a" && (h || z) && !inside {
 				// Nothing of the link is seen, so neither is its address.
 				c.Attr = slices.DeleteFunc(c.Attr, func(a nethtml.Attribute) bool { return a.Key == "href" })
 			}

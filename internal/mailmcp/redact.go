@@ -45,6 +45,8 @@ type numberRules struct {
 	// they are a group of their own. So the step writes no word the text did not show, and
 	// leaves no part of a word behind.
 	wholeWords bool
+	// anywhere masks codes with no code word near.
+	anywhere bool
 }
 
 // redactNumbers masks SSNs, long numbers and codes near a code word in s by rules r, with the
@@ -196,7 +198,7 @@ func redactCodes(s string, r numberRules) string {
 			return w[0] > 0 && w[1] < len(s) && s[w[0]-1:w[1]+1] == "[code]"
 		})
 	}
-	if len(words) == 0 {
+	if len(words) == 0 && !r.anywhere {
 		return s
 	}
 	keep := r.notSecret.FindAllStringIndex(s, -1)
@@ -210,7 +212,7 @@ func redactCodes(s string, r numberRules) string {
 		for len(keep) > 0 && keep[0][1] <= m[0] {
 			keep = keep[1:]
 		}
-		near := len(words) > 0 && words[0][0] <= m[1]+codeWindow
+		near := r.anywhere || len(words) > 0 && words[0][0] <= m[1]+codeWindow
 		kept := len(keep) > 0 && keep[0][0] < m[1]
 		if !near || kept || isYear(s[m[0]:m[1]]) || strings.HasSuffix(s[:m[0]], "••") || r.wholeWords && glued(s, m[0], m[1]) {
 			continue
@@ -226,12 +228,35 @@ func redactCodes(s string, r numberRules) string {
 	return b.String()
 }
 
-// isYear reports whether v is a plausible year, which "valid until 2027" should keep.
-// codeWords counts the code words in s, by either set of rules.
-func codeWords(s string) int {
-	return len(mainRules.codeWord.FindAllStringIndex(s, -1)) + len(spaceRules.codeWord.FindAllStringIndex(s, -1))
+// redactAllCodes redacts s, whose code words are not all there to see: every number that would
+// be masked near one is.
+func redactAllCodes(s string) string {
+	s = redact(s)
+	for _, r := range []numberRules{mainRules, spaceRules} {
+		r.anywhere = true
+		s = redactNumbers(s, r)
+	}
+	return s
 }
 
+// lostCodeWord reports whether before has a code word more often than after.
+func lostCodeWord(before, after string) bool {
+	count := map[string]int{}
+	for _, w := range spaceRules.codeWord.FindAllString(before, -1) {
+		count[strings.ToLower(w)]++
+	}
+	for _, w := range spaceRules.codeWord.FindAllString(after, -1) {
+		count[strings.ToLower(w)]--
+	}
+	for _, n := range count {
+		if n > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// isYear reports whether v is a plausible year, which "valid until 2027" should keep.
 func isYear(v string) bool {
 	return len(v) == 4 && (strings.HasPrefix(v, "19") || strings.HasPrefix(v, "20"))
 }

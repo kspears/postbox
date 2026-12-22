@@ -80,9 +80,12 @@ func TestDropHiddenFailsClosed(t *testing.T) {
 		t.Errorf("past the budget: %q, cut %v", got, cut)
 	}
 	// After an <svg>, a parser can read tags in what is raw text or a comment to a tokenizer.
-	for _, foreign := range []string{`<svg><noembed><b></noembed>`, `<math/><![CDATA[x>y]]>`} {
-		if got, cut := dropHidden(foreign + hide); got != "" || !cut {
+	for _, foreign := range []string{`<noembed><b></noembed>`, `<![CDATA[x>y]]>`} {
+		if got, cut := dropHidden(`<svg></svg><label style="display:none">` + foreign + "</label>B"); got != "" || !cut {
 			t.Errorf("%s: %q, cut %v", foreign, got, cut)
+		}
+		if got, cut := dropHidden("<svg></svg>" + hide + foreign + "B"); !strings.HasPrefix(got, "A") || !strings.HasSuffix(got, "B") || cut {
+			t.Errorf("%s, not hidden: %q, cut %v", foreign, got, cut)
 		}
 	}
 	if got, cut := dropHidden(hide + strings.Repeat("<x>", 600) + "tail"); got != "" || !cut {

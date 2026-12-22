@@ -112,15 +112,23 @@ func TestHiddenAttributeMisnested(t *testing.T) {
 			t.Errorf("%s: %q", doc, got)
 		}
 	}
+	// A later body or html tag adds its attributes to the first.
+	for _, doc := range []string{`<body style="margin:0"><p>SECRET</p><body hidden>`, `<html style="margin:0"><p>SECRET</p><html hidden style="color:red">`} {
+		if got := (job{Source: doc, HTML: true}).run().Text; got != "" {
+			t.Errorf("%s: %q", doc, got)
+		}
+	}
 }
 
 // A code stays masked when the words that name it go with a removed tag; other bodies with
 // hidden text keep their numbers.
 func TestHiddenCodeWordStillMasks(t *testing.T) {
 	for doc, want := range map[string]string{
-		`<label style="display:none">Your verification code is</label><p>482913</p>`:              "[number]",
-		`<x-pre hidden>Your sign-in code</x-pre><h1>482913</h1><p>Enter it to continue.</p>`:      "[number]\nEnter it to continue.",
-		`<label style="display:none">Your browser is too old</label><p>Order 482913 shipped.</p>`: "Order 482913 shipped.",
+		`<label style="display:none">Your verification code is</label><p>482913</p>`:                                 "[code]",
+		`<x-pre hidden>Your sign-in code</x-pre><h1>482913</h1><p>Enter it to continue.</p>`:                         "[code]\nEnter it to continue.",
+		`<label style="display:none">Your browser is too old</label><p>Order 482913 shipped.</p>`:                    "Order 482913 shipped.",
+		`<form hidden>Login</form><p>Paid $45.99 on 2026-12-14. Unsubscribe: https://shop.test/u</p>`:                "Paid $45.99 on 2026-12-14. Unsubscribe: https://shop.test/u",
+		`<p>Lo<label hidden>x</label>gin</p><label hidden>code</label><p>` + strings.Repeat("a ", 40) + `482913</p>`: "Login\n" + strings.Repeat("a ", 40) + "[code]",
 	} {
 		if got := (job{Source: doc, HTML: true, Redact: true}).run().Text; got != want {
 			t.Errorf("%s: %q, want %q", doc, got, want)

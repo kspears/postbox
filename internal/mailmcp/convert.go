@@ -90,8 +90,10 @@ func (j job) run() result {
 	}
 	switch {
 	case !j.Redact:
-	case j.Cut || r.Cut || codeHidden:
+	case j.Cut || r.Cut:
 		r.Text = redactCutBody(r.Text)
+	case codeHidden:
+		r.Text = redactAllCodes(r.Text)
 	default:
 		r.Text = redact(r.Text)
 	}

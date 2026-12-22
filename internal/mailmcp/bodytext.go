@@ -76,10 +76,10 @@ func bodyText(source string, html bool) (text string, cut, codeHidden, ok bool) 
 	if doc, ok = unhide(visible); !ok {
 		return "", false, false, false
 	}
-	before := codeWords(text)
+	before := text
 	// The sheet stays the whole body's: its text can be among what was dropped.
 	text, cut = compose.VisibleText(render.HTML(doc, render.Options{}).HTML, res.CSS)
-	return text, cut || dropCut, codeWords(text) < before, true
+	return text, cut || dropCut, lostCodeWord(before, text), true
 }
 
 // unhide is unhideAttribute for a body that may have the attribute.
