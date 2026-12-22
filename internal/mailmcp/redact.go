@@ -52,19 +52,20 @@ type numberRules struct {
 // from the next word, and without it no rule may find the number.
 //
 // Numbers are matched by value, as their places are not known: one stays only if every time was
-// has it, it is shown there. A mark keeps its last four digits only if was gets the same mark.
+// has it, it is shown there. A mark keeps its last four digits only if was gets the same mark. A
+// link was shows as it stands is kept whole: with a number of it masked it would lead nowhere.
 func keepMasks(s, was string) string {
 	// Without what links hide: a number in a link's query says nothing of one in the text.
 	was = hideQueries(reURL.ReplaceAllStringFunc(was, redactURL))
 	masked := redact(was)
-	marks := count(reLastFour, masked)
+	marks, links := count(reLastFour, masked), count(reURL, masked)
 	masked = reLastFour.ReplaceAllString(masked, "[]")
 	shown := func(re *regexp.Regexp) func(string) bool {
 		all, left := count(re, was), count(re, masked)
 		return func(v string) bool { return all[v] > 0 && left[v] >= all[v] }
 	}
 	runShown, partShown := shown(reNumberRun), shown(reDigits)
-	return reMarkOrRun.ReplaceAllStringFunc(s, func(run string) string {
+	mask := func(run string) string {
 		if run[0] == '[' {
 			if marks[run] > 0 {
 				return run
@@ -80,6 +81,12 @@ func keepMasks(s, was string) string {
 			}
 			return "[number]"
 		}), "[number]")
+	}
+	return reLinkOrRun.ReplaceAllStringFunc(s, func(v string) string {
+		if links[v] > 0 {
+			return v
+		}
+		return reMarkOrRun.ReplaceAllStringFunc(v, mask)
 	})
 }
 
@@ -595,6 +602,8 @@ var (
 	reNumberRun = regexp.MustCompile(`[0-9]+(?:[.,:/ -][0-9]+)*`)
 	// reMarkOrRun is a mark with its last four digits, or a run of digits.
 	reMarkOrRun = regexp.MustCompile(reLastFour.String() + `|` + reNumberRun.String())
+	// reLinkOrRun is a link, or outside one what reMarkOrRun finds.
+	reLinkOrRun = regexp.MustCompile(`(?:` + reURL.String() + `)|` + reMarkOrRun.String())
 	reDigits    = regexp.MustCompile(`[0-9]+`)
 	// reMasked is a number each part of which keepMasks masked.
 	reMasked = regexp.MustCompile(`\[number\](?:[.,:/ -]\[number\])+`)
