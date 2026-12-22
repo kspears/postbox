@@ -67,9 +67,14 @@ func TestSnippet(t *testing.T) {
 		{"entities in a plain part", "<p>Caf&eacute; &quot;A&quot; &lt;b&gt;&nbsp;&ndash; 5 &amp; 6</p><br>", plain, "Caf\u00e9 \"A\" <b> \u2013 5 & 6"},
 		{"a link's entities stay", "<p>Hi</p> https://x.test/r?id=5&gt=T1&nbsp;T2&gtoken=T3 <br>", plain, "Hi https://x.test/r?id=5&gt=T1&nbsp;T2&gtoken=T3"},
 		{"a link's entities stay after a number in groups", "<p>Hi</p> https://x.test/4539 1488&nbsp;5?t=1&gt;T2 <br>", plain, "Hi https://x.test/4539 1488&nbsp;5?t=1&gt;T2"},
-		{"entities that could join a number or word stay", "<p>&#36;482913 12&#45;34 code&#95;x 1&#97; &bull;&bull;4829</p><br>", plain, "&#36;482913 12&#45;34 code&#95;x 1&#97; \u2022&bull;4829"},
+		{"entities that could join a number or word stay", "<p>&#36;482913 12&#45;34 code&#95;x 1&#97; &bull;&bull;4829</p><br>", plain, "&#36;482913 12&#45;34 code&#95;x 1&#97; &bull;&bull;4829"},
 		{"table cells of digits stay apart", "<tr><td>12345</td> <td>4539 1488</td><td>5&nbsp;6</td><td>x</td></tr>", plain, "12345 | 4539 1488 | 5 | 6 x"},
+		{"digits a zero-width character parted stay apart", "<p>1234<br>\u200b<br>4539 1488</p>", part("plain", "8bit", "utf-8"), "1234 | 4539 1488"},
 		{"digits a zero-width entity parted stay apart", "<p>4539 1488<p>&#8203;<b>1</b> &zwnj; 2</p>", plain, "4539 1488 | 1 | 2"},
+		{"digits only a zero-width entity parted stay apart", "<p>Hi</p>482 &zwnj; 913<br>", plain, "Hi 482 | 913"},
+		{"digits an invalid byte parted stay apart", "<p>1234<br>\xff<br>4539 1488</p>", plain, "1234 | 4539 1488"},
+		{"an area code and a number stay apart", "<p>Code (555) <b>123-4567</b></p>", plain, "Code (555) | 123-4567"},
+		{"an over-long tag stays", "<p>a</p><b " + strings.Repeat("x", 2*maxTag) + ">", plain, ("a <b " + strings.Repeat("x", 2*maxTag))[:snippetRunes] + "…"},
 		{"xml with an html-like element stays text", "<?xml version=\"1.0\"?><report><htmlTitle>A</htmlTitle><body status=\"ok\"/></report>", plain, "<?xml version=\"1.0\"?><report><htmlTitle>A</htmlTitle><body status=\"ok\"/></report>"},
 		{"xhtml after a comment and a doctype", "<?xml version=\"1.0\"?>\n<!-- x > y -->\n<!DOCTYPE html PUBLIC \"-//W3C//DTD XHTML 1.0 Strict//EN\">\n<html><body><p>Hi</p></body></html>", plain, "Hi"},
 		{"one tag in a plain part kept", "Use <br> to break a line &amp; more", plain, "Use <br> to break a line &amp; more"},
@@ -77,6 +82,24 @@ func TestSnippet(t *testing.T) {
 	for _, tt := range tests {
 		if got, _ := snippet([]byte(tt.raw), tt.part, snippetRunes, true); got != tt.want {
 			t.Errorf("%s: got %q, want %q", tt.name, got, tt.want)
+		}
+	}
+}
+
+// A tag that names a one-time code stays, for a reader that masks numbers by the words near them.
+func TestSnippetCodeWordInTag(t *testing.T) {
+	plain := part("plain", "8bit", "utf-8")
+	for _, c := range []struct{ raw, model, webmail string }{
+		{`<p>Hi</p><p class="code">482913</p>`, `<p>Hi</p><p class="code">482913</p>`, "Hi 482913"},
+		{`<p>Hi</p><a href="https://a.test/login">482 913</a>`, `<p>Hi</p><a href="https://a.test/login">482 913</a>`, "Hi 482 913"},
+		{`<p>Hi</p><a href="https://a.test/login">Sign in</a>`, "Hi Sign in", "Hi Sign in"},
+		{`<p>Hi</p><p class="shipping">482913</p>`, "Hi 482913", "Hi 482913"},
+	} {
+		if got, _ := snippet([]byte(c.raw), plain, snippetRunes, false); got != c.model {
+			t.Errorf("model: %q gives %q, want %q", c.raw, got, c.model)
+		}
+		if got, _ := snippet([]byte(c.raw), plain, snippetRunes, true); got != c.webmail {
+			t.Errorf("webmail: %q gives %q, want %q", c.raw, got, c.webmail)
 		}
 	}
 }

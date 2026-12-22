@@ -466,8 +466,10 @@ and `body`.
   such a message's embedded images as attachments. A snippet of any other plain text loses its
   common HTML tags when it has two or more, and its entities are decoded, but for those in a
   link and those a rule below could read as part of a number or word; a `|` stands between two
-  numbers only a tag kept apart, so neither joins the other. A snippet takes the text/html part
-  in place of a text/plain one that is empty or a line break.
+  numbers only a tag kept apart, so neither joins the other. This server's snippet keeps its
+  tags when one of them holds a code word (`<p class="otp">`) and the text a number of 3 digits
+  or more, as the word is what has the number masked. A snippet takes the text/html part in
+  place of a text/plain one of at most 2 bytes as sent (empty, or a line break).
 - `body` is plain text. An HTML body is the text of Postbox's sanitised rendering of it,
   leaving out what that rendering would hide from a person: elements with the `hidden`
   attribute or styled `display:none`, `visibility:hidden`, a font size of zero or an opacity
@@ -706,16 +708,16 @@ Text keeps its own space characters. The rules:
   Two more are shown, but for a card number:
   - A phone number or ZIP+4 code written with dashes alone and followed by a number of at most 3
     digits (`Call 555-123-4567 24 hours a day`), or a dashed phone number after such a number
-    (`Press 1 555-123-4567`), when the two are the whole run and nothing joins them to more
-    (`24,567` does).
-  - The digits after the decimal point of a number that stands on its own (`0.123451206 SOL`): at
-    most 3 digits before the point; a space or the start of the text before it (its sign, a
-    currency sign and `(` may lead it); and after it, past up to 3 marks of sentence punctuation,
-    the end of the text or up to 8 spaces that no other number follows. One inside a path or an
-    identifier is masked.
+    (`Press 1 555-123-4567`), when the two are the whole run and no other number is a single
+    character or a run of spaces away (`24,567`).
+  - The digits after the decimal point of a number that stands on its own (`0.123451206 SOL`):
+    at most 3 digits before the point; a space or the start of the text before it (its sign, a
+    currency sign and `(` may lead it); and after it, past up to 3 marks of sentence
+    punctuation, the end of the text or up to 8 spaces that no other number follows, signs
+    before it or not. One inside a path or an identifier is masked.
 
-  Both are masked in steps 1 and 2 as any long number is, and put back after step 3 where their
-  marks are still there, so every rule decides about the text around them as if they were masked:
+  Both are masked in steps 1 and 2 as any long number is, and put back after step 3, but for
+  one in a link, so every rule decides about the text around them as if they were masked:
   showing one shows nothing else. What this gives up: an account number written in one of these
   shapes shows.
 - A date with a year from 1900 to 2099 written with dashes, year first (`2026-12-11`) or day
