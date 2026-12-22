@@ -16,7 +16,7 @@ import (
 // which keeps the cut of its redacted text (see logSubject).
 //
 // It runs in three steps, each of which can only hide more than the one before, so it never
-// shows what origin/main's redaction hid in the same text:
+// shows what origin/main's redaction hid in the same text, but for two kinds of number:
 //
 //  1. origin/main's rules, exactly, on the text as written.
 //  2. The number, card, SSN and code rules again, reading any Unicode space separator (a
@@ -24,15 +24,81 @@ import (
 //     after "••" are a mark's, and no rule joins them to more.
 //  3. hideQueries, which only removes.
 //
+// The two kinds, a phone number beside a short number and a decimal fraction (see exempt), are
+// masked like any long number and put back at the end, but for one in a link, where its space
+// would end the link early for what reads this output. Every rule then decides as if they were
+// masked, so showing one shows nothing else.
+//
 // Text keeps its own space characters.
 func redact(s string) string {
 	if s == "" {
 		return s
 	}
 	s = reURL.ReplaceAllStringFunc(s, redactURL)
-	s = redactNumbers(s, mainRules)
-	s = redactNumbers(s, spaceRules)
-	return hideQueries(s)
+	mayExempt := strings.IndexByte(s, mainRules.exemptEnd) < 0 && strings.IndexByte(s, spaceRules.exemptEnd) < 0
+	s, first := redactNumbers(s, mainRules, mayExempt)
+	s, second := redactNumbers(s, spaceRules, mayExempt)
+	s, numbers := exemptEdits(s, first, second)
+	runs := linkRuns(s)
+	return applyEdits(s, append(hideQueries(s, runs), outside(numbers, runs)...))
+}
+
+// edit replaces s[from:to] with text.
+type edit struct {
+	from, to int
+	text     string
+}
+
+// exemptEdits gives the marks of the exempt numbers their "]" and returns the edits that put
+// the numbers back: first are those of mainRules, second those of spaceRules, each in order.
+func exemptEdits(s string, first, second []string) (string, []edit) {
+	if len(first)+len(second) == 0 {
+		return s, nil
+	}
+	b := []byte(s)
+	var edits []edit
+	mark := 0
+	for i, c := range b {
+		from := &first
+		switch c {
+		case '[':
+			mark = i
+			continue
+		case mainRules.exemptEnd:
+		case spaceRules.exemptEnd:
+			from = &second
+		default:
+			continue
+		}
+		b[i] = ']'
+		edits = append(edits, edit{mark, i + 1, (*from)[0]})
+		*from = (*from)[1:]
+	}
+	return string(b), edits
+}
+
+// applyEdits makes edits, which do not overlap, in s.
+func applyEdits(s string, edits []edit) string {
+	slices.SortFunc(edits, func(a, b edit) int { return a.from - b.from })
+	var b strings.Builder
+	last := 0
+	for _, e := range edits {
+		b.WriteString(s[last:e.from])
+		b.WriteString(e.text)
+		last = e.to
+	}
+	b.WriteString(s[last:])
+	return b.String()
+}
+
+// outside returns the edits that start in none of runs. Both are in order.
+func outside(edits []edit, runs [][2]int) []edit {
+	return slices.DeleteFunc(edits, func(e edit) bool {
+		for len(runs) > 0 && runs[0][1] <= e.from {
+			runs = runs[1:]
+		}
+		return len(runs) > 0 && runs[0][0] <= e.from
+	})
 }
 
 // numberRules are the patterns the number, card, SSN and code rules find with.
@@ -45,16 +111,21 @@ type numberRules struct {
 	// they are a group of their own. So the step writes no word the text did not show, and
 	// leaves no part of a word behind.
 	wholeWords bool
+	// exemptEnd ends the mark of an exempt number in place of "]" until exemptEdits. It is a
+	// byte valid UTF-8 never holds, and no rule of redactNumbers tells it from "]". Text that
+	// holds one of these bytes has nothing exempt.
+	exemptEnd byte
 }
 
 // redactNumbers masks SSNs, long numbers and codes near a code word in s by rules r, with the
-// dates r finds set aside so they join no number.
-func redactNumbers(s string, r numberRules) string {
+// dates r finds set aside so they join no number. With mayExempt it returns the exempt numbers,
+// whose marks end in r.exemptEnd, in order.
+func redactNumbers(s string, r numberRules, mayExempt bool) (string, []string) {
 	s, dates := setDatesAside(s, r.date)
 	s = reSSN.ReplaceAllString(s, "[ssn]")
-	s = replaceNumbers(s, r)
+	s, exempted := replaceNumbers(s, r, mayExempt)
 	s = redactCodes(s, r)
-	return putDatesBack(s, dates)
+	return putDatesBack(s, dates), exempted
 }
 
 // datePlaceholder stands in for a date while the number and code rules run. It has no digits,
@@ -134,8 +205,8 @@ var (
 // mainRules are origin/main's: a space is U+0020. spaceRules are the same with any Unicode space
 // separator (\p{Zs}) where those have a space.
 var (
-	mainRules  = newNumberRules(" ", false)
-	spaceRules = newNumberRules(`\p{Zs}`, true)
+	mainRules  = newNumberRules(" ", false, 0xfe)
+	spaceRules = newNumberRules(`\p{Zs}`, true, 0xff)
 )
 
 // newNumberRules builds the rules with sp as the class of characters that count as a space.
@@ -153,7 +224,7 @@ var (
 //     string that notSecret would find.
 //   - codeWord finds a word that names a one-time code; sp separates the parts of a compound
 //     word ("one time").
-func newNumberRules(sp string, wholeWords bool) numberRules {
+func newNumberRules(sp string, wholeWords bool, exemptEnd byte) numberRules {
 	notSecret := `(?:\b(?:1[` + sp + `.-])?\d{3}[` + sp + `.-]|\(\d{3}\)[` + sp + `]?)\d{3}[` + sp + `.-]\d{4}\b` +
 		`|\b\d{5}-\d{4}\b` +
 		`|[$€£¥]\d+(?:,\d{3})*(?:\.\d{1,2})?\b` +
@@ -169,6 +240,7 @@ func newNumberRules(sp string, wholeWords bool) numberRules {
 		codeWord: regexp.MustCompile(`(?i)\b(?:code|codes|otp|passcode|pin|verification|verify|one[-` + sp + `]time|2fa|mfa|` +
 			`two[-` + sp + `]factor|security|sign[-` + sp + `]in|login|log[-` + sp + `]in|authenticat\w*)\b`),
 		wholeWords: wholeWords,
+		exemptEnd:  exemptEnd,
 	}
 }
 
@@ -231,9 +303,11 @@ func isYear(v string) bool {
 	return len(v) == 4 && (strings.HasPrefix(v, "19") || strings.HasPrefix(v, "20"))
 }
 
-// replaceNumbers replaces each run r.digits finds in s with redactNumber's mark.
-func replaceNumbers(s string, r numberRules) string {
+// replaceNumbers replaces each run r.digits finds in s with redactNumber's mark. With mayExempt it
+// returns the exempt ones, whose marks end in r.exemptEnd, in order.
+func replaceNumbers(s string, r numberRules, mayExempt bool) (string, []string) {
 	var b strings.Builder
+	var exempted []string
 	last := 0
 	for _, m := range r.digits.FindAllStringIndex(s, -1) {
 		v := s[m[0]:m[1]]
@@ -244,15 +318,30 @@ func replaceNumbers(s string, r numberRules) string {
 			}
 			show = strings.IndexFunc(v[len(v)-4:], func(c rune) bool { return !unicode.IsDigit(c) }) < 0 && !isDigit(v[len(v)-5])
 		}
+		mark := redactNumber(v, r.notSecretAll, show)
+		if mayExempt && mark != v && exempt(s[:m[0]], v, s[m[1]:], r.notSecretAll) {
+			mark = mark[:len(mark)-1] + string([]byte{r.exemptEnd})
+			exempted = append(exempted, v)
+		}
 		b.WriteString(s[last:m[0]])
-		b.WriteString(redactNumber(v, r.notSecretAll, show))
+		b.WriteString(mark)
 		last = m[1]
 	}
 	if last == 0 {
-		return s
+		return s, nil
 	}
 	b.WriteString(s[last:])
-	return b.String()
+	return b.String(), exempted
+}
+
+// exempt reports whether v, a run a digits rule found between before and after, is shown though
+// it is long: a dashed phone number beside a short number (see besidePhone), when no more
+// digits run on from it, or the digits after the decimal point of a number standing on its own
+// ("0.123456789 SOL"). Inside a path or an identifier ("signup/1718880.123456789") those are
+// masked, and a card number always is, with a point after its first digits too.
+func exempt(before, v, after string, notSecretAll *regexp.Regexp) bool {
+	return !card(digitsOf(v)) && (allDigits(v) && fraction(before) && numberEnds(after) && !card(wholePart(before)+v) ||
+		besidePhone(v, notSecretAll) && !runsOn(before, after))
 }
 
 // glued reports whether a letter or number of any script touches s[i:j] on either side.
@@ -263,16 +352,102 @@ func glued(s string, i, j int) bool {
 	return i > 0 && word(before) || j < len(s) && word(after)
 }
 
+// fraction reports whether before ends in the start of a decimal number that stands on its own:
+// a whole number of at most 3 digits and a decimal point, with its sign, currency sign and
+// opening parenthesis, if any, after a space or at the start of the text. "id-42." and "pay$1."
+// inside a path are not.
+func fraction(before string) bool {
+	if !strings.HasSuffix(before, ".") {
+		return false
+	}
+	before = before[:len(before)-1]
+	whole := strings.TrimRight(before, "0123456789")
+	if n := len(before) - len(whole); n == 0 || n > 3 {
+		return false // no digit before the point, or so many ("12345.") it is likely an identifier
+	}
+	const signs = "+-~≈"
+	whole = strings.TrimRight(whole, signs)
+	lead := strings.TrimRight(strings.TrimRight(strings.TrimRight(whole, "$€£¥"), signs), "(")
+	if lead == "" {
+		return true
+	}
+	space := strings.TrimRightFunc(lead, unicode.IsSpace)
+	// "10 2.123456789" may be one number written in groups.
+	return space != lead && (lead != whole || !endsInDigit(space))
+}
+
+// wholePart is the digits before the decimal point before, which fraction accepts, ends in.
+func wholePart(before string) string {
+	before = before[:len(before)-1]
+	return before[len(strings.TrimRight(before, "0123456789")):]
+}
+
+// numberEnds reports whether after, the text after a decimal number, shows the number to end
+// there: up to 3 marks of sentence punctuation, then the end of the text or a run of at most 8
+// spaces that no other number (a date set aside and a masked SSN included) follows, past up
+// to 3 signs or parentheses. The limits keep what decides within redactCut's reach.
+func numberEnds(after string) bool {
+	rest := strings.TrimLeft(after, `.,;:!?)%'"`)
+	if len(after)-len(rest) > 3 {
+		return false
+	}
+	next := strings.TrimLeftFunc(rest, unicode.IsSpace)
+	if next == "" && rest == "" {
+		return true
+	}
+	return next != rest && utf8.RuneCountInString(rest[:len(rest)-len(next)]) <= 8 &&
+		!startsNumber(next)
+}
+
+// startsNumber reports whether s starts with a number, a date set aside or a masked SSN, past up
+// to 3 signs, quotes, parentheses and spaces, or with more than 3 of those.
+func startsNumber(s string) bool {
+	lead := func(r rune) bool { return unicode.IsSpace(r) || strings.ContainsRune("($€£¥+-–—~≈#\"'", r) }
+	for range 3 {
+		if r, n := utf8.DecodeRuneInString(s); n > 0 && lead(r) {
+			s = s[n:]
+		}
+	}
+	r, _ := utf8.DecodeRuneInString(s)
+	return s != "" && (lead(r) || isDigit(s[0])) || strings.HasPrefix(s, datePlaceholder) || strings.HasPrefix(s, "[ssn]")
+}
+
+// runsOn reports whether the text between before and after is part of a longer number or word:
+// a letter or digit touches it, or one character of any kind, or a run of spaces, stands between
+// it and a digit ("24,567", or a run too long for one match) or a number masked already. More
+// than 8 spaces count as one that does.
+func runsOn(before, after string) bool {
+	word := func(r rune) bool { return unicode.IsLetter(r) || unicode.IsNumber(r) }
+	space := func(r rune) bool { return r == '\t' || unicode.Is(unicode.Zs, r) }
+	b, n := utf8.DecodeLastRuneInString(before)
+	a, m := utf8.DecodeRuneInString(after)
+	if word(a) || word(b) {
+		return true
+	}
+	// left is before less what may join, and right is after less it.
+	left, right := before[:len(before)-n], after[m:]
+	if space(b) {
+		left = strings.TrimRightFunc(before, space)
+	}
+	if space(a) {
+		right = strings.TrimLeftFunc(after, space)
+	}
+	return utf8.RuneCountInString(before[len(left):]) > 8 || utf8.RuneCountInString(after[:len(after)-len(right)]) > 8 ||
+		endsInDigit(left) || endsInMark(left) || right != "" && (isDigit(right[0]) || right[0] == '[')
+}
+
+// endsInMark reports whether s ends in a mark, one of an exempt number of step 1 included.
+func endsInMark(s string) bool {
+	return s != "" && (s[len(s)-1] == ']' || s[len(s)-1] == mainRules.exemptEnd)
+}
+
+func endsInDigit(s string) bool { return s != "" && isDigit(s[len(s)-1]) }
+
 // redactNumber masks a long number: a card number when it passes the Luhn check, otherwise any
 // number of 9 digits or more, keeping the last 4 so a person can still tell accounts apart
 // unless show is false (see numberRules.wholeWords).
 func redactNumber(v string, notSecretAll *regexp.Regexp, show bool) string {
-	digits := strings.Map(func(r rune) rune {
-		if unicode.IsDigit(r) {
-			return r
-		}
-		return -1
-	}, v)
+	digits := digitsOf(v)
 	if notSecretAll.MatchString(v) {
 		return v
 	}
@@ -280,7 +455,7 @@ func redactNumber(v string, notSecretAll *regexp.Regexp, show bool) string {
 	if !show {
 		last4 = ""
 	}
-	if len(digits) >= 13 && len(digits) <= 19 && luhn(digits) {
+	if card(digits) {
 		return "[card" + last4 + "]"
 	}
 	if len(digits) >= 9 {
@@ -288,6 +463,45 @@ func redactNumber(v string, notSecretAll *regexp.Regexp, show bool) string {
 	}
 	return v
 }
+
+// besidePhone reports whether v, a run a digits rule found, is a dashed phone number or ZIP+4
+// code followed by a number of at most 3 digits ("555-123-4567 24 hours"), or such a number
+// followed by a dashed phone number ("Press 1 555-123-4567"). A short number before a ZIP+4
+// code reads as an account number.
+func besidePhone(v string, notSecretAll *regexp.Regexp) bool {
+	// dashed is a phone number or ZIP+4 code written with dashes alone: groups split by spaces
+	// ("123 456 7890 1234", "923 015 907-9634") could as well be an account number.
+	dashed := func(v string) bool {
+		return allDigits(strings.ReplaceAll(v, "-", "")) && strings.Contains(v, "-") && notSecretAll.MatchString(v)
+	}
+	short := func(v string) bool { return len(v) <= 3 && allDigits(v) }
+	for i, c := range v {
+		if c == '-' || unicode.IsDigit(c) {
+			continue // not a space, of the kind the rule reads
+		}
+		before, after := v[:i], v[i+utf8.RuneLen(c):]
+		if dashed(before) && short(after) || short(before) && dashed(after) && strings.Count(after, "-") >= 2 {
+			return true
+		}
+	}
+	return false
+}
+
+// digitsOf returns v's digits alone.
+func digitsOf(v string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsDigit(r) {
+			return r
+		}
+		return -1
+	}, v)
+}
+
+// allDigits reports whether v is ASCII digits only.
+func allDigits(v string) bool { return strings.Trim(v, "0123456789") == "" }
+
+// card reports whether digits, digits only, could be a card number.
+func card(digits string) bool { return len(digits) >= 13 && len(digits) <= 19 && luhn(digits) }
 
 func luhn(digits string) bool {
 	sum := 0
@@ -306,34 +520,44 @@ func luhn(digits string) bool {
 	return sum%10 == 0
 }
 
-// hideQueries removes from s, redact's output so far, what a link's query can still show. A
-// link's run goes from its http:// or https:// to the next white space, "<" or ">", taking in
-// a mark the number rules wrote with a space inside ("[card ••1111]") so none is left half.
-// From the first "?" or "#" of the run to its end becomes "?[…]", but for a closing bracket,
-// parenthesis or quote the hidden part does not open, and sentence punctuation, at the very
-// end; a "query" of only those stays. Before that, each "//" authority that still shows a user
-// name ("//user:pw@host", where a token mark took the scheme before it) becomes "//[…]@". It
-// only deletes text or puts a fixed mark in its place, and reads each run once.
-func hideQueries(s string) string {
-	var b strings.Builder
+// linkRuns finds the runs of the links in s: each goes from its http:// or https:// to the next
+// white space, "<" or ">", taking in a mark the number rules wrote with a space inside
+// ("[card ••1111]") so none is left half. It reads each run once.
+func linkRuns(s string) [][2]int {
+	var runs [][2]int
 	last := 0
 	for _, st := range reLink.FindAllStringIndex(s, -1) {
 		if st[0] < last {
 			continue // in the run of the link before
 		}
-		run := reRun.FindString(s[st[0]:])
-		head, query := run, ""
-		if q := strings.IndexAny(run, "?#"); q >= 0 {
-			head, query = run[:q], run[q:]
-		}
-		if hidden, trail := splitTrail(query); hidden != "" {
-			query = "?[…]" + trail
-		}
-		b.WriteString(s[last:st[0]] + reUser.ReplaceAllString(head, "//[…]@") + query)
-		last = st[0] + len(run)
+		last = st[0] + len(reRun.FindString(s[st[0]:]))
+		runs = append(runs, [2]int{st[0], last})
 	}
-	b.WriteString(s[last:])
-	return b.String()
+	return runs
+}
+
+// hideQueries returns the edits that remove from s, redact's output so far, what the query of a
+// link, whose runs are given, can still show. From the first "?" or "#" of the run to its end
+// becomes "?[…]", but for a closing bracket, parenthesis or quote the hidden part does not open,
+// and sentence punctuation, at the very end; a "query" of only those stays. Before that, each
+// "//" authority that still shows a user name ("//user:pw@host", where a token mark took the
+// scheme before it) becomes "//[…]@". It only deletes text or puts a fixed mark in its place.
+func hideQueries(s string, runs [][2]int) []edit {
+	var edits []edit
+	for _, r := range runs {
+		head, query := s[r[0]:r[1]], ""
+		if q := strings.IndexAny(head, "?#"); q >= 0 {
+			head, query = head[:q], head[q:]
+		}
+		for _, u := range reUser.FindAllStringIndex(head, -1) {
+			edits = append(edits, edit{r[0] + u[0], r[0] + u[1], "//[…]@"})
+		}
+		if hidden, _ := splitTrail(query); hidden != "" {
+			from := r[0] + len(head)
+			edits = append(edits, edit{from, from + len(hidden), "?[…]"})
+		}
+	}
+	return edits
 }
 
 // redactURL drops a link's query and fragment, where sign-in, reset and tracking tokens live,
@@ -529,16 +753,8 @@ func redactCut(text string, cut bool) string {
 
 // dropLinkAtEnd is s without a link whose run reaches its end, from the link's http.
 func dropLinkAtEnd(s string) string {
-	last := 0
-	for _, st := range reLink.FindAllStringIndex(s, -1) {
-		if st[0] < last {
-			continue // in the run of the link before
-		}
-		run := reRun.FindString(s[st[0]:])
-		if st[0]+len(run) == len(s) {
-			return s[:st[0]]
-		}
-		last = st[0] + len(run)
+	if runs := linkRuns(s); len(runs) > 0 && runs[len(runs)-1][1] == len(s) {
+		return s[:runs[len(runs)-1][0]]
 	}
 	return s
 }

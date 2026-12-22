@@ -460,6 +460,17 @@ A message in `read_conversation`: `folder`, `uid`, `from`, `to`, `cc`, `date`, `
 and `body`.
 
 - Reading never marks a message read.
+- A text part labelled `text/plain` whose text is an HTML document (it starts with a doctype or
+  `<html`, after an XML declaration or not, and has a `head` or `body` tag) is read as HTML,
+  here, in snippets and in Postbox's reader, with what that hides and shows: as in any HTML
+  mail, a code word in an attribute alone has no number masked. The reader lists such a
+  message's embedded images as attachments. A snippet of any other plain text loses its common
+  HTML tags when it has two or more, and its entities are decoded, but for those in a link and
+  those a rule below could read as part of a number or word; a `|` stands between two numbers
+  only a tag kept apart, so neither joins the other. This server's snippet keeps a tag that
+  holds a code word (`<p class="otp">`), as the word is what has the number beside it masked. A
+  snippet takes the text/html part in place of a text/plain one of at most 2 bytes as sent
+  (empty, or a line break).
 - `body` is plain text. An HTML body is the text of Postbox's sanitised rendering of it,
   leaving out what that rendering would hide from a person: elements with the `hidden`
   attribute or styled `display:none`, `visibility:hidden`, a font size of zero or an opacity
@@ -692,7 +703,9 @@ subjects (in `activity` too) and attachment names. The mailbox and drafts keep t
 and so do the activity log and summaries, but for a subject over 300 characters, which the log
 keeps as the first 300 characters of its redacted text (see above). Redaction is best effort,
 and runs in three steps, each of which can only hide more than the one before, so it never
-shows what the redaction before this server's hardening hid in the same text:
+shows what the redaction before this server's hardening hid in the same text, but for the two
+kinds of number the rules below say are shown since (a phone number beside a short number, and
+a decimal fraction):
 
 1. The rules below as they stood before this server's hardening, unchanged, on the text as
    written, where a space is U+0020 and a link runs from `http://` or `https://` to white
@@ -719,6 +732,21 @@ Text keeps its own space characters. The rules:
 - Any other run of 9 to 23 digits, single spaces or dashes allowed between them and a word
   boundary at each end, becomes `[number ••1234]`, except a North American phone number
   written with separators (the area code in parentheses or not), a ZIP+4 code and an amount.
+  Two more are shown, but for a card number:
+  - A phone number or ZIP+4 code written with dashes alone and followed by a number of at most 3
+    digits (`Call 555-123-4567 24 hours a day`), or a dashed phone number after such a number
+    (`Press 1 555-123-4567`), when the two are the whole run and no other number is a single
+    character or a run of spaces away (`24,567`).
+  - The digits after the decimal point of a number that stands on its own (`0.123451206 SOL`):
+    at most 3 digits before the point; a space or the start of the text before it (its sign, a
+    currency sign and `(` may lead it); and after it, past up to 3 marks of sentence
+    punctuation, the end of the text or up to 8 spaces that no other number follows, signs
+    before it or not. One inside a path or an identifier is masked.
+
+  Both are masked in steps 1 and 2 as any long number is, and put back after step 3, but for
+  one in a link, so every rule decides about the text around them as if they were masked:
+  showing one shows nothing else. What this gives up: an account number written in one of these
+  shapes shows.
 - A date with a year from 1900 to 2099 written with dashes, year first (`2026-12-11`) or day
   or month first (`11-12-2026`), and the time after it (`07:15`, `7:15:37.123`) is never
   masked, and never joins the numbers beside it into a longer one, unless a dash joins it to

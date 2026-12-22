@@ -1,0 +1,8 @@
+From: Tags Plain <tags-plain@example.org>
+To: mcpread@example.test
+Subject: Tags in a plain part
+Message-ID: <mcpread-tags-plain@example.org>
+Date: Sat, 5 Dec 2026 09:00:00 +0000
+Content-Type: text/plain; charset=utf-8
+
+<p>Hello <b>Ann</b>,</p><p class="otp">482913</p><p>See you soon.</p>

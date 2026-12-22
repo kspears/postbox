@@ -8,7 +8,6 @@ import (
 	"log"
 	"net/textproto"
 	"slices"
-	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -321,7 +320,7 @@ type Source struct {
 	// (see headlines), so Header is nil.
 	HeaderCut bool
 	Text      string // decoded to UTF-8
-	HTML      bool
+	HTML      bool   // by its label or its content (see isHTML)
 	// Truncated reports that the part is longer than the limit asked for, so Text is its start.
 	Truncated bool
 	// Damaged reports that the part's transfer encoding is malformed, so Text is what came
@@ -395,6 +394,6 @@ func (c *Conn) BodySource(folder string, uid imap.UID, limit int, header ...stri
 		}
 		src.Text, src.Truncated = src.Text[:cut], true
 	}
-	src.HTML = strings.EqualFold(l.bodyPart.Subtype, "html")
+	src.HTML = isHTML(l.bodyPart, src.Text)
 	return src, nil
 }

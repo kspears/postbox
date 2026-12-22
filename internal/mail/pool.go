@@ -57,6 +57,10 @@ type Pool struct {
 	// set, no snippet ends in "…": Conversation.SnippetCut says whether more text followed.
 	// Set it before the first Do.
 	SnippetLength int
+	// KeepTag reports whether a snippet of plain text keeps an HTML tag it would drop, for a
+	// program that masks a number by the words near it, which may be in a tag alone
+	// (class="otp"). nil, as webmail reads, drops every one. Set it before the first Do.
+	KeepTag func(tag string) bool
 
 	mu       sync.Mutex
 	accounts map[string]*accountConns

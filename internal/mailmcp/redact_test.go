@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode"
 )
 
 func TestRedact(t *testing.T) {
@@ -57,6 +58,68 @@ func TestRedact(t *testing.T) {
 		{"Account 5544-2012-01-15-9876", "Account [number ••9876]"},
 		{"Ref 12-11-10-2026-4455", "Ref [number ••4455]"},
 		{"Odd \uE000 2026-12-11 07 text", "Odd \uE000 [number ••1107] text"},
+		{"Call 555-123-4567 24 hours a day", "Call 555-123-4567 24 hours a day"},
+		{"Call (800) 555-1234 7 days a week", "Call (800) 555-1234 7 days a week"},
+		{"Suite 12 Springfield 62704-1234", "Suite 12 Springfield 62704-1234"},
+		{"Springfield 62704-1234 555-123-4567", "Springfield [number ••4567]"},
+		{"Box 12 62704-1234", "Box [number ••1234]"},
+		{"Acct 12345-6789 12345-6788", "Acct [number ••6788]"},
+		{"Ref 0.12-3456-7890", "Ref 0.[number ••7890]"},
+		{"Step 1.12 3456 7890", "Step 1.[number ••7890]"},
+		{"Ref 1.123 456 789", "Ref 1.[number ••6789]"},
+		{"Paid 1.123456789012 3456", "Paid 1.[number ••3456]"},
+		{"Ref 1.123456789-1234", "Ref 1.[number ••1234]"},
+		{"Item 1.4111 1111 1111 1111", "Item 1.[card ••1111]"},
+		{"Ref 0.173789588361.624365841097", "Ref 0.[number ••8361].[number ••1097]"},
+		{"Paid 1.606834907 560248272764463", "Paid 1.[number ••4907] [number ••4463]"},
+		{"Ref 10 2.123456789", "Ref 10 2.[number ••6789]"},
+		{"Total 923 015 907-9634", "Total [number ••9634]"},
+		{"Box 824-433 8416 172", "Box [number ••6172]"},
+		{"Call 1-800-555-1234 24 hours", "Call 1-800-555-1234 24 hours"},
+		{"Ref 1.234567890\u00a01234 5678", "Ref 1.[number ••7890]\u00a01234 5678"},
+		{"Acct 2.123456789,45", "Acct 2.[number ••6789],45"},
+		{"Item 1.234567890/12 shipped", "Item 1.[number ••7890]/12 shipped"},
+		{"Call 555-123-4567 1 2", "Call [number ••6712]"},
+		{"555-123-4567 1-2", "[number ••6712]"},
+		{"Account 123 45678-9012", "Account [number ••9012]"},
+		{"Press 1 555-123-4567", "Press 1 555-123-4567"},
+		{"0.123456789 2026-12-11", "0.[number ••6789] 2026-12-11"},
+		{"1.123456789 2026-12-11 07:15", "1.[number ••6789] 2026-12-11 07:15"},
+		{"Sent 2026-12-11 0.123456789 SOL", "Sent 2026-12-11 0.123456789 SOL"},
+		{"Springfield 62704-1234 7 days", "Springfield 62704-1234 7 days"},
+		{"Got 0.123456789. Thanks", "Got 0.123456789. Thanks"},
+		{"Amex 1.3782 822463 10005", "Amex 1.[card ••0005]"},
+		{"Card 555 123 4567 123 457", "Card [card ••3457]"},
+		{"Account 555-123-4567-8901", "Account [number ••8901]"},
+		{"You unstaked 0.123451206 SOL", "You unstaked 0.123451206 SOL"},
+		{"Balance 1.0 then 000123456789", "Balance 1.0 then [number ••6789]"},
+		{"0.123451206 left", "0.123451206 left"},
+		{"Staked (0.123451206 SOL)", "Staked (0.123451206 SOL)"},
+		{"example.com/e/signup/1729234/1718880.123456789", "example.com/e/signup/1729234/1718880.[number ••6789]"},
+		{"Ref v2.123456789", "Ref v2.[number ••6789]"},
+		{"Ref .123456789", "Ref .[number ••6789]"},
+		{"Balance $1.00 4111 1111 1111 1111", "Balance $1.[card ••1111]"},
+		{"Paid 1.00 000123456789 today", "Paid 1.[number ••6789] today"},
+		{"https://example.com/id-42.123456789", "https://example.com/id-42.[number ••6789]"},
+		{"Change -0.123451206 BTC", "Change -0.123451206 BTC"},
+		{"Account 123 456 7890 1234", "Account [number ••1234]"},
+		{"Account 123 456 7890 123456", "Account [number ••3456]"},
+		{"Acct 12345-6789 1234 5678", "Acct [number ••5678]"},
+		{"Acct 9876 555 123 4567", "Acct [number ••4567]"},
+		{"Acct 1 800 555 1234 5678", "Acct [number ••5678]"},
+		{"Call 555-123-4567 000123456789", "Call [number ••6789]"},
+		{"Account 555-123-4567 1234", "Account [number ••1234]"},
+		{"Order ABC-1.123456789", "Order ABC-1.[number ••6789]"},
+		{"x+1.123456789", "x+1.[number ••6789]"},
+		{"Account 123456789012.123456789", "Account [number ••9012].[number ••6789]"},
+		{"Total 25.00 4111111111111111", "Total 25.[card ••1111]"},
+		{"Item 1.4111111111111111", "Item 1.[card ••1111]"},
+		{"Order 12345.123456789", "Order 12345.[number ••6789]"},
+		{"Staked 123.123456789 SOL", "Staked 123.123456789 SOL"},
+		{"Account 123-456-7890 12345678", "Account [number ••5678]"},
+		{"Ref 98765432 555-123-4567", "Ref [number ••4567]"},
+		{"Account 12345-6789 1234", "Account [number ••1234]"},
+		{"Fee $0.123451206", "Fee $0.123451206"},
 		// A query ends at white space, < or >, through brackets, parentheses and quotes; one that
 		// closes around the link is given back.
 		{`Go https://h.example/in?t=SE"CRETxyz now`, "Go https://h.example/in?[…] now"},
@@ -105,6 +168,56 @@ func TestRedact(t *testing.T) {
 		{"[OTP] 123\u00a0456", "[OTP] [code]"},
 		{"[OTP]\u00a0123\u00a0456", "[OTP]\u00a0[code]"},
 		{"Your [PIN]: 123\u00a0456", "Your [PIN]: [code]"},
+		// A decimal is shown only when it stands on its own on both sides.
+		{"https://example.com/pay$1.123456789", "https://example.com/pay$1.[number ••6789]"},
+		{"https://example.com/acct_(1.123456789)", "https://example.com/acct_(1.[number ••6789])"},
+		{"File 1.123456789/invoice", "File 1.[number ••6789]/invoice"},
+		{"Ref 1.123456789-ABC", "Ref 1.[number ••6789]-ABC"},
+		{"Paid 1.606834907 560-24-8272", "Paid 1.[number ••4907] [ssn]"},
+		{"Fee (-$0.123451206), paid", "Fee (-$0.123451206), paid"},
+		{"Up 0.123451206%!", "Up 0.123451206%!"},
+		{"Ref 0.123456789  1234", "Ref 0.[number ••6789]  1234"},
+		{"Ref 0.123456789....1", "Ref 0.[number ••6789]....1"},
+		{"Item 4.111111111111111 left", "Item 4.[number ••1111] left"},
+		{"Account 555-123-4567 24,567", "Account [number ••6724],567"},
+		{"Acct 12345-6789 12.3456", "Acct [number ••8912].3456"},
+		{"Order 555-123-4567 24/5678", "Order [number ••6724]/5678"},
+		{"Acct 0098.555-123-4567 24", "Acct 0098.[number ••6724]"},
+		{"Call 555-123-4567 24.", "Call 555-123-4567 24."},
+		{"Acct 1234  555-123-4567 24", "Acct 1234  [number ••6724]"},
+		{"Call:         555-123-4567 24", "Call:         [number ••6724]"},
+		{"Fee 0.123451206 - - - 1234", "Fee 0.[number ••1206] - - - 1234"},
+		{"Acct 555-123-4567 24 [ssn]", "Acct [number ••6724] [ssn]"},
+		{"Acct 555-123-4567 24 212-67-4038", "Acct [number ••6724] [ssn]"},
+		{"See https://a.test/555-123-4567 24/x now", "See https://a.test/[number ••6724]/x now"},
+		{"Call 555-123-4567 24+567", "Call [number ••6724]+567"},
+		{"Call 555-123-4567 24\u2013567", "Call [number ••6724]\u2013567"},
+		{"Call 555-123-4567 24  5678", "Call [number ••6724]  5678"},
+		{"Call: 555-123-4567 24 hours", "Call: 555-123-4567 24 hours"},
+		{"Calls (555-123-4567 24 hours)", "Calls (555-123-4567 24 hours)"},
+		{"Fee 1.123456789 - 1234", "Fee 1.[number ••6789] - 1234"},
+		{"Fee 1.123456789 #1234", "Fee 1.[number ••6789] #1234"},
+		{"Fee 0.123451206 - thanks", "Fee 0.123451206 - thanks"},
+		// An exempt number changes nothing about the numbers near it.
+		{"Code for sending 0.12345678901234567890 BTC: 482913", "Code for sending 0.12345678901234567890 BTC: [code]"},
+		{"482913 is yours. Call 555-123-4567\u00a024 hours a day. Code", "[code] is yours. Call 555-123-4567\u00a024 hours a day. Code"},
+		{"Card 4111\u00a01111\u00a01111\u00a01111 paid 0.123451206 SOL. Enter the code", "Card [card ••1111] paid 0.123451206 SOL. Enter the code"},
+		{"Login help Call 555-972-9979\u00a024 hours. Enter 5635.", "Login help Call 555-972-9979\u00a024 hours. Enter [code]."},
+		{"Acct 1234567890\u00a0555-123-4567\u00a024 hours", "Acct [number ••7890]\u00a0[number] hours"},
+		{"Acct 1.123456789 $1234", "Acct 1.[number ••6789] $1234"},
+		{"Acct 1.123456789 (560-24-8272)", "Acct 1.[number ••6789] ([ssn])"},
+		{"Fee 0.123451206 SOL, \xff", "Fee 0.[number ••1206] SOL, \xff"},
+		{`https://a.test/x"?t=555-123-4567 24&token=S3CRETxyz now`, `https://a.test/x"?[…] now`},
+		// A phone number at the end of a run too long for one match is part of that run.
+		{"1234 5678 9012 3456 7890 123 555-123-4567 24", "[number ••0123] [number ••6724]"},
+		// The second step keeps the same two shapes, with any Unicode space, and still masks
+		// a number that only its spaces join to more digits.
+		{"Call 555-123-4567\u00a024 hours a day", "Call 555-123-4567\u00a024 hours a day"},
+		{"Press 1\u202f555-123-4567", "Press 1\u202f555-123-4567"},
+		{"Fee 0.123451206\u00a0SOL", "Fee 0.123451206\u00a0SOL"},
+		{"Call 555-123-4567 24\u00a04111", "Call [number ••6724]\u00a04111"},
+		{"Call 555-123-4567\u00a01234", "Call [number ••1234]"},
+		{"Account 123\u00a0456 7890\u00a024", "Account [number]"},
 	}
 	for _, c := range cases {
 		if got := redact(c.in); got != c.want {
@@ -365,13 +478,73 @@ func redactShapes(t testing.TB) []string {
 	return shapes
 }
 
-// checkAgainstMain fails when redact shows a run of letters and digits more often than
-// origin/main's redact does.
+// noneExempt, put before a text, has redact exempt no number in it: it holds a byte exempt
+// marks use (see numberRules.exemptEnd).
+const noneExempt = "\xff"
+
+// reExempt matches a number redact may show though origin/main masks it, whole: a dashed phone
+// number or ZIP+4 code and a number of at most 3 digits, a phone number after one, or the
+// digits of a fraction. It is written apart from the code it checks.
+var reExempt = regexp.MustCompile(`^(?:(?:(?:1-)?\d{3}-\d{3}-\d{4}|\d{5}-\d{4})\p{Zs}\d{1,3}|\d{1,3}\p{Zs}(?:1-)?\d{3}-\d{3}-\d{4}|\d{9,23})$`)
+
+// reFraction matches text that ends in the start of a number standing on its own, to its point.
+var reFraction = regexp.MustCompile(`(?:^|[\s\p{Zs}])\(*[-+~≈]*[$€£¥]*[-+~≈]*\d{1,3}\.$`)
+
+var reNumberMark = regexp.MustCompile(`\[(?:number|card)(?: ••\d{4})?\]`)
+
+// shownWrongly is what got, redact's output, shows beyond masked, its output with nothing
+// exempt, other than an exempt number in place of its mark; "" when they agree.
+func shownWrongly(got, masked string) string {
+	at := 0 // how far got is matched
+	last := 0
+	for _, m := range append(reNumberMark.FindAllStringIndex(masked, -1), []int{len(masked), len(masked)}) {
+		text := masked[last:m[0]]
+		if !strings.HasPrefix(got[at:], text) {
+			return got[at:]
+		}
+		at += len(text)
+		mark := masked[m[0]:m[1]]
+		last = m[1]
+		if strings.HasPrefix(got[at:], mark) {
+			at += len(mark)
+			continue
+		}
+		// The number goes on to the text after the mark, up to the next mark.
+		n := strings.IndexFunc(got[at:], func(r rune) bool { return !unicode.IsDigit(r) && r != '-' && !unicode.Is(unicode.Zs, r) })
+		if n < 0 {
+			n = len(got) - at
+		}
+		next := masked[last:]
+		if i := reNumberMark.FindStringIndex(next); i != nil {
+			next = next[:i[0]]
+		}
+		ok := false
+		for ; n > 0 && !ok; n-- {
+			v := got[at : at+n]
+			if ok = reExempt.MatchString(v) && strings.HasPrefix(got[at+n:], next) &&
+				(strings.ContainsFunc(v, func(r rune) bool { return !unicode.IsDigit(r) }) || reFraction.MatchString(got[:at])); ok {
+				at += n
+			}
+		}
+		if !ok {
+			return got[at:]
+		}
+	}
+	return got[at:]
+}
+
+// checkAgainstMain fails when redact, with nothing exempt, shows a run of letters and digits
+// more often than origin/main's redact does, or when it shows anything more than that but an
+// exempt number.
 func checkAgainstMain(t *testing.T, in string) {
 	t.Helper()
-	got, ref := redact(in), mainRedact(in)
-	if more := shownMore(got, ref); len(more) > 0 {
-		t.Errorf("%q:\n got  %q\n main %q\n shows %v", in, got, ref, more)
+	masked, ref := redact(noneExempt + in)[len(noneExempt):], mainRedact(in)
+	if more := shownMore(masked, ref); len(more) > 0 {
+		t.Errorf("%q:\n got  %q\n main %q\n shows %v", in, masked, ref, more)
+	}
+	got := redact(in)
+	if wrong := shownWrongly(got, masked); wrong != "" {
+		t.Errorf("%q:\n got    %q\n masked %q\n differs from %q", in, got, masked, wrong)
 	}
 }
 
@@ -460,7 +633,9 @@ func TestRedactAssembled(t *testing.T) {
 		"4111111111111111", "11-12-2026", "2026-12-11 07:15", "123456789", "1234 5678 9", "(555) 123-4567",
 		"555-123-4567", "12345-6789", "$1,234.56", "1,234", "12.34", "[code]", "[token]", "[number ••1234]",
 		"[card ••1111]", "?[…]", "[…]@", "[ssn]", "•", "••", "aB3xY9zQ7wK2mN5pL8rT4", "x", "1", "9", "0", "%20",
-		"\uE000", "pass", "word", "\xff", "\xe3\x80"}
+		"\uE000", "pass", "word", "\xff", "\xe3\x80",
+		// What exempt reads.
+		"555-123-4567 24", "0.123451206", " 0.123451206 ", "$", "24", "7"}
 	r := rand.New(rand.NewPCG(7, 8))
 	for range 100_000 {
 		var b strings.Builder
@@ -468,12 +643,12 @@ func TestRedactAssembled(t *testing.T) {
 			b.WriteString(pieces[r.IntN(len(pieces))])
 		}
 		in := b.String()
-		got, ref := redact(in), mainRedact(in)
-		if first := redactNumbers(reURL.ReplaceAllStringFunc(in, redactURL), mainRules); first != ref {
+		first, _ := redactNumbers(reURL.ReplaceAllStringFunc(in, redactURL), mainRules, false)
+		if ref := mainRedact(in); first != ref {
 			t.Fatalf("%q: step 1 gives %q, origin/main %q", in, first, ref)
 		}
-		if more := shownMore(got, ref); len(more) > 0 {
-			t.Fatalf("%q:\n got  %q\n main %q\n shows %v", in, got, ref, more)
+		if checkAgainstMain(t, in); t.Failed() {
+			return
 		}
 	}
 }
