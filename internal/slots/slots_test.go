@@ -54,3 +54,19 @@ func TestSlots(t *testing.T) {
 		t.Errorf("%d keys left behind", len(s.keys))
 	}
 }
+
+// A call whose context has ended gets no slot, though all are free: select picks at random
+// between a free slot and the ended context, so it is tried often enough to meet both.
+func TestSlotsEndedContext(t *testing.T) {
+	s := Slots{Size: 2}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	for range 200 {
+		if _, err := s.Acquire(ctx, "a"); err == nil {
+			t.Fatal("got a slot")
+		}
+	}
+	if s.Held() != 0 || len(s.keys) != 0 {
+		t.Errorf("%d slots held, %d keys left behind", s.Held(), len(s.keys))
+	}
+}

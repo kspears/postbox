@@ -23,7 +23,8 @@ type keySlot struct {
 	users int
 }
 
-// Acquire waits for a slot for key, as long as ctx allows, and returns its release.
+// Acquire waits for a slot for key, as long as ctx allows, and returns its release. It gives none
+// once ctx has ended, even if one is free.
 func (s *Slots) Acquire(ctx context.Context, key string) (func(), error) {
 	s.mu.Lock()
 	if s.keys == nil {
@@ -58,11 +59,16 @@ func (s *Slots) Acquire(ctx context.Context, key string) (func(), error) {
 		leave()
 		return nil, ctx.Err()
 	}
-	return func() {
+	release := func() {
 		<-all
 		<-k.held
 		leave()
-	}, nil
+	}
+	if err := ctx.Err(); err != nil {
+		release()
+		return nil, err
+	}
+	return release, nil
 }
 
 // Held is how many slots are held now.
