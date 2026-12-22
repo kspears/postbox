@@ -6,9 +6,11 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/emersion/go-imap/v2"
 
+	"github.com/kspears/postbox/internal/compose"
 	pbmail "github.com/kspears/postbox/internal/mail"
 )
 
@@ -81,16 +83,51 @@ func entryDay(id string) (time.Time, bool) {
 	return t, err == nil
 }
 
-// describe fills in the message an entry is about.
+// describe fills in the message an entry is about, each value cut as in a result (clip): an
+// entry is written twice per move and read back by every logged call. Nothing matches on
+// these values; restore finds a message by its folders and uids.
 func (e *entry) describe(m pbmail.Message) {
 	if len(m.From) > 0 {
-		e.Sender = m.From[0].Email
-		if m.From[0].Name != "" {
-			e.Sender = m.From[0].Name + " <" + m.From[0].Email + ">"
+		name, email := clip(m.From[0].Name, maxName), clip(m.From[0].Email, maxEmail)
+		e.Sender = email
+		if name != "" {
+			e.Sender = name + " <" + email + ">"
 		}
 	}
-	e.Subject = m.Subject
-	e.MessageID = m.MessageID()
+	e.Subject = logSubject(m.Subject, m.SubjectCut)
+	e.MessageID = clip(m.MessageID(), maxMessageID)
+}
+
+// logSubject is a subject as the log keeps it: as it is when whole and within
+// maxHeaderSubject, or else as subjectOut gives it. Cutting the original could split a card
+// number, a code from its word or a link from its password, which activity's redaction would
+// then miss; cut says the mail package already cut it.
+func logSubject(v string, cut bool) string {
+	if !cut && utf8.RuneCountInString(v) <= maxHeaderSubject {
+		return v
+	}
+	return subjectOut(v, cut)
+}
+
+// maxLogReason caps an entry's reason, in characters. Claude's reasons are shorter, but a
+// draft's names its recipients, whom a reply to everyone takes from the original's sender.
+const maxLogReason = 1000
+
+// describeDraft fills in a saved draft's subject and recipients, cut as describe cuts. The
+// draft itself keeps every recipient.
+func (e *entry) describeDraft(d *compose.Draft) {
+	e.Subject = logSubject(d.Subject, false)
+	e.Reason = clip("to "+recipients(d.To), maxLogReason)
+}
+
+// entryOut is an entry as activity shows it: the subject redacted, and the values a sender
+// can write cut, for entries written before they were cut on the way in.
+func entryOut(e entry) entry {
+	e.Subject = subjectOut(e.Subject, false)
+	e.Sender = clip(e.Sender, maxName+maxEmail+3)
+	e.Reason = clip(e.Reason, maxLogReason)
+	e.MessageID = clip(e.MessageID, maxMessageID)
+	return e
 }
 
 // logFolderName is the folder inside the server's folder that holds the activity log, so the

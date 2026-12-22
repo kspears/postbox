@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/emersion/go-imap/v2"
@@ -30,6 +31,34 @@ const msgOwnFolder = "That folder belongs to the server. Use activity or get_ins
 
 // maxUIDs is how many messages one call may name.
 const maxUIDs = 50
+
+// maxFolderArg is the longest folder name a call may name, in characters: far past any real
+// one, short enough that nothing done with it grows large.
+const maxFolderArg = 1000
+
+// checkFolders refuses a call naming a folder longer than maxFolderArg.
+func checkFolders(names ...string) error {
+	for _, n := range names {
+		if utf8.RuneCountInString(n) > maxFolderArg {
+			return userError(fmt.Sprintf("A folder name can be at most %d characters. Use a name list_folders gives.", maxFolderArg))
+		}
+	}
+	return nil
+}
+
+// checkFolderArgs refuses a call naming a folder too long (checkFolders), then one naming the
+// server's own folder.
+func (h *Handler) checkFolderArgs(names ...string) error {
+	if err := checkFolders(names...); err != nil {
+		return err
+	}
+	for _, n := range names {
+		if h.ownFolder(n) {
+			return userError(msgOwnFolder)
+		}
+	}
+	return nil
+}
 
 type folderOut struct {
 	Name   string `json:"name"`
@@ -95,6 +124,102 @@ type convOut struct {
 
 func rfc3339(t time.Time) string { return t.UTC().Format(time.RFC3339) }
 
+// Caps on the header values a sender writes, in characters, and on how many people and
+// attachments one list shows, so a message cannot fill a result or the activity log. A cut
+// value ends in cutMark; a cut list ends in an entry saying how many more there were.
+const (
+	maxHeaderSubject = 300
+	maxName          = 200 // a person's name, an attachment's name or type
+	maxEmail         = 320
+	maxMessageID     = 250
+	maxPeople        = 20
+	maxAttachments   = 50
+	cutMark          = pbmail.CutMark
+)
+
+// clip cuts v to at most limit characters, on a character boundary, ending it in cutMark when
+// anything was cut, as clipCut does: every display cut goes through clipCut.
+func clip(v string, limit int) string { return clipCut(v, false, limit, cutMark) }
+
+// peopleOut is a list of people for a result: the first maxPeople, each cut, and then one
+// with no address saying how many more there were.
+func peopleOut(ps []pbmail.Person, left int) []pbmail.Person {
+	// A list ending in a person named cutMark with no address goes on past what was read, so
+	// how many more there are is not known.
+	cut := len(ps) > 0 && ps[len(ps)-1] == pbmail.Person{Name: cutMark}
+	if cut {
+		ps = ps[:len(ps)-1]
+	}
+	out := make([]pbmail.Person, 0, min(len(ps), maxPeople+1))
+	for _, p := range ps[:min(len(ps), maxPeople)] {
+		out = append(out, pbmail.Person{Name: clip(p.Name, maxName), Email: clip(p.Email, maxEmail)})
+	}
+	switch more := len(ps) - len(out) + left; {
+	case cut:
+		out = append(out, pbmail.Person{Name: cutMark + " more"})
+	case more > 0:
+		out = append(out, pbmail.Person{Name: fmt.Sprintf("%s %d more", cutMark, more)})
+	}
+	return out
+}
+
+// subjectOut is a subject for a result: redacted, then cut. A subject is at most 32 KiB, as
+// the mail package reads header fields (maxEnvelopeBytes), which bounds what redact reads here.
+// cut says the mail package cut it at that limit and ended it in cutMark, so its end is
+// redacted as redactCut does.
+func subjectOut(v string, cut bool) string {
+	if !cut {
+		return clip(redact(v), maxHeaderSubject)
+	}
+	return clipCut(redactCut(strings.TrimSuffix(v, cutMark), true), true, maxHeaderSubject, cutMark)
+}
+
+// maxSnippet is the most characters of a snippet in a result. The mail package reads
+// snippetRead, so that maxSnippet characters survive redactCut: the comparison it makes can end
+// up to twice cutReach bytes before the cut, and a byte is at most a character.
+const (
+	maxSnippet  = 160
+	snippetRead = maxSnippet + 2*cutReach
+)
+
+// snippetOut is a snippet for a result: redacted, at most maxSnippet characters, and ending in
+// "…" when cut says the mail package read only the start of the text.
+func snippetOut(v string, cut bool) string {
+	return clipCut(redactCut(v, cut), cut, maxSnippet, "…")
+}
+
+// clipCut is clip with mark as the cut mark, which also ends v when cut says v is already the
+// start of something longer. The mark follows the last word, and a redaction mark the limit
+// would split goes whole.
+func clipCut(v string, cut bool, limit int, mark string) string {
+	n := 0
+	for i := range v {
+		if n == limit {
+			return strings.TrimRightFunc(dropMarkCut(v[:i]), unicode.IsSpace) + mark
+		}
+		n++
+	}
+	if cut {
+		return strings.TrimRightFunc(v, unicode.IsSpace) + mark
+	}
+	return v
+}
+
+// maxNameRedacted is how much of an attachment's name is redacted before it is cut to maxName:
+// redact runs in the server's own process, and a name past 1,024 bytes is no file name.
+const maxNameRedacted = 1024
+
+// firstBytes is v cut to at most n bytes, at a character boundary.
+func firstBytes(v string, n int) string {
+	if len(v) <= n {
+		return v
+	}
+	for n > 0 && !utf8.RuneStart(v[n]) {
+		n--
+	}
+	return v[:n]
+}
+
 // isKept reports whether move will refuse a message (spec, "Kept messages").
 func isKept(folder string, flags []imap.Flag) bool {
 	return slices.Contains(flags, kwKept) || slices.Contains(flags, kwMoved) && strings.EqualFold(folder, "INBOX")
@@ -104,7 +229,7 @@ func isKept(folder string, flags []imap.Flag) bool {
 // in Sent answers.
 func conversationOut(folder string, c pbmail.Conversation, answered map[string]bool) convOut {
 	out := convOut{
-		ID: c.ID, UIDs: c.UIDs, Subject: redact(c.Subject), Participants: c.Participants, Snippet: redact(c.Snippet),
+		ID: c.ID, UIDs: c.UIDs, Subject: subjectOut(c.Subject, c.SubjectCut), Participants: peopleOut(c.Participants, 0), Snippet: snippetOut(c.Snippet, c.SnippetCut),
 		Date: rfc3339(c.Date), Count: c.Count, Unread: c.Unread, Flagged: c.Flagged,
 		Attachments: c.Attachments, KeptUIDs: []imap.UID{},
 	}
@@ -160,8 +285,8 @@ type listArgs struct {
 }
 
 func (h *Handler) listConversations(ctx context.Context, s *session, in listArgs) (any, error) {
-	if h.ownFolder(in.Folder) {
-		return nil, userError(msgOwnFolder)
+	if err := h.checkFolderArgs(in.Folder); err != nil {
+		return nil, err
 	}
 	before, err := parseCursor(in.Before)
 	if err != nil {
@@ -195,9 +320,15 @@ func (h *Handler) listConversations(ctx context.Context, s *session, in listArgs
 	return wrapped{out}, nil
 }
 
+// maxCursor is the longest cursor read; one this server gives is at most 31 characters.
+const maxCursor = 40
+
 func parseCursor(v string) (*pbmail.Cursor, error) {
 	if v == "" {
 		return nil, nil
+	}
+	if len(v) > maxCursor {
+		return nil, userError(fmt.Sprintf("A cursor can be at most %d characters. Use the next value from the previous page.", maxCursor))
 	}
 	bad := userError("That cursor is not one this server gave. Use the next value from the previous page.")
 	secs, uid, ok := strings.Cut(v, ".")
@@ -231,8 +362,8 @@ func (h *Handler) search(ctx context.Context, s *session, in searchArgs) (any, e
 	if from == "" {
 		from = "INBOX"
 	}
-	if h.ownFolder(from) {
-		return nil, userError(msgOwnFolder)
+	if err := h.checkFolderArgs(from); err != nil {
+		return nil, err
 	}
 	if utf8.RuneCountInString(in.Query) > pbmail.MaxSearchQuery {
 		return nil, userError(fmt.Sprintf("The query can be at most %d characters.", pbmail.MaxSearchQuery))
@@ -297,13 +428,14 @@ type messageOut struct {
 	Attachments    []attachmentOut `json:"attachments"`
 	Body           string          `json:"body"`
 	Truncated      bool            `json:"truncated,omitempty"`
+	BodyCut        bool            `json:"body_cut,omitempty"`
 	QuoteOmitted   bool            `json:"quote_omitted,omitempty"`
 	BodyOmitted    bool            `json:"body_omitted,omitempty"`
 }
 
 func (h *Handler) readConversation(ctx context.Context, s *session, in readArgs) (any, error) {
-	if h.ownFolder(in.Folder) {
-		return nil, userError(msgOwnFolder)
+	if err := h.checkFolderArgs(in.Folder); err != nil {
+		return nil, err
 	}
 	if (in.ID == 0) == (in.UID == 0) {
 		return nil, userError("Give either id, for a conversation, or uid, for one message.")
@@ -313,16 +445,19 @@ func (h *Handler) readConversation(ctx context.Context, s *session, in readArgs)
 	}
 	var out struct {
 		Messages []messageOut `json:"messages"`
+		// MessagesOmitted counts the conversation's older messages left out past
+		// maxConversationMessages, read one at a time with uid.
+		MessagesOmitted int `json:"messages_omitted,omitempty"`
 	}
+	var msgs []pbmail.Message
 	err := h.pool.Do(ctx, s.account(), func(c *pbmail.Conn) error {
-		var msgs []pbmail.Message
 		var err error
 		if in.ID != 0 {
 			var sent string
 			if sent, err = c.SentFolder(); err != nil {
 				return err
 			}
-			msgs, err = c.Conversation(in.Folder, in.ID, sent)
+			msgs, out.MessagesOmitted, err = c.Conversation(in.Folder, in.ID, sent, maxConversationMessages)
 		} else {
 			msgs, err = c.Messages(in.Folder, []imap.UID{in.UID})
 		}
@@ -345,45 +480,115 @@ func (h *Handler) readConversation(ctx context.Context, s *session, in readArgs)
 		if err != nil {
 			return err
 		}
-		total := 0
-		// Bodies newest first, until the total is spent.
-		for i := len(msgs) - 1; i >= 0; i-- {
-			m := msgs[i]
-			o := messageOut{
-				Folder: m.Folder, UID: m.UID, From: m.From, To: m.To, Cc: m.Cc,
-				Date: rfc3339(m.Date), Subject: redact(m.Subject), Unread: m.Unread, Flagged: m.Flagged,
-				Kept: isKept(m.Folder, m.Flags), Attachments: []attachmentOut{},
-			}
-			for _, a := range m.Attachments {
-				o.Attachments = append(o.Attachments, attachmentOut{Name: redact(a.Name), Type: a.Type, Size: a.Size})
-			}
+		for i, m := range msgs {
+			out.Messages[i] = messageHeaders(m)
 			if target, _ := oneClick(headers[m.UID]); m.Folder == in.Folder && target != nil {
-				o.CanUnsubscribe = true
+				out.Messages[i].CanUnsubscribe = true
 			}
-			if total >= totalLimit {
-				o.BodyOmitted = true
-			} else if m.HasBody {
-				source, html, err := c.BodySource(m.Folder, m.UID)
-				if err != nil && !errors.Is(err, pbmail.ErrNotFound) {
-					return err
-				}
-				text := bodyText(source, html)
-				// In a conversation, a reply's quote of earlier messages repeats what the result
-				// already holds; the oldest message keeps its quote, which may be all there is.
-				if in.ID != 0 && i > 0 {
-					text, o.QuoteOmitted = stripQuoted(text)
-				}
-				o.Body, o.Truncated = cut(redact(text), in.Offset, min(bodyLimit, totalLimit-total))
-				total += len([]rune(o.Body))
-			}
-			out.Messages[i] = o
 		}
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
+	if err := h.readBodies(ctx, s, msgs, out.Messages, in); err != nil {
+		return nil, err
+	}
 	return wrapped{out}, nil
+}
+
+// maxConversationMessages is how many of a conversation's messages, the newest, a read
+// returns: a sender can thread thousands together.
+const maxConversationMessages = 100
+
+// maxConversionTime is the most time one read spends in helpers (see convert): past it, the
+// bodies left are omitted, as past totalLimit, so a sender's thread of bodies that are slow to
+// convert holds a conversion slot and the processor for no longer.
+var maxConversionTime = 20 * time.Second
+
+// readBodies fills in the bodies of msgs, newest first, until the total of characters or of
+// conversion time is spent. Each is fetched on a connection of the pool and turned into text
+// once the connection is back, so a slow body never holds one.
+func (h *Handler) readBodies(ctx context.Context, s *session, msgs []pbmail.Message, out []messageOut, in readArgs) error {
+	total := 0
+	var took time.Duration
+	for i := len(msgs) - 1; i >= 0; i-- {
+		m, o := msgs[i], &out[i]
+		if total >= totalLimit || took >= maxConversionTime {
+			o.BodyOmitted = true
+			continue
+		}
+		if m.Unreadable {
+			o.BodyCut = true
+			o.Body, o.Truncated = cut(msgUnreadable, in.Offset, min(bodyLimit, totalLimit-total))
+			total += len([]rune(o.Body))
+			continue
+		}
+		if !m.HasBody {
+			continue
+		}
+		var src pbmail.Source
+		err := h.pool.Do(ctx, s.account(), func(c *pbmail.Conn) (err error) {
+			src, err = c.BodySource(m.Folder, m.UID, maxSourceBytes)
+			if errors.Is(err, pbmail.ErrNotFound) {
+				return nil
+			}
+			return err
+		})
+		if err != nil {
+			return err
+		}
+		// In a conversation, a reply's quote of earlier messages repeats what the result
+		// already holds; the oldest message keeps its quote, which may be all there is.
+		res, err := convert(ctx, s.mailbox, job{Source: src.Text, HTML: src.HTML, Strip: in.ID != 0 && i > 0, Redact: true, Cut: src.Truncated || src.Damaged,
+			Limit: maxConversionTime - took})
+		if err != nil {
+			return err
+		}
+		took += res.Took
+		if res.Stopped {
+			o.BodyOmitted, took = true, maxConversionTime
+			continue
+		}
+		if res.Failed {
+			o.BodyCut = true
+			o.Body, o.Truncated = cut(msgConvertFailed, in.Offset, min(bodyLimit, totalLimit-total))
+			total += len([]rune(o.Body))
+			continue
+		}
+		text, complex := res.Text, res.Cut
+		o.QuoteOmitted = res.Quote
+		// A body not read whole ends in a line saying why, which offset reaches too, and is
+		// marked, so what was read never passes for the whole. A conversion cut comes first in
+		// the text, so it is the one named.
+		if end := bodyEnd(src, complex); end != "" {
+			if text != "" {
+				end = "\n" + end
+			}
+			text, o.BodyCut = text+end, true
+		}
+		o.Body, o.Truncated = cut(text, in.Offset, min(bodyLimit, totalLimit-total))
+		total += len([]rune(o.Body))
+	}
+	return nil
+}
+
+// messageHeaders is a message for a result without its body or unsubscribe offer, every header
+// value a sender writes redacted where mail text is and cut.
+func messageHeaders(m pbmail.Message) messageOut {
+	o := messageOut{
+		Folder: m.Folder, UID: m.UID, From: peopleOut(m.From, m.FromLeft), To: peopleOut(m.To, m.ToLeft), Cc: peopleOut(m.Cc, m.CcLeft),
+		Date: rfc3339(m.Date), Subject: subjectOut(m.Subject, m.SubjectCut), Unread: m.Unread, Flagged: m.Flagged,
+		Kept: isKept(m.Folder, m.Flags), Attachments: []attachmentOut{},
+	}
+	for _, a := range m.Attachments[:min(len(m.Attachments), maxAttachments)] {
+		name := clipCut(redactCut(firstBytes(a.Name, maxNameRedacted), len(a.Name) > maxNameRedacted), len(a.Name) > maxNameRedacted, maxName, cutMark)
+		o.Attachments = append(o.Attachments, attachmentOut{Name: name, Type: clip(a.Type, maxName), Size: a.Size})
+	}
+	if n := len(m.Attachments) - maxAttachments; n > 0 {
+		o.Attachments = append(o.Attachments, attachmentOut{Name: fmt.Sprintf("%s %d more", cutMark, n)})
+	}
+	return o
 }
 
 type flagArgs struct {
@@ -394,8 +599,8 @@ type flagArgs struct {
 }
 
 func (h *Handler) setFlags(ctx context.Context, s *session, in flagArgs) (any, error) {
-	if h.ownFolder(in.Folder) {
-		return nil, userError(msgOwnFolder)
+	if err := h.checkFolderArgs(in.Folder); err != nil {
+		return nil, err
 	}
 	if len(in.UIDs) == 0 || len(in.UIDs) > maxUIDs {
 		return nil, userError("Give between 1 and 50 uids.")

@@ -25,6 +25,7 @@ const (
 	msgNotAMove     = "No move with this id."
 	msgNotThere     = "It is no longer where the log says."
 	maxReason       = 200
+	maxEntryID      = 64 // an id is 19 characters (newEntry)
 	maxActivity     = 500
 	loggedTimeout   = 2 * time.Minute
 	finishTimeout   = 30 * time.Second
@@ -101,8 +102,8 @@ type moveOut struct {
 }
 
 func (h *Handler) move(ctx context.Context, s *session, in moveArgs) (any, error) {
-	if h.ownFolder(in.Folder) || h.ownFolder(in.To) {
-		return nil, userError(msgOwnFolder)
+	if err := h.checkFolderArgs(in.Folder, in.To); err != nil {
+		return nil, err
 	}
 	if strings.EqualFold(in.To, "INBOX") {
 		return nil, userError(msgUseRestore)
@@ -316,6 +317,11 @@ func (h *Handler) restore(ctx context.Context, s *session, in restoreArgs) (any,
 	}
 	if len(in.Entries) > maxUIDs {
 		return nil, userError("Give at most 50 entries.")
+	}
+	for _, id := range in.Entries {
+		if len(id) > maxEntryID {
+			return nil, userError(fmt.Sprintf("An entry id can be at most %d characters. Use the ids activity gives.", maxEntryID))
+		}
 	}
 	in.Entries = unique(in.Entries)
 	since, err := parseTime(in.Since, time.Time{})
@@ -582,7 +588,7 @@ func (h *Handler) activity(ctx context.Context, s *session, in activityArgs) (an
 	}
 	// The log keeps subjects as they were; what the model reads is redacted like any mail text.
 	for i := range log {
-		log[i].Subject = redact(log[i].Subject)
+		log[i] = entryOut(log[i])
 	}
 	return wrapped{map[string]any{"entries": log, "more": more}}, nil
 }

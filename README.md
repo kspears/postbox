@@ -149,9 +149,9 @@ removes mail that has been in Trash for 180 days.
 | Tool | What it does |
 |---|---|
 | `list_folders` | Lists the folders with their unread and total counts. |
-| `list_conversations` | Lists a folder's conversations, 50 at a time, newest first. |
+| `list_conversations` | Lists a folder's conversations, 50 at a time, newest first. A conversation's participants, subject, snippet and attachment flag come from its oldest message and its newest 100; its count, unread, flagged and date from every message. |
 | `search` | Searches as Postbox does. |
-| `read_conversation` | Reads a conversation, the owner's replies included. |
+| `read_conversation` | Reads a conversation, the owner's replies included: its newest 100 messages by arrival, with the owner's replies to them on top, and the number of older ones, which are read one at a time by uid. |
 | `set_flags` | Marks mail read or unread, flagged or not. |
 | `save_draft` | Saves a new message or a reply in Drafts. |
 | `move` | Moves mail to Trash, Junk, the archive or a folder, with a one-line reason. |
@@ -239,9 +239,44 @@ Inside `@media` for screens only rules that hide count, whatever the window size
 so Claude can miss a variant of a responsive message but never sees text a rule shows only at
 some size. Text is still sent when it is hidden another way: by a compound or descendant
 selector (`div.x`, `.a .b`), white on white, a zero height with hidden overflow, positioning
-off screen, opacity nested to under 0.1 or set with `calc()`. The untrusted-content wrapper, not this filter, is what keeps such text from being
+off screen, opacity nested to under 0.1 or set with `calc()`, inside a closed `<details>`, which
+Postbox's reader shows collapsed, or by a style rule past the first 512 KiB of the body, which
+Claude reads as cut while webmail reads 4 MiB. Text that Postbox's reader shows but other mail
+clients hide, such as text after a self-closed `<template/>`, is sent as the reader shows it. A
+`head` left open
+hides what follows in Postbox's reader, and Claude reads the same. The untrusted-content wrapper, not this filter, is what keeps such text from being
 taken as instructions. A conversation's `snippet` is the one Postbox shows in its list, which can include text
-the message hides.
+the message hides. Codes, card and account numbers, SSNs and link tokens are masked before text leaves the
+server, best effort: long digit runs with no separator, digits glued to letters, links glued to
+the word before them, codes written digit by digit and full-width digits get through (see the
+spec). The server reads at most 512 KiB of a message's body; Claude reads a longer
+one as its start, marked `body_cut`, and a reply to it quotes that start. The same goes for a
+body too complex to convert within the server's work budget or with a broken transfer
+encoding. The text of a body marked `body_cut` shows no digits: every number in it reads
+`[number]` or a mark without its last four digits, since what was not read could change how
+it should be masked; a body nested over 512 elements deep, which the HTML parser refuses, is a line saying
+so alone. Each body is turned into text in a short-lived child process, the server's own binary
+in an internal mode, stopped after 10 seconds, at 64 MiB of memory, or when the request ends (a `save_draft`
+reply finishes the conversion it started, as a tool that changes mail finishes its work); a
+body it cannot convert so reads "[This message could not be turned into text.]", marked
+`body_cut`, and the rest of the conversation is read as usual. A helper the kernel stops for
+memory sets the container's `OOMKilled` flag while the server keeps running. One
+`read_conversation` call spends at most 20 seconds in these helpers; the bodies left come back
+`body_omitted`, to be read one at a time.
+
+Postbox and the server read the sender, recipients and subject a list or conversation shows
+from the mail server's ENVELOPE when a message's header is at most 32 KiB, so ordinary mail
+looks as it always has. A longer header is read from those fields, each cut at 32 KiB, or, past
+1 MiB, from the header's first 32 KiB only; a cut list ends in a person named `[…]` and a cut
+subject in `[…]`. Read that way, a broken or grouped `From` (an entry with no domain, a source
+route, a group's name) shows only the addresses that parse, where dovecot would have made up
+the missing parts. The server refuses to reply to a message whose header passes 1 MiB or whose reply fields
+(`From`, `Reply-To`, `To`, `Cc`, `Subject`, `Date`, `Message-ID`, `In-Reply-To` and
+`References` together) reach 32 KiB. It shows
+the first 20 people of a list and how many more there are, or just that there are more when it
+does not know: a cut header, or a conversation's participants, which it stops reading at 20. A
+message whose structure the mail server will not give is shown with no sender or subject, and
+its body says the mail server could not read it.
 
 ## Development
 

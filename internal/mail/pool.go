@@ -43,6 +43,21 @@ type Pool struct {
 	// account, and program is the name it logs in with.
 	program string
 
+	// PeopleLimit is the most people of each list (From, To, Cc, a conversation's
+	// participants) a message or conversation is read with; the rest are counted or marked,
+	// never kept. 0, as webmail reads, keeps every one. Set it before the first Do.
+	PeopleLimit int
+	// LimitHeaderReading makes the pool's header batches and body structures share
+	// headerReading's weight with every other pool that sets it, for a program that reads
+	// strangers' mailboxes on a small memory limit. Webmail leaves it off and reads as many at
+	// once as it is asked to. Set it before the first Do.
+	LimitHeaderReading bool
+	// SnippetLength is the most characters of a conversation's snippet, for a program that
+	// cuts it again after redacting it with what follows; 0, as webmail reads, is 160. When
+	// set, no snippet ends in "…": Conversation.SnippetCut says whether more text followed.
+	// Set it before the first Do.
+	SnippetLength int
+
 	mu       sync.Mutex
 	accounts map[string]*accountConns
 }
@@ -88,6 +103,46 @@ type Conn struct {
 	password [32]byte
 	created  time.Time
 	broken   bool
+	// ctx is the context of the call using the connection, for the waits inside a command
+	// (see headerReading).
+	ctx context.Context
+}
+
+// context is the context of the call using c.
+func (c *Conn) context() context.Context {
+	if c.ctx == nil {
+		return context.Background()
+	}
+	return c.ctx
+}
+
+// weigh waits, as long as the call lasts, for n bytes of headerReading's weight when the pool
+// limits header reading, and returns what gives them back.
+func (c *Conn) weigh(n int64) (release func(), err error) {
+	if c.pool == nil || !c.pool.LimitHeaderReading {
+		return func() {}, nil
+	}
+	n = min(n, maxHeaderReading)
+	if err := headerReading.Acquire(c.context(), n); err != nil {
+		return nil, err
+	}
+	return func() { headerReading.Release(n) }, nil
+}
+
+// snippetLength is the pool's SnippetLength, or snippetRunes.
+func (p *Pool) snippetLength() int {
+	if p.SnippetLength > 0 {
+		return p.SnippetLength
+	}
+	return snippetRunes
+}
+
+// peopleLimit is the pool's PeopleLimit.
+func (c *Conn) peopleLimit() int {
+	if c.pool == nil {
+		return 0
+	}
+	return c.pool.PeopleLimit
 }
 
 // key names the pool entry for account and the password with this SHA-256.
@@ -262,8 +317,8 @@ type Account struct {
 }
 
 // Do runs fn on a pooled connection for acct. A connection whose command failed for any reason
-// other than the server's own NO or BAD answer is closed rather than reused. A refused login
-// returns ErrRefused.
+// other than the server's own NO or BAD answer, or panicked, is closed rather than reused. A
+// refused login returns ErrRefused.
 //
 // The whole call, waiting for a connection included, is limited to commandTimeout. When the
 // limit passes or ctx ends, the connection is closed under the command, which then fails.
@@ -279,7 +334,10 @@ func (p *Pool) Do(ctx context.Context, acct Account, fn func(*Conn) error) error
 	}
 	defer p.put(c)
 	stop := context.AfterFunc(limited, func() { c.Client.Close() })
+	// Should fn panic, the connection is in a state nothing knows, and is closed, not reused.
+	c.broken, c.ctx = true, limited
 	err = fn(c)
+	c.broken, c.ctx = false, nil
 	stop()
 
 	var status *imap.Error
@@ -329,7 +387,7 @@ func (p *Pool) Stream(ctx context.Context, acct Account, fn func(*Conn) error) e
 	defer c.Close()
 	stop := context.AfterFunc(ctx, func() { c.Close() })
 	defer stop()
-	err = fn(&Conn{Client: c, pool: p})
+	err = fn(&Conn{Client: c, pool: p, ctx: ctx})
 	var status *imap.Error
 	switch {
 	case err == nil, ctx.Err() != nil, errors.As(err, &status):

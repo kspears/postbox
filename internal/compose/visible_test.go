@@ -19,7 +19,7 @@ func TestVisibleText(t *testing.T) {
 <div class="x"><p>nested under complex</p></div>
 <p style="font-size:10px">Also shown</p>`
 	css := `.sneaky{display:none}#secret{visibility:hidden}span{font-size:0}@media all{.other{display:none}}div p{display:none}`
-	got := VisibleText(html, css)
+	got, _ := VisibleText(html, css)
 	for _, gone := range []string{"inline none", "inline hidden", "zero size", "zero important", "by class", "by id", "by tag"} {
 		if strings.Contains(got, gone) {
 			t.Errorf("%q left in: %q", gone, got)
@@ -61,8 +61,11 @@ func TestVisibleTextHides(t *testing.T) {
 		{`<p class="r">x</p>`, `.r{display:none}@media (min-width:99999px){.r{display:block}}`},
 		{`<div style="opacity:5%"><p style="opacity:1">x</p></div>`, ""},
 		{`<p class="a">x</p>`, `.a{opacity:.05}`},
+		// A browser's own style sheet hides rp; the sanitiser lets it through.
+		{`<p>Hello<ruby><rp>x</rp></ruby></p>`, ""},
+		{`<rp>x</rp>`, ""},
 	} {
-		if got := VisibleText(c.html, c.css); strings.Contains(got, "x") {
+		if got, _ := VisibleText(c.html, c.css); strings.Contains(got, "x") {
 			t.Errorf("%s with %q: kept %q", c.html, c.css, got)
 		}
 	}
@@ -84,7 +87,7 @@ func TestVisibleTextKeeps(t *testing.T) {
 		{`<p style="font:12px/1.5 Arial">x</p>`, ""},
 		{`<p style="font: 700 14px serif">x</p>`, ""},
 	} {
-		if got := VisibleText(c.html, c.css); !strings.Contains(got, "x") {
+		if got, _ := VisibleText(c.html, c.css); !strings.Contains(got, "x") {
 			t.Errorf("%s with %q: dropped, got %q", c.html, c.css, got)
 		}
 	}
@@ -96,19 +99,38 @@ func TestVisibleTextKeeps(t *testing.T) {
 func TestVisibleTextLargeStyleSheet(t *testing.T) {
 	const n = 150000
 	css := strings.Repeat(".a{display:block}", n) + ".a{display:none}"
-	html := strings.Repeat(`<p class="a">x</p>`, n) + "<p>kept</p>"
+	html := strings.Repeat(`<p class="a">x`, maxElements-10) + "<p>kept</p>"
 	var classes strings.Builder
 	for i := range n {
 		fmt.Fprintf(&classes, "c%d ", i)
 	}
 	html += `<p class="` + classes.String() + `a">gone</p>`
 	start := time.Now()
-	got := VisibleText(html, css)
+	got, _ := VisibleText(html, css)
 	if d := time.Since(start); d > 5*time.Second {
 		t.Fatalf("took %v", d)
 	}
 	if strings.TrimSpace(got) != "kept" {
 		t.Fatalf("got %q, want only the unstyled paragraph", got)
+	}
+}
+
+// A long value in a rule or a style attribute is read once, not once per element it styles:
+// 40,000 numbers in a font size over 4,000 paragraphs took a minute when it was.
+func TestVisibleTextLongValue(t *testing.T) {
+	value := strings.Repeat("1 ", 40_000)
+	for name, doc := range map[string][2]string{
+		"rule":      {strings.Repeat("<p>x", 4000), "p{font-size:" + value + "}"},
+		"attribute": {strings.Repeat(`<p style="font-size:`+value[:2000]+`">x`, 4000), ""},
+	} {
+		start := time.Now()
+		got, _ := VisibleText(doc[0], doc[1])
+		if d := time.Since(start); d > 5*time.Second {
+			t.Errorf("%s: took %v", name, d)
+		}
+		if !strings.Contains(got, "x") {
+			t.Errorf("%s: text lost", name)
+		}
 	}
 }
 
@@ -123,7 +145,7 @@ func TestVisibleTextCraftedStyleSheet(t *testing.T) {
 		"media list":                   "@media print,\n  screen{p{display:none}}",
 	} {
 		start := time.Now()
-		got := VisibleText("<p>text</p>", css)
+		got, _ := VisibleText("<p>text</p>", css)
 		if d := time.Since(start); d > 2*time.Second {
 			t.Errorf("%s: took %v", name, d)
 		}

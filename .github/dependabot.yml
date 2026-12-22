@@ -12,6 +12,11 @@ updates:
     groups:
       go:
         update-types: [minor, patch]
+    # go.mod replaces go-message with the patched copy in third_party/go-message, so a bump of
+    # its version would change nothing that is built. Remove this, the copy and the replace
+    # once an upstream release parses comments in linear time (third_party/go-message/POSTBOX.md).
+    ignore:
+      - dependency-name: github.com/emersion/go-message
 
   # The app's frontend and the browser tests. @playwright/test and the Playwright image in
   # e2e/Dockerfile must be the same release, and no one PR can move both, so both are left to

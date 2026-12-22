@@ -203,6 +203,12 @@ Throttling, held in memory, counting only logins the mail server refused:
 - An address and password pair that has signed in since the server started is never blocked
   by either rule, and keeps that standing until the mail server refuses it. This is what stops
   one caller's failures locking out the other people behind a shared caller address.
+- Known limits, as on origin/main: mailbox names are free-form and callers are counted by address (IPv6 by /64),
+  so refusals for made-up names from many addresses can fill the 50,000-entry table, and then
+  any sign-in that needs a new entry is refused until windows expire. The pairs that signed in
+  are held in memory and lost on restart, so five wrong passwords every 15 minutes keep an
+  owner out after each deploy, and 20 refusals from a shared caller address block that address
+  for every mailbox (open question 14).
 
 The caller's address is not passed to the mail server. Callers from claude.ai and cloud
 scheduled tasks share Anthropic's addresses, and the mail jails would ban those on every port
@@ -225,9 +231,57 @@ dropped once its connections have gone.
 
 All new:
 
-- `postbox-mcp` runs the server. It takes no arguments.
+- `postbox-mcp` runs the server. It takes no arguments of its own: the one it knows,
+  `--postbox-internal-convert`, is internal, the mode in which the server starts itself to turn
+  one body into text (below), and is not for anyone to run.
 - `POST /mcp/<mailbox address>` speaks MCP over Streamable HTTP, stateless: no session, no
-  server-initiated stream. Other methods on that path answer 405.
+  server-initiated stream. Other methods on that path answer 405. A request body is at most
+  512 KiB, which holds the largest call `save_draft` can make even with every character
+  written as a JSON escape, and the request line and headers together at most 16 KiB on a
+  connection's first request; a later request on a kept-alive connection may pass that by up
+  to 4 KiB, which Go's HTTP server counts toward the request before. A larger body is HTTP
+  413, larger headers HTTP 431.
+- A request carries one JSON-RPC message. A body that is not one JSON object, a batch
+  (`[...]`) above all, is HTTP 400 with the body "Send one JSON-RPC message per request:
+  batches are not accepted." The SDK would otherwise run a batch's calls at once whenever the
+  request names no protocol version or one older than 2025-06-18, past the limit below.
+- A signed-in mailbox has at most 4 requests in progress at once. Another is HTTP 429 with the
+  body "Too many requests at once for this mailbox. Try again when one has finished." A
+  request whose mailbox and password have already signed in since the server started is
+  counted before it waits for one of that pair's two IMAP connections, so the fifth is refused
+  at once instead of waiting up to 30 seconds and holding a connection under the cap below.
+  Any other request is counted only after it signs in, so a wrong password cannot use up the
+  owner's requests. A password revoked after it signed in is still taken as good while the
+  pool's connections from before keep working (dovecot keeps them after a password change), at
+  most 10 minutes, the age at which a connection is logged in afresh; that login is refused,
+  the request's place is given back, it is HTTP 401, and the pair counts as a failed sign-in
+  and waits under the throttle from then on, uncounted.
+- At most 1,024 connections are open at once; another waits to be accepted until one closes.
+  An idle or header-only connection costs about 17 to 31 KiB (measured in two rounds: the
+  process held about 28 to 42 MiB with 1,024 open), so they hold at most about 32 MiB of the
+  256 MB container, far above the
+  proxy's pool of idle connections and the requests in progress that ordinary use needs (origin/main, with no cap, held 12,000 such connections at 232 to 238 MiB
+  three times and was killed for memory at 14,000 and 16,000). A slot is held by a header not
+  yet finished for up to 10 seconds and by an idle kept-alive connection for up to 2 minutes,
+  both only for a client that reaches the server directly, not through the proxy. Every answer
+  before a request is signed in and counted, and every refusal after, closes its connection
+  without reading the rest of the body, so a slowly sent body holds a slot only once signed in:
+  at most 4 a mailbox, since the body is read after the in-progress count. While a flood of
+  connections lasts, a legitimate request can wait as long as the flood does (13 to 60 s were
+  seen).
+- A signed-in request's answer must be written within 30 seconds of its first byte. The answer
+  is written whole once the tool has finished, so the time a tool takes does not count; a
+  client that stops reading a large answer loses the connection then, and the request's place
+  among its mailbox's 4 is given back, instead of being held until the client disconnects. The
+  limit also ends an answer a live client is still reading slowly: at 100 KB/s, anything past
+  about 2.6 MB is cut, and the connection ends cleanly with no error.
+- A request's place among its mailbox's 4 is held until its tool has finished, also when the
+  client has gone: a write (`save_draft`, `move`) finishes what it started, and the SDK ends a
+  request only once its tool returns. So dropped calls cannot pile up behind the mailbox's write
+  lock: of 500 `save_draft` calls dropped there, 2 to 4 held the places and ran and every other
+  was refused at once, never waiting (three live runs: 4 ran, 481 refusals logged, 15 turned
+  away with no log line; 4, 486, 10; 2, 479, 19), and the server's goroutines stayed bounded. A panic while signing in gives the place, and the
+  throttle's count of sign-ins in progress, back.
 - `GET /healthz` returns `200` with body `ok` when the process is up. It does not check the
   mail server.
 - Every other path returns `404`.
@@ -264,9 +318,9 @@ mail". Each tool carries MCP annotations saying whether it only reads.
 | `list_folders` | none | Each folder but the server's: `name`, `role` (inbox, archive, trash, drafts, sent, junk, or none), `unread`, `total`. | no |
 | `list_conversations` | `folder`; `before` (a cursor) | Up to 50 conversations, newest first, and `next`, the cursor for the following page. | no |
 | `search` | `query`; `in` (a folder; default the Inbox); `offset` | Up to 50 messages matching every word, newest first, each as a conversation of that message alone with its `folder`, and `next`. Scope is Postbox's: with `in` set to Junk or Trash, that folder only; otherwise every folder but those two and the server's. | no |
-| `read_conversation` | `folder`, `id`; or `folder`, `uid` and `offset` for one message | Every message of the conversation, the owner's replies in Sent included. | no |
+| `read_conversation` | `folder`, `id`; or `folder`, `uid` and `offset` for one message | The conversation's newest 100 messages in the folder by arrival, with the owner's replies in Sent to them on top, and `messages_omitted`, the number of the folder's older ones left out, when there are more. An older message is read on its own by `uid`, from the conversation's `uids` in `list_conversations`. | no |
 | `set_flags` | `folder`, `uids`, `read` and/or `flagged` (true or false) | The number changed. | no |
-| `save_draft` | `to`, `cc`, `subject`, `body`; or `reply_to` (`folder`, `uid`), `all` (true for reply-all), `body` | The draft's `folder` and `uid`. | yes |
+| `save_draft` | `to`, `cc`, `subject`, `body`; or `reply_to` (`folder`, `uid`), `all` (true for reply-all), `body` | The draft's `folder` and `uid`, and `quote_truncated: true` when the quote holds the start of the original's body only: the body is longer than the server reads, past the work budget, or broken part-way (see the body limits below). A reply reads the original's header fields and body part alone, never its attachments. | yes |
 | `move` | `folder`, `uids`, `to` (a destination), `reason` (one line, at most 200 characters) | One result per message: `moved`, `kept`, `not_found` or `failed`, with the log entry's `id`. | yes |
 | `restore` | `entries` (log entry ids, at most 50) or `since` (a time no earlier than 00:00 UTC yesterday); only moves since 00:00 UTC yesterday | One result per entry: `put_back` with the folder, or `not_found`. | yes |
 | `unsubscribe` | `folder`, `uid` | `unsubscribed`, or `could_not` with the reason. | yes |
@@ -276,20 +330,140 @@ mail". Each tool carries MCP annotations saying whether it only reads.
 | `activity` | `since`, `until` (default: the last two UTC days; at most 7 days apart, else "Ask for at most 7 days of activity at a time.") | Log entries, newest first, at most 500, and `more` when there were more. | no |
 | `file_summary` | `note`, at most 2,000 characters | `filed` (true or false) and `moved_back`: `folder` and `uid` of each message under "You moved these back", and nothing its sender wrote, since the answer is not wrapped. Claude reads them with `read_conversation`. | yes |
 
+Every free-text argument has a cap, checked before anything else reads it: a folder named
+by a call 1,000 characters (a new folder's name 100), a reason 200, a new draft's subject 200
+and body 20,000, each `to` or `cc` address 320 and at most 50 of them together, the search
+query Postbox's cap, instructions 5,000, a note 2,000, a `before` cursor 40 and an entry id 64.
+A call past a cap is refused with a message naming it.
+
 A conversation in a result: `id`, `uids`, `subject`, `participants`, `snippet`, `date`,
 `count`, `unread`, `flagged`, `attachments` (true or false), `replied`, `kept_uids` and, for
 one of the server's own messages, `server_message` (`summary`).
 
+- `uids` lists every message of the conversation in the folder, however many, so the older
+  messages a conversation read leaves out can be read by `uid`. Every message's flags, arrival
+  and size are read, which the mail server answers from its index, so `count`, `unread`,
+  `flagged` and `date` are exact; the header fields and structure are read only for a
+  conversation's oldest message and its newest 100 by arrival: `subject` comes from the oldest,
+  `snippet` from the newest, and `participants`, `attachments` and the Message-IDs the
+  `replied` check names from those 101, so a sender among the older messages only is not
+  listed. A conversation of 101 messages or fewer is read whole, as before. The header's length,
+  which decides how its fields are read (see below), costs the mail server a read of the
+  message, about 2 ms, so it is asked only of a message larger than 32 KiB: a smaller one's
+  header is no longer than the message. Under production limits, on mail whose messages are
+  small and a loaded host, a page of 25 conversations of 800 messages lists in 1.22 to 1.36 s
+  (origin/main 1.90 to 2.24 s; before this bound it failed at the 30 s limit, the mail server
+  busy probing 20,000 headers) and a folder whose first page holds a conversation of 10,000
+  messages in 0.97 to 1.15 s (origin/main 1.42 to 1.62 s; before, 17.4 s). A page of large messages in long threads
+  pays the probe: at most 101 a conversation, about 5 s for 25 such conversations.
+
 - `replied` is true when any message of the conversation carries `\Answered`, or the
   conversation has a message in the Sent folder. Sent is used because the server does not know
-  the owner's aliases.
+  the owner's aliases. A Sent message the search finds is read for its `In-Reply-To` field
+  alone and counts only when that field names one of the conversation's Message-IDs exactly,
+  with the same bounds as the reply searches under `read_conversation`.
 - `kept_uids` are the messages `move` will refuse (see "Kept messages").
+
+Header values a sender writes are cut in every result and log entry, on a character boundary,
+with `[…]` at the end of a cut value: a subject at 300 characters (a log entry keeps a longer subject,
+or one the server cut at 32 KiB of header, as the first 300 characters of its redacted text, so the cut splits no card number, code or
+link that `activity` would then miss), a person's name or an attachment's name or type at 200
+(an attachment's name is redacted from its first 1,024 bytes only), an address at 320 and a Message-ID at 250. A list of people
+(`participants`, `from`, `to`, `cc`) shows its first 20 and an attachment list its first 50,
+then one entry with no address whose name is `[…] <n> more`, or `[…] more` when the number is
+not known: the list's header was cut (see below), or the list is `participants`. The server
+keeps no more than 20 people of a list while it reads the mail, so a list of thousands costs no
+memory: it counts the rest of a message's lists, but not a conversation's participants, since
+telling who is new among them would mean keeping them. A saved draft's log entry
+names its recipients, which a reply to everyone takes from the original, until its reason
+reaches about 950 characters, then `[…] <n> more`; any reason is cut at 1,000 characters,
+when written and again when `activity` shows it, as subjects and senders are. The draft keeps
+every recipient. Nothing matches on a cut value:
+`restore` finds a message by folder and uid, and a reply's `In-Reply-To` and `References` come
+from the original's own headers.
+
+Before those cuts, Postbox's `mail` package, which webmail shares, limits what it reads of a
+header. It takes the subject, Message-ID, date, `From`, `To` and `Cc` a list or conversation
+shows from the mail server's ENVELOPE only when the message's whole header is at most 32 KiB
+and its `Message-ID` and `In-Reply-To` fields together at most 1 KiB, so ordinary mail shows
+exactly what it always has. The IMAP library parses an ENVELOPE's `Message-ID` and
+`In-Reply-To` in time that grows with the square of a comment's length: a page of 50
+conversations whose messages each carry a 30 KiB comment in the `Message-ID` listed in 17 to
+20 s on origin/main and before this check, against about 0.2 s now; with 100 such messages on
+a page, the list failed at its 30 s limit on origin/main and before this check. (The
+change that made the server's own reading of a Message-ID linear described that cost as new;
+origin/main had it too.) Whether the two fields pass 1 KiB is asked, after the flags, arrival
+and size, of a message whose header is at most 32 KiB alone (a longer one is never read as
+ENVELOPE, and dovecot aborts when the fields it picks out of a header pass about 10 MB), and
+dovecot answers it from its cache: about 0.003 ms a message, where a question
+that opens the message costs 1.6 to 1.9 ms. A message over it is read as header fields, below;
+just under it, the library takes at most about 0.2 ms a message. A normal page of 50
+conversations lists in 0.11 s on an idle host and 0.19 s on a loaded one, as before. The
+quadratic parsing itself is gone too: the repository carries go-message v0.18.2 in
+`third_party/go-message` with its comment parsing made linear (see Decisions), so the
+envelope of an attached message, inside the structure, which the 1 KiB check does not see,
+parses in linear time as well. One email attaching ten messages whose `Message-ID` and
+`In-Reply-To` each carry a 60 KiB comment made `list_conversations`, `search` and
+`read_conversation` take 27 to 30 s under production limits on the branch before the patch
+("before" here and below; a later proof did not reproduce that split), and 0.12 to 0.59 s
+after (`search` 0.59 s in that proof); on origin/main `list_conversations` and
+`read_conversation` failed at 31 to 33 s and `search` took over 120 s. With 300 KiB comments, or a 5 MB email attaching 40 such messages, every call failed at
+its limit before and took 0.27 to 0.43 s after. Two such calls at once from one mailbox held
+another mailbox's list at a median of 26 s (worst 28 s) before; after, its worst was 0.224 s
+(median 0.091 s); on origin/main the container was killed for memory.
+Ten messages each attaching one message with a 30 KiB comment listed in 3.2 to 3.7 s before
+and 0.11 s after. A header up to 1 MiB is read as those
+fields, one section for the short ones and one per list, each cut by the server at 32 KiB (a
+section that reaches 32 KiB counts as cut); a
+longer one as its first 32 KiB, so fields after that are not shown. A cut list keeps its whole
+addresses and ends in a person with no address named `[…]`; a cut subject keeps its whole
+words and ends in `[…]`; a cut Message-ID or date is left out. A cut inside a field's name
+leaves out the Message-ID and date, makes the subject `[…]` alone and marks every list cut, as
+the cut field could be any of them. A field is otherwise read from its last copy before the
+cut: when the cut falls inside a copy of the Message-ID or date, that field is left out even
+if a whole copy came before it (so a cut second Message-ID gives none), and so is one whose
+line ends exactly at the 32 KiB cut, since a section that reaches 32 KiB counts as cut; after a
+cut inside another field's value the last whole copy is used, though a later copy may lie past
+the cut. The sender writes every copy either way, so neither
+case lets anyone else's text in. The fields are decoded as
+ENVELOPE is (a repeated subject, Message-ID or date counts its last copy, repeated lists join,
+folding and tabs become spaces) and show what ENVELOPE shows, except a broken or grouped
+`From`: dovecot makes up `MISSING_MAILBOX` and `MISSING_DOMAIN` parts and keeps group markers,
+and the fields show only the addresses that parse. The reasons: ENVELOPE costs up to some 270
+bytes of memory per byte of the fields it is made from, and dovecot 2.4.5's imap process aborts
+when the fields it picks out of a header for ENVELOPE or `HEADER.FIELDS` pass about 10 MB, so
+one received message could make its folder unlistable. Messages are read in batches of at most
+128 KiB of header and 32 messages, each reduced to what the list or conversation keeps before
+the next, and the participants are gathered in linear time. The structure read with the header
+(BODYSTRUCTURE) carries the envelope of every attached message, which the 32 KiB gate does not
+see: dovecot gives up to about 13 MB of it for one message, 45 MB of memory to read, so a
+message also counts for its size, up to 192 KiB, in a batch's 128 KiB. Across the whole process
+at most 384 KiB of batches are read at once, about 100 MB at the worst ratio measured, whatever
+the number of mailboxes; the structure read again to fetch a body counts 192 KiB of it, and a
+conversation list keeps of each structure only where its text part is. A call waits for its
+turn only as long as it lasts, and a batch's share is given back however it ends, a panic
+included. This limit is the server's alone: webmail, which shares the reading code, reads
+as many at once as it is asked to, as before. A batch the mail server refuses is read again one message at a time,
+and a message it still refuses is shown with no header fields, and in `read_conversation` with
+the body "[The mail server could not read this message.]" and `body_cut`. The unsubscribe
+headers are read the same way, up to 32 KiB, never from a header over 1 MiB; a message whose
+header passes 1 MiB, or whose unsubscribe and signature fields reach 32 KiB, offers no
+unsubscribe, since a second `List-Unsubscribe` or signature could lie past the cut. Nor does
+one whose unsubscribe and signature fields do not parse (a tab before a colon, a NUL, a bare
+CR or another control byte): the fields above such a line could be forged, the sender's own
+below it. A reply refuses an original whose header
+passes 1 MiB or whose reply fields reach 32 KiB: "Message <uid> in <folder> has a header too
+long to reply to."
 
 A message in `read_conversation`: `folder`, `uid`, `from`, `to`, `cc`, `date`, `subject`,
 `unread`, `flagged`, `kept`, `can_unsubscribe`, `attachments` (each `name`, `type`, `size`)
 and `body`.
 
 - Reading never marks a message read.
+- A text part labelled `text/plain` whose text is an HTML document (it starts with a doctype,
+  `<html` or, for XHTML, `<?xml`, and has a `head` or `body` tag) is read as HTML, here, in
+  snippets and in Postbox's reader. A snippet of any other plain text loses its common HTML tags
+  when it has two or more. A snippet skips an empty text/plain part for the text/html one.
 - `body` is plain text. An HTML body is the text of Postbox's sanitised rendering of it,
   leaving out what that rendering would hide from a person: elements with the `hidden`
   attribute or styled `display:none`, `visibility:hidden`, a font size of zero or an opacity
@@ -299,11 +473,102 @@ and `body`.
   and its conditions are not read: a rule there may hide more from Claude than a person sees,
   but no rule shows Claude text that a person would see only at some window size. Text hidden
   any other way (compound or descendant selectors, colour, zero height with hidden overflow,
-  positioning, nested or `calc()` opacity) is kept; the README says so. The style sheet is read in one pass by the parser that filters
+  positioning, nested or `calc()` opacity, the content of a closed `<details>`, which
+  Postbox's reader shows collapsed) is kept; so is text that Postbox's reader shows but other
+  mail clients hide (after a self-closed `<template/>`, and the text after a self-closed
+  `<script/>` or `<style/>`, as `var x=1Hi` from `<body><script/>var x=1</script>Hi`, in a body
+  without the word `hidden`), which the assistant reads as origin/main does; and so is text hidden by a style rule past
+  the first 512 KiB of the body, which the server converts while webmail reads 4 MiB
+  (`<div class="note">…</div>`, 530 KiB more, then `<style>.note{display:none}</style>`; the
+  body is marked cut); the README says so. The style sheet is read in one pass by the parser that filters
   it, each rule keeping only its last declaration of each hiding property, and rules are
   looked up by selector, so the work grows with the body's size, never with rules times
   elements or selectors times declarations: a crafted style sheet cannot hold the server's
-  CPU. `snippet` is Postbox's own. Remote content is never fetched.
+  CPU. What a declaration's value does is decided once, when the rule or style attribute is
+  read, so a long value costs its length once, not once per element it styles. A `head` left
+  open hides what follows, in Postbox's reader and for the assistant alike, as Postbox's
+  sanitiser drops a head's content up to its end tag (fixtures 31 and 32 of `testdata/hostile`
+  read as nothing), except in a body with the word `hidden` (below), whose parse closes the head
+  (fixture 30 reads "Hello", as on origin/main); making the reader show what a browser shows
+  there is a separate change. Before the sanitiser, a body whose source holds the word `hidden`
+  goes through origin/main's own code, unchanged: it is parsed as HTML, each element with the
+  `hidden` attribute, which the sanitiser drops, carries `display:none` in its style instead,
+  and the tree is written back out. So an uncut HTML body reads as origin/main reads it,
+  including where that differs from Postbox's reader (a tag the sanitiser drops, such as `<a>`,
+  can come back with the style and close an outer one; a self-closed `<script/>` becomes an
+  ordinary start tag, and what follows up to its end tag goes), with three places where it
+  hides more: `<rp>` text is dropped (even with `style="display:inline"`, which webmail shows),
+  quotes deeper than 10 are written 10 deep, and a body with the word `hidden` that the parser
+  refuses (nested deeper than 512 elements) reads as "[This message could not be turned into
+  text.]", for a read and for a reply's quote, where origin/main reads it as sent, hidden text
+  included (`<p hidden>SECRET</p>` then 600 `<x>` shows SECRET there). The parse builds the
+  whole tree before compose's work budget applies, and it runs only in the conversion helper,
+  whose limits bound it (see the known limits below). The `rp` element, which a browser's own
+  style sheet hides, is dropped. `hidden` or `display:none` on an element the sanitiser removes
+  while keeping its text (`dialog`, `datalist`, `label`, `button`, `form`, `legend`, custom
+  elements) leaves the text showing: a browser hides it, Postbox's own reader shows it, and it
+  is read, as on origin/main. Previews are Postbox's own:
+  The same conversion makes `save_draft`'s quote. `snippet` is
+  Postbox's own. Remote content is never fetched.
+- A conversation of more than 100 messages in its folder is read as the folder's newest 100
+  by arrival: the arrival time of every message of the thread is read, one fetch per 1,000
+  messages, and only the 100 kept have their headers, structure and bodies read. `messages_omitted` counts the
+  folder's messages left out, each of which is among the conversation's `uids` in
+  `list_conversations` and can be read by `uid`. The owner's replies in Sent are searched for
+  every one of the 100 kept (a reply only to an older message is not found), five searches of
+  20 Message-IDs for 100 ordinary ones, and come in addition to them, so a sender's dates cannot
+  push them out: at most 100 replies, those with the highest uids in Sent (the last put there),
+  picked from the replies the search finds and the check below confirms, before any is read. Other replies beyond those are left out
+  and not counted. Webmail, which reads a whole conversation, searches for replies to its
+  newest 20 messages, as before. A message's `Date`, which its sender writes, does not decide
+  which messages are kept, which go by arrival, but it orders the result, and bodies are read
+  in that order, newest first, within the 16,000-character and 20-second budgets: a sender who
+  writes a future `Date` has their body read first, and the bodies it pushes past a budget are
+  omitted (see open question 9).
+- A message the search for the owner's replies finds is only a candidate. With the full-text
+  search production runs (flatcurve, substring matching, the address tokenizer), dovecot splits
+  the Message-ID into words and matches any Sent message whose `In-Reply-To` or `References`
+  holds one: a stranger's message with the Message-ID `<com@[com]>` matched every Sent message
+  whose `In-Reply-To` or `References` names an id with "com" in it. So each hit's `In-Reply-To`
+  and `References` are read (up to 16 KiB of them, 64 messages a fetch, with no probe of the
+  header's length first), parsed as a mail parser reads a list of Message-IDs (an id in a
+  comment or after a phrase is not one), and the message is kept only when one of them names a
+  Message-ID of the conversation exactly. The most-replies cut applies to the messages kept.
+  A call reads at most 1,000 hits. So that a conversation's ids which find few messages are not
+  crowded out by a stranger's that find thousands (on the same `list_conversations` page, say),
+  a search that finds more than 1,000 is split in halves until each part finds fewer or holds a
+  single id; splitting adds at most 32 searches to a call, beyond the one search per batch of
+  ids, which always runs. The hits are chosen from the smallest results first; of a result too
+  large to read whole, its newest 1,000 (only those, and its count, are kept). The hits chosen
+  are read newest first, and a limited read stops once it has its 100 replies, so the replies
+  kept are the newest, by uid, of the hits chosen. What this costs: the 1,000 hits are a call's, shared by every
+  result, so a reply is found only when it is among the hits chosen: a result taken first that
+  finds 900 leaves a result of 950 only its newest 100, and a thread whose own ids match more
+  than 1,000 other Sent messages has at most its newest 1,000 read. An id after 16 KiB of
+  `References` is not seen. The server logs once when a hit is never chosen because of the
+  cap, not when a limited read stops early. With 5,000 Sent messages matching a stranger's `<com@[com]>`, at 0.5
+  CPU, `list_conversations` took about 0.1 to 0.2 s (about as much of dovecot processor time)
+  and `read_conversation` about 0.1 s; origin/main's list took about 0.2 to 0.3 s (8.2 s once,
+  on the first call of a run) and its read about 9 to 11 s. The
+  genuine reply of another conversation on the page was still found. With 5,000 hits of 4 KiB
+  `References` each, reading every hit would have taken 0.95 s; reading 1,000 took 0.15 to
+  0.37 s. Webmail's conversation gets the same check.
+- The split's sizes rest on what dovecot's full-text search answers, which is observed
+  behaviour, not a contract: an OR of two header searches can answer with fewer hits than either
+  half (an audit saw 0 for two ids that each match 1,500 messages alone). In 337 probes no
+  genuine reply was lost to it, since a result found small is read whole.
+- A Sent reply whose Message-ID a message of the folder already has is kept beside it, each
+  under its own folder and uid. A sender who received the owner's reply knows its Message-ID and
+  could send a message carrying it; dropping the Sent copy, as webmail does for a reply filed in
+  the folder too, would let that forgery stand in its place. A genuine copy filed in the folder
+  then appears twice, which is harmless here.
+- The searches for the owner's replies, here and for `replied` in `list_conversations`, leave
+  out a Message-ID longer than 984 characters, the most that fits RFC 5322's 998-character
+  line as `Message-ID: <…>` (a Message-ID cannot be folded, so a longer one is not a real one,
+  and nothing answers it). The field can be folded before the id, which on its own continuation
+  line can reach 995 characters; one of 985 to 995 is left out too, so a reply to it is not
+  found. They name at most 20 Message-IDs and 12 KiB of them at a time, so
+  a search stays under about 26 KiB, well inside dovecot's 64 KiB command line.
 - In a conversation read, every message but the oldest leaves out the earlier messages it
   quotes, which the result already holds: each run of lines starting `>` (an HTML
   `blockquote` included) becomes the line `> [quoted text omitted]`, the "On <date>, <person>
@@ -311,14 +576,118 @@ and `body`.
   Message-----` line or `From:` / `Sent:` or `Date:` / `Subject:` header block cuts the body
   there when the message has text of its own above it. Such a message carries
   `quote_omitted: true`; reading it alone with `uid` gives the whole body. The oldest message
-  keeps its quote, which may be all there is of an earlier message.
+  keeps its quote, which may be all there is of an earlier message. Quotes are taken out
+  first and the reply is redacted after, as origin/main does, so the redaction judges the
+  reply as it is shown: a code word and a number that taking a quote out brings together
+  (`Your code:`, a quoted line, then the number) hide the number, and a code word only the
+  quote holds does not hide the reply's number (open question 11). A cut body stays cut
+  whatever is taken out of it (see below).
 - One body is cut at 4,000 characters with `truncated: true`; `uid` and `offset` read on.
-- Bodies are given newest message first until 16,000 characters in total. Older messages come
-  with `body_omitted: true` and are read one at a time with `uid`.
+- The server reads at most 512 KiB of a message's body part, as sent and once decoded, far
+  under Postbox's 4 MiB: turning HTML into text holds about a hundred times its size in memory
+  while it runs. A longer body's text ends in the line "[The rest of this message is too long
+  to read here.]", which `offset` reaches too, and the message carries `body_cut: true` on
+  every read, so what was read never passes for the whole.
+- Turning HTML into text has a work budget, in Postbox's `compose` package so webmail's quotes
+  have it too. It is the first line, which cuts cheaply the costly shapes found so far; it is
+  not a proof that parsing is bounded (more than one input it counted too low has been
+  found), and for this server the bound is the child process below. At most 50,000 elements written (the parser adds a few more, such as a table's
+  rows, bounded by those written), 150,000 attributes, 512 KiB of style (style elements
+  and attributes together), 600,000 units of copied formatting elements, 20 million steps
+  over the parser's list of them and 5 million over its stack of open elements. The copies
+  matter because a formatting element left open is copied into every later paragraph,
+  attributes and all: 400 open fonts before 2,000 paragraphs would be 800,000 copies. A copy
+  weighs 1, plus 1 for each attribute and for each 64 bytes of their names and values, so one
+  open element carrying a 100 KB style, address or class, or 20,000 attributes, is copied a
+  few hundred times at most, not into every paragraph. The stack matters because most tags
+  make the parser search it: each tag is charged its depth, up to the parser's 512; 500
+  nested elements before thousands of end tags were measured cut in 0.5 to 0.7 s in a
+  container at production limits (0.5 CPU, 256 MiB). A
+  later `<html>` or `<body>` with attributes counts again every attribute that element has
+  gathered, which the parser looks through to merge them. A tokenizer pass counts all of these
+  before anything is built, meaning not to count fewer than the parser makes (an end tag
+  `</p>` or `</br>` counts as an element, since the parser may make one; a formatting end tag
+  after a `table`, `select`, cell or object is taken not to close it, as the parser leaves it
+  active; and the elements the parser adds unwritten, such as a table's rows, are bounded by
+  those written),
+  and the parser reads the pass's copy of the document once, written back token by token, so
+  both read the same tags: the copy's text has every `<` escaped, and in raw text (a `style`,
+  `script` and their kin) every `&` too, undone in the tree for those elements, so raw text
+  in HTML reads as it did. In SVG or MathML, where the parser reads such an element's text as
+  markup and decodes its entities, markup after one reads as text (after a `plaintext`, all
+  the rest of the body), and a CDATA section, which exists only there, ends at its first `>`,
+  what follows that `>` read as markup or text as the parser finds it (a `<script>` there is
+  dropped and only `]]>` shows): both are where mXSS lives, not mail. A style
+  or class is decided once however many elements share it. The text is at most 8 times the
+  body plus 64 KiB. A body past a budget or that bound is converted up to where it passes it;
+  its text ends in "[The rest of this message is too complex to read here.]" and it is marked
+  `body_cut`. A newsletter of the largest size read here, written with every element styled
+  and old templates' open fonts, uses under half of each budget.
+- A body the HTML parser refuses, nested over 512 elements deep, is that line alone; one that
+  also holds the word `hidden` is "[This message could not be turned into text.]" instead,
+  since the hidden-attribute rewrite cannot parse it (above). A body
+  whose transfer encoding (base64 or quoted-printable) breaks part-way is read up to the fault
+  and ends in "[The rest of this message could not be decoded.]". Both are marked `body_cut`;
+  when several apply, the line names the one that cuts the text first. Webmail shows such
+  bodies as before, apart from its quote of a body past the work budget, which ends in
+  "[The rest of this message is too complex to show as text.]", and the plain-text part it
+  makes for rich mail it sends, which past the budget is cut and ends in the same line while
+  the HTML part goes whole (postbox.md records it).
+- Bodies are fetched one at a time and turned into text once the connection is back in the
+  pool, so a slow body never holds one of a mailbox's two connections. At most two bodies are
+  turned into text at once across the server, at most one of them for any one mailbox; a call
+  waits for its turn as long as its request lasts. Text in more than 10 nested quotes is
+  written 10 deep.
+- The work budget cuts what is known to make conversion costly; what nobody has found yet,
+  and what the budget counts too low, is bounded from outside. Each body is turned into text (hidden text removed, rendered, quotes
+  taken out, redacted) in a child process: the server's own binary started in its internal
+  mode, with an empty environment, the body on its standard input and the text on its
+  standard output; it opens no mail, connection or file of its own (the Go runtime reads the
+  container's processor quota). The server kills it after 10 seconds or when the request
+  ends (but for the quote of a reply `save_draft` makes, which, like the rest of that logged
+  call, finishes after the caller goes), and reads at most 8 MiB of its answer. The child keeps the memory its
+  runtime holds under 64 MiB (a garbage collector target of half that, and a watchdog that
+  exits past it), which the costliest body the work budget lets through needs, and raises its
+  own `oom_score_adj` so the kernel stops it before the server. A helper the kernel stops sets
+  the container's `OOMKilled` flag, though the server goes on running. A body whose conversion fails
+  any of these ways is "[This message could not be turned into text.]", marked `body_cut`;
+  the rest of the result is read as usual, and a reply to it quotes that line.
+- Bodies are given newest message first until 16,000 characters in total, or until the call
+  has spent 20 seconds in conversion helpers (time helpers run, not time waiting for a slot).
+  Each helper is given the smaller of its 10 seconds and what is left of the 20; a body whose
+  helper is stopped by the total, and every older one, comes with `body_omitted: true`, and
+  is read one at a time with `uid`. The lines that stand for a body the mail server could not
+  read or that could not be turned into text count toward the 16,000 characters and are read
+  with `offset` as a body is.
+- A read-only tool (`list_folders`, `list_conversations`, `search`, `read_conversation`,
+  `activity`, `get_instructions`) stops when its HTTP request ends, the caller gone: its wait
+  for a connection, a header batch or a conversion slot ends, its helper is killed and no
+  other starts, and its place among the mailbox's requests in flight is free. A tool that
+  changes mail finishes what it started.
 
 Mail text a result carries is redacted on the server before it leaves: bodies, snippets,
-subjects (in `activity` too) and attachment names. The mailbox, the activity log, summaries
-and drafts keep the original. Redaction is best effort:
+subjects (in `activity` too) and attachment names. The mailbox and drafts keep the original,
+and so do the activity log and summaries, but for a subject over 300 characters, which the log
+keeps as the first 300 characters of its redacted text (see above). Redaction is best effort,
+and runs in three steps, each of which can only hide more than the one before, so it never
+shows what the redaction before this server's hardening hid in the same text, but for the two
+kinds of number the rules below stopped masking since (a phone number beside a short number,
+and a decimal fraction):
+
+1. The rules below as they stood before this server's hardening, unchanged but for those two,
+   on the text as written, where a space is U+0020 and a link runs from `http://` or `https://` to white
+   space, `<`, `>`, a quote, a parenthesis or a bracket.
+2. The code, card, SSN and number rules again over what step 1 wrote, reading any Unicode
+   space separator (a no-break space, a thin space, an ideographic space) as a space, so
+   `4111\u00a01111\u00a01111\u00a01111` becomes `[card ••1111]`, and in the compound code words
+   (`one time`, `two factor`, `sign in`, `log in`), so `one\u00a0time password` names a code.
+   A mark step 1 wrote is never
+   reopened. This step masks only a number that is whole words, with no letter or digit of any
+   script glued to it, and keeps the last four digits in its mark only when they are a group
+   of their own (`[number]` otherwise), so it writes no word the text did not show.
+3. The pass over links' queries described below, which only removes text.
+
+Text keeps its own space characters. The rules:
 
 - A one-time code, 4 to 8 digits or two groups of 3 or 4, within 40 characters of a word such
   as code, OTP, passcode, PIN, verification, security, sign-in or login, becomes `[code]`;
@@ -327,9 +696,16 @@ and drafts keep the original. Redaction is best effort:
 - A run of 13 to 19 digits, spaces or dashes allowed between them, that passes the Luhn check
   becomes `[card ••1234]`, keeping the last four.
 - `###-##-####` becomes `[ssn]`.
-- Any other run of 9 or more digits becomes `[number ••1234]`, except a North American phone
-  number written with separators (the area code in parentheses or not), a ZIP+4 code and an
-  amount.
+- Any other run of 9 to 23 digits, single spaces or dashes allowed between them and a word
+  boundary at each end, becomes `[number ••1234]`, except a North American phone number
+  written with separators (the area code in parentheses or not), a ZIP+4 code and an amount.
+  Two more are shown, in steps 1 and 2 alike: a phone number or ZIP+4 code written with dashes
+  alone and followed by a number of at most 3 digits (`Call 555-123-4567 24 hours a day`), or a
+  dashed phone number after such a number (`Press 1 555-123-4567`), when the two are the whole
+  run; and the digits after the decimal point of a number that stands on its own, with at most
+  3 digits before the point and no more numbers after it (`0.123451206 SOL`). A fraction that
+  passes the card check, and one inside a path or an identifier, is masked. What this gives up:
+  an account number written in one of those shapes shows.
 - A date with a year from 1900 to 2099 written with dashes, year first (`2026-12-11`) or day
   or month first (`11-12-2026`), and the time after it (`07:15`, `7:15:37.123`) is never
   masked, and never joins the numbers beside it into a longer one, unless a dash joins it to
@@ -337,9 +713,136 @@ and drafts keep the original. Redaction is best effort:
   counts as a date. A number of 8 digits or fewer beside a date is therefore shown, as it
   would be anywhere else away from a code word.
 - A link loses its query and fragment, written `?[…]`, and any user name and password, written
-  `[…]@`. A path segment of 20 or more characters that mixes letters with at least 3 digits,
+  `[…]@`. In step 1 a link starts at `http://` or `https://` at a word boundary (not straight
+  after a letter, digit or `_`) and runs to white space, `<`, `>`, a quote, a parenthesis or a
+  bracket, sentence punctuation at its end staying in the text. Step 3 is one last pass over
+  that result, which only removes text or puts a fixed mark in its place, so it can never show
+  what the steps before hid. In it a link's run goes on
+  to the next white space, `<` or `>` (a `[card ••1234]` or `[number ••1234]` mark that starts
+  in it is taken whole), and from the run's first `?` or `#` to its end becomes `?[…]`, through
+  any bracket, parenthesis or quote (`…/reset?user[email]=a&user[token]=…`,
+  `https://x.test/a(1)?token=…`, a redirect's target), but for a closing bracket, parenthesis
+  or quote the hidden part does not open and sentence punctuation at its very end; a `?` that
+  is only such punctuation stays. Before that `?` or `#`, each `//` that still shows a user
+  name (`a.test/x,https://user:pw@b.test/y`) becomes `//[…]@`. What this gives up: a mark the
+  steps before wrote inside a query's run goes with it (`"https://a.test/x"?t=12345 6789012`
+  gives `"https://a.test/x"?[…]`), and a question mark and a word straight after a closed link
+  (`(see https://a.test/x)?really`) hide the word.
+  A path segment of 20 or more characters that mixes letters with at least 3 digits,
   or that has no `-`, `_`, `.` or `~` and whose letters are each at least a quarter upper and
   a quarter lower case, becomes `[token]`; a run-together title of short words can match. Unsubscribe reads headers, not body links, so it is unaffected.
+- Where text is cut before it is redacted, the end of what is shown is judged with what
+  follows it: a snippet (Postbox's is 160 characters; this server reads 544 and shows 160), a
+  subject the server cut at 32 KiB of header, an attachment name read from its first 1,024
+  bytes, and a body read from its first 512 KiB or cut by the conversion's work budget or a
+  broken encoding. The mail package says which texts it cut, as data beside them; the server
+  never infers a cut from a text's own `…` or `[…]`, so a sender who ends a subject or message
+  that way loses nothing. A snippet is cut when it reached its length, and when the fetch stopped
+  before the part ended or its transfer encoding failed part-way (data trimmed from an
+  incomplete base64 quantum or `=X` escape counts as a failure) while the text it keeps reaches
+  the end of what was read: a read that stops inside a quoted line, which a snippet drops, ends
+  where the kept text was written, so that snippet is not cut. As a consequence, with a link of
+  roughly 150 to 530 characters before it, which redaction shortens, a number followed by a
+  quoted line longer than the read, with its code word after that line, shows in the snippet;
+  origin/main's 160-character snippet would not reach the number, and with a short link
+  origin/main shows it too. A clipped snippet's `…` follows
+  its last word, and a mark the clip would split goes whole.
+  A cut body (read from its first 512 KiB, or cut by the work budget or a broken encoding) shows no
+  ASCII digit: what follows the cut, or what the conversion did not reach, could change how any
+  number in it is read, and in HTML even what is text (a table's foster parenting, a style rule
+  past the cut). Its text is redacted as a whole body's is, a link whose run reaches the end
+  goes from its `http` (a path segment or user name cut short cannot be judged), the marks'
+  last four digits go (`[card ••6467]` becomes `[card]`), and every digit run left, with the
+  single `.`, `,`, `:`, `/`, `-` or space that joins its parts, becomes `[number]`. Its words
+  stay: outside links, no rule hides letters. Quotes are taken out first as for any body, and
+  the body stays cut whatever they took with them. Known limits: in a cut HTML body, text a
+  style rule past the cut would hide can show as words, never digits; a quote or Outlook-style
+  header block that straddles the cut is not taken out, and shows as words; and a link cut
+  short is dropped only when its run reaches the end of the text, so when the converter writes
+  something after it (an anchor's ` <href>`, or text a table's foster parenting moves), up to
+  19 letters of a token, or the start of a user name and password whose `@` lies past the cut,
+  can show (`<a href="https://example.com/reset/ABCDEFGHIJKLMNOPQRSTuvwxyzabcdefGHIJ">https://example.com/reset/ABCDEFGHIJKLMNOPQRS`
+  cut there shows the 19 letters; `<table><tr><td>Hi there</td></tr>Log in:
+  https://admin:SuperSecretPassw` shows the password's start). Digits never show; origin/main
+  reads the whole body and shows `[token]`.
+  Subjects, snippets and attachment names that are cut keep their numbers where the rest could
+  not change them. A rule reads past a match to decide it (the code word after a number; the
+  rest of a spaced card number), so the server keeps only what two redactions agree on: it
+  redacts the cut text, and the text without its last 192 bytes, and keeps what the two share
+  from the start. The 192 bytes are counted with every link, date (its time and fraction
+  included), long number and SSN counted as nothing, since step 1 writes each as something
+  shorter whatever its length, and a code word past the cut could otherwise reach across one
+  to a number before it; one of them that reaches the cut counts from its start. After the
+  shared start it keeps the plain run that follows, to the first ASCII digit, link or `[` (but
+  for the `> [quoted text omitted]` line). From there it drops a link whose run reaches the
+  end, a mark cut short at the end, and trailing white space, then marks the cut as that
+  surface does (`…` or `[…]`). So such a text shows no run of digits that origin/main's
+  redaction of the whole text hides, with one exception a sender can build: origin/main sets
+  no date aside in text that holds U+E000 anywhere, so when only what follows the cut holds
+  it, origin/main reads every date as digits, and the cut text, which sets its dates aside,
+  shows what that hides. That is a date with its time, masked on origin/main as a long number
+  (`2026-12-11 07:15:37` becomes `[number ••1107]:15:37`); a number a space or dash joins to the
+  date (`Ref 482913 2026-12-11 07:15:37`); a number whose reading the date beside it changes
+  (`Your code`, then `93027.00 2026-12-11 07:15:37` on the next line, shows the number, where
+  origin/main gives `[code].[number ••1107]:15:37`); and where origin/main's mark runs on into a
+  date, the mark's last four (`[card ••6467] 2026-12-11` against `[number ••2612]-11`). Reading
+  U+E000 in the cut text's place would end every cut text at its first date and time, so this
+  stays a known limit. Tests over 100,000 structured texts and a fuzz target check the rest, for
+  any text and any continuation without U+E000; a short cut text such as a snippet whose read
+  was mostly a style sheet keeps its words (`Your weekly digest is here…`), and the snippet read
+  of 544 characters (160 and twice 192) usually leaves 160 to show.
+  Webmail's snippet is unchanged.
+- Known limits, as before this server's hardening: a run of 24 or more digits with no
+  separator is not masked; digits glued to letters (`ID123456789`, `otp482913`) are not; a link
+  glued straight after a letter, digit or `_` (`Reset_https://…?token=…`,
+  `2026-12-11https://…`) is not treated as a link; nor are codes written digit by digit, digit
+  groups separated by a tab or a zero-width space, or full-width digits. Step 2 also leaves
+  digits glued to a letter of any script, so a number written with Unicode spaces beside
+  non-ASCII letters (a card number written between kana with U+3000 between its groups, as in
+  カード4111　1111　1111　1111です) is masked only where step 1's rules, with their ASCII spaces,
+  find it: in a body or subject, not at all. A snippet shows `カード[card ••1111]です` on both
+  versions, because its white space is collapsed to ASCII spaces before redaction.
+- Known limits of this server: a sender who writes the mark `[code]` itself, in lower case,
+  before a code whose groups a non-breaking space separates (`Your [code] 482 913` with U+00A0)
+  leaves it shown in a body, a subject or a name, since step 2 does not count a `[code]`
+  mark's word as a code word. The list's snippet hides it (`Your [code] [code]`), as its white
+  space is made plain spaces before redaction. A snippet
+  drops its quoted lines before it is redacted, as origin/main's does, so a code word only in a
+  quote does not hide a code in the reply's preview (`Here it is 482913` above `> what's the
+  login code they sent?` shows the code in the snippet and in a conversation read; reading the
+  message alone with `uid` hides it).
+- Known limit: `save_draft` quotes the start of a cut body in the clear (a draft is the owner's
+  mail) and returns `quote_truncated`. Read back from Drafts, a draft under 512 KiB is an
+  ordinary whole body, so a number that straddled the cut can show in part (`Your card 4539
+  1488`, where the whole body would give `[card ••6467]`). That is the case when the original
+  was HTML, whose text is usually far shorter than its source, or was cut for being too complex
+  (checked in the converter, not on a live server). The quote of a plain-text body cut at
+  512 KiB makes the draft itself longer than that, so it reads as a cut body and shows no digit
+  (measured live).
+- Known limit: a reply's quote and a read take the HTML part of a multipart/alternative
+  whatever its size, so one with an empty text/html and a real text/plain reads as empty (as on
+  origin/main) and its reply now quotes nothing, where origin/main's reply quoted the plain text.
+- Known limit: a crafted HTML body that origin/main's hidden-attribute parse cannot finish
+  within the helper's limits, or refuses (nested deeper than 512 elements), reads as "[This
+  message could not be turned into text.]", marked `body_cut`. The word `hidden` is enough to
+  send a body through that parse, `overflow:hidden` in a style included, so old mail with
+  hundreds of unclosed `<font>` tags and such a style now reads as that line where it read as
+  its text before. Measured in the helper (darwin; the first also in a Linux container) with the word
+  `hidden` in each body, against a conversion that succeeded before this change:
+
+  | Body | Size | Ends | Time | Peak memory |
+  |---|---|---|---|---|
+  | 400 open fonts, then 20,000 paragraphs, with a hidden attribute | 162 KB | memory limit | 0.1 to 0.2 s | 70 to 74 MiB |
+  | Attributes merged into `html` or `body` | 128 KiB | converts | 4.6 to 4.8 s | 26 to 27 MiB |
+  | Attributes merged into `html` or `body` | 256 and 512 KiB | time limit | 10 s | 32 to 40 MiB |
+  | 400 fonts ended in a table | 128 to 512 KiB | memory limit | 0.1 s | 72 to 73 MiB |
+  | 400 fonts ended in a select | 128 KiB | memory limit | 0.1 s | 72 MiB |
+  | One element left open with many attributes or long attribute names, then paragraphs | 128 to 512 KiB | memory limit | 0.1 s | 72 to 77 MiB |
+
+  The other 133 of the 150 work-budget shapes and sizes (`growth_test.go`, 128, 256 and
+  512 KiB) convert as before; marketing-style mail of layout tables with `overflow:hidden`
+  converts unchanged at 128 to 511 KiB (21 to 25 MiB, under 0.1 s). origin/main parses the same
+  bodies in the server process, with no limit.
 
 `offset` counts characters of the redacted text, so reading on lines up with what was read.
 
@@ -491,7 +994,10 @@ tells the sender the mailbox is read, and comes from the mail server's network a
 
 `create_folder` creates a top-level folder and subscribes to it. It refuses a nested name with
 "Folders can only be created at the top level.", and refuses a name that exists, a special
-folder's name, and the server's folder's name.
+folder's name, the server's folder's name, a name of more than 100 characters and a name with
+a control character. A name the mail server refuses, as Dovecot refuses some names of 100
+multi-byte characters, gets "The mail server refused to create a folder named <name>. It may
+accept a shorter name." in place of the server's own text and timings.
 
 ### The server's folder
 
@@ -668,7 +1174,9 @@ Untrusted mail:
   in a real top-level domain, which mail apps make a link, or an IPv4 address. The domain of
   an email address does not count unless a path follows it, or the word before its `@` holds
   a colon (`user:password@example.com` is a link's sign-in) other than after a header name
-  such as `From:` or `Re:`. Text is read after Unicode
+  such as `From:` or `Re:`. A host name just before an `@` reads as an address's own part
+  (`first.last@example.com`) only when a host name follows the `@`: `evil.com@` alone is a
+  link. Text is read after Unicode
   compatibility folding, with an ideographic full stop read as a dot and invisible format
   characters dropped. A `move` or `create_folder` reason and a folder name are
   refused the same way, with "A reason or folder name cannot contain a web address. Name a
@@ -681,6 +1189,13 @@ Untrusted mail:
   out of them (tagged `$MailMCPFromJunk`), with "Mail in Junk is never unsubscribed
   from: it would tell the sender the address is read." Any domain can sign its own mail, so a
   signature proves nothing there.
+- A tool call that fails inside the server (a panic, on hostile mail say, including in the
+  work `search` does on each folder at once) answers "The server
+  could not do that because of an internal error. Check activity before trying a change
+  again." and the server goes on serving every mailbox. Its locks are released, the mail
+  server connection it was using is closed rather than reused, and the process log line holds
+  no mail content but what a Go runtime error's own text may carry: a length or an index,
+  which mail can decide.
 - The server cannot stop a Claude session's other tools from passing on what it read. The
   README says to give an unattended task the mail connectors only.
 
@@ -904,12 +1419,24 @@ Live, by hand, after the deploy:
 | Body length | 4,000 characters a message, 16,000 a call (changed 2026-12-11 from 20,000 and 40,000) | Sends no more of a mailbox than triage needs; `offset` reads on | Kevin, 2026-12-11 |
 | Quoted history | Left out of every message of a conversation read but the oldest | The result already holds the messages quoted | Kevin, 2026-12-11 |
 | Redaction | Codes, card, SSN and long numbers, link tokens, before any result leaves the server | Keeps secrets in mail out of the model by default; best effort | Kevin, 2026-12-11 |
+| Redaction steps | main's rules on the text as written, then the number rules reading Unicode spaces as spaces on whole words only, then the query pass; spaces kept | Reading Unicode spaces as plain ones before main's rules showed what main hid in the same text (42 shapes); each step can only hide more | agent default |
+| Text cut before redaction | A cut body shows no ASCII digit (marks lose their last four, digit runs become `[number]`) and is never uncut by taking a quote out; a cut subject, snippet or attachment name keeps the start its redaction shares with the redaction of the text without its last 192 bytes (links, dates, long numbers and SSNs counted as nothing), and the plain run after it, less a link reaching the end; cuts travel as flags, never read from the text | A code word, the rest of a card or a password's `@` past the cut left the end judged without them. A cut HTML body's text is not a prefix of the whole body's (foster parenting, style rules past the cut), so no agreement between two redactions can be trusted there; for short surfaces it holds, but for U+E000 past the cut, as listed above | Kevin, 2026-12-19 (bodies); agent default (the rest) |
 | Times | UTC everywhere | The server knows no owner's time zone | agent default |
 | Throttling | Postbox's figures, new code, by mailbox and by caller, known pairs exempt | Postbox's is bound to its database and browser sign-in | agent default |
 | Process logs | No subjects, senders or content | That record belongs in the mailbox, encrypted | agent default |
 | Packaging | Second program in the Postbox image | One release, one pin | agent default |
 | MCP library | The official Go SDK | Maintained with the protocol | agent default |
 | Cleanup cadence | Twice a day, in the example prompt | Kevin's "once or twice a day" | user |
+| Conversion in a child process | Each body is turned into text by the server's binary started in an internal mode, killed after 10 s or when a read-only tool's request ends, its memory held under 64 MiB, its answer read up to 8 MiB, at most two at once and one per mailbox | Three audits in a row found a new way for one email to make conversion take seconds or gigabytes; a child bounds the cases nobody has found yet, at the cost of a process start per body: under 10 ms per body (7.4 to 8.6 ms) measured in a container at production limits (0.5 CPU, 256 MiB), so plain-text bodies go through it too. Two children at their limit and the server reading headers at its own fit 256 MiB; heavy bodies, headers and attached messages read at once in two mailboxes peaked at 149 MiB | agent default, 2026-12-18 |
+| A read's conversion time | `read_conversation` spends at most 20 s in conversion helpers, each given the smaller of 10 s and what is left; the body a helper was stopped in by the total and those after it come back `body_omitted`, as past the 16,000 characters | A sender can thread a hundred messages that each convert slowly to nothing, which the character total never stops, so one call could hold a conversion slot and the container's processor for minutes; 20 s is twice the helper's own limit and far above an ordinary conversation's total. Lowering the helpers' priority (nice 19) was measured and did not shorten the server's own work while two helpers ran, so it is not done | agent default, 2026-12-18 |
+| Messages per conversation read | The newest 100, with `messages_omitted` for the older ones, which are read by `uid` | A sender can thread thousands of messages together: under production limits 5,000 made a 1.84 MB result that took 9.5 s before the cap, and make a 54 KB result in 1.4 s with it. The older ones are left out before they are read, so the cap bounds the work as well as the result | Kevin, 2026-12-18 (owner's decision: "Newest 100") |
+| Replies per conversation read | The owner's replies in Sent to any of the 100 kept, searched for all 100, come in addition to them, at most the 100 with the highest uids in Sent, picked from the confirmed hits before any is read; others are not counted | A sender's dates cannot push the owner's replies out, `messages_omitted` counts only messages a `uid` reaches, and as many replies as kept messages lets each have one | agent default |
+| Reply search hits | Kept only when their `In-Reply-To` or `References`, read up to 16 KiB and parsed as a msg-id list, name a Message-ID of the conversation exactly; the most-replies cut comes after | dovecot's full-text search matches any message sharing a word of the id, so a stranger's `<com@[com]>` showed the owner's unrelated replies; also on main | agent default |
+| Reply search cost | At most 1,000 hits read a call, no header-length probe; a search finding more is split (splitting adds at most 32 searches and stops at a single id) and hits chosen from smaller results first, then read newest first; a limited read stops at 100 replies | Before this bound, probing and reading 5,000 hits took 8.3 s of dovecot time on every list and read (origin/main's read took 9.0 to 10.8 s); a partial fetch of the two fields costs about 0.05 ms of dovecot time a hit, and 1,000 bounds the server's parsing at 16 KiB a hit to well under a second; splitting keeps one stranger from hiding another conversation's reply | agent default |
+| A reply with a folder message's Message-ID | Both kept, each under its folder and uid; webmail keeps the folder's alone, as on main (an open question in postbox.md) | A sender who received the reply can send a message with its Message-ID, which hid the real reply on main | agent default |
+| Message-IDs in reply searches | Longer than 984 characters left out; at most 20 and 12 KiB a search | 984 is the most RFC 5322's line holds as `Message-ID: <…>`; three ids of 24,000 characters passed dovecot's 64 KiB command line, which failed the folder's list and the conversation | agent default |
+| go-message's comment parsing | A copy of go-message v0.18.2 in `third_party/go-message`, its `consumeComment` building the comment in a `strings.Builder`, put in place by a `replace` in `go.mod`; drop the copy, the `replace`, the Dockerfile's `COPY third_party/` and Dependabot's ignore entry once an upstream release parses comments in linear time (`third_party/go-message/POSTBOX.md`). While it stands, govulncheck does not check go-message (it looks the module up by its replace path) and Dependabot ignores it, so go-message advisories are checked by hand; the `replace` names no version, so it applies to every go-message version | v0.18.2 and upstream master parse a Message-ID's comments in quadratic time, and the IMAP library runs that parser on every attached message's envelope, which no check on the message's own header reaches; a time limit per message was the other option | Kevin, 2026-12-19 |
+| Resource limits | 512 KiB of a body read, two conversions at once, 4 requests in progress per mailbox (a known pair counted before it waits for a connection, a place held until its tool finishes), 1,024 connections open, 30 s to write an answer, a 512 KiB request body, caps on every free-text argument and on sender-written header values, ENVELOPE only for headers up to 32 KiB whose Message-ID and In-Reply-To are at most 1 KiB, header fields and structures read in batches weighed by header and message size, and in a list for a conversation's oldest and newest 100 messages only, at most 384 KiB of them at once across the process, and at most 20 people of a list kept | One message or one app password cannot exhaust the container (0.5 CPU, 256 MiB) every mailbox shares; each cap sits well above legitimate use. Nothing caps a whole result: four reads at once of a sender-built conversation of 100 messages, 11.7 MB each, peaked at 240 of 256 MiB (open question 10) | agent default, 2026-12-16 |
 
 ## Open questions
 
@@ -929,6 +1456,73 @@ Live, by hand, after the deploy:
    Hence the made-up address per mailbox under "Sign-in" (Kevin's choice).
 3. **What a cloud scheduled task can be limited to** (Kevin, when creating the task). Confirm
    that a task can run with the two mail connectors and no web access.
+4. **Known limit: slow structures in a conversation list.** Accepted for now by Kevin on
+   2026-12-18. Listing a page of conversations that each end in a message with an attached
+   message carrying about 100 KB of bare-comma headers takes 10.7 to 13.2 s for one
+   `list_conversations` call alone at the production half processor, 5.3 to 6.5 s of it
+   processor time; four at once finished at 25.5 to 51.6 s (measured on 2026-12-19 with 50 such
+   conversations, the machine's load average about 3 to 4), because the mail server returns
+   about 13 MB of structure for each such message. Memory stays bounded and other mailboxes keep answering, more slowly (at worst 3.4 s
+   in a mix of two hostile mailboxes and ordinary ones), while the hostile mailboxes'
+   simultaneous calls time out, both of them in that mix. A time limit on reading structures is a
+   follow-up.
+5. **Long threads list more slowly.** Settled on 2026-12-19 by reading the header fields of a
+   conversation's oldest message and its newest 100 only (see `list_conversations`): a page
+   holding one conversation of 10,000 messages lists in 0.97 to 1.15 s (origin/main 1.42 to
+   1.62 s) and a page of 25 of 800 in 1.22 to 1.36 s (origin/main 1.90 to 2.24 s), under
+   production limits on a loaded host. Before, every message's header was probed and read,
+   and a page holding one conversation of 1,000 messages took 1.79 s.
+6. **Link tokens left visible** (Kevin). A random token in a link's path is left visible when it
+   is under 20 characters, or has fewer than three digits and either contains `-`, `_`, `.` or
+   `~`, or has one letter case under a quarter of its letters. Measured on random base64url
+   tokens, the share left visible is 100% at 16 characters, about 17% at 22, 7% at 32 and 2%
+   at 43. Masking more would also mask ordinary path words.
+7. **One-time codes with letters** (Kevin). A one-time code that contains letters is not
+   hidden. A code written as two groups of unequal length (`1234 567`) has only its first group
+   hidden, as on origin/main.
+8. **A font size that only works out to zero** (Kevin). `calc(1px - 1px)`, `min(0px, 10px)` and
+   `0.01em` are not treated as hidden, so their text is read.
+9. **How a conversation's reading budget is shared** (Kevin). A read gives its 16,000
+   characters and 20 seconds of conversion to bodies newest first by the sender-written `Date`,
+   so one message with a future `Date`, or a few long or slow bodies, can leave the others
+   omitted. Sharing the budget between messages (a cap each, or by arrival) is the owner's call.
+10. **A size budget for a whole result** (Kevin). Each body and the conversation's text are
+    capped, but nothing caps a result's whole size: four reads at once of a sender-built
+    conversation of 100 messages, 11.7 MB each, peaked at 240 of the container's 256 MiB
+    (measured on 2026-12-19). A budget on a whole result's bytes is the owner's call.
+
+11. **A code word only the quote holds** (Kevin). In a conversation read, a reply's number
+    whose code word stands only in the quote below it is shown: `Here it is 482913` above
+    `> what's the login code they sent?` shows 482913, as on origin/main, because quotes are
+    taken out before the reply is redacted. Redacting before taking the quote out was tried and
+    withdrawn: the two orders disagree whenever the quote changes how the reply is read, and
+    that order showed numbers origin/main hides (`Ref 2026-12-11 4539 1488 0343 6467` above a
+    quote holding U+E000 showed `6467` beside `[number ••0343]`, where origin/main's order
+    shows `[card ••6467]`). Reading the message alone with `uid` hides the code.
+12. **A forged Message-ID pulls the owner's reply into a stranger's conversation** (Kevin,
+    waiting on the owner's decision). A message that copies the `Message-ID` of a message the
+    owner replied to brings the owner's Sent reply into the stranger's conversation, as on
+    origin/main. Whether and how to tell the two apart is the owner's call.
+13. **Memory for a whole `read_conversation` answer** (Kevin, waiting on the owner's
+    decision). One sender-built conversation gave a 16.8 MB answer and a peak of 160 to
+    165 MiB; eight such reads at once across two mailboxes got the server killed for memory
+    (origin/main sooner). Related to question 10; a limit is the owner's call. One crafted cut
+    body can also make the server itself hold about 54 MiB while it answers: the helper's
+    answer comes just under the 8 MiB `maxHelperOutput` (the `[number]` marks grow a
+    digit-heavy text about 1.9 times), then the copies made reading and paging it. The
+    conversion slot is released before that memory is, and the "two children and the server
+    fit 256 MiB" sum does not count it. Measured in a container with the production limits
+    (0.5 CPU, 256 MiB): that body read from two mailboxes at once, then eight reads at once
+    across the two, several rounds, peaked at 214 MiB in one run and 127 MiB in another, every
+    call was answered and nothing was killed; with two helpers sharing the CPU most of those
+    conversions ran into the 10 s limit. origin/main, which converts in the server with no
+    limit, was killed for memory by the two reads alone.
+14. **Sign-in lockout by refusals** (Kevin, waiting on the owner's decision). The throttle's
+    table can be filled with made-up mailbox names from many /64s, after which new sign-ins are
+    refused until windows expire; known-good pairs are lost on restart, so an attacker's five
+    wrong passwords every 15 minutes keep the owner out after each deploy; 20 refusals from a
+    shared caller address block it for every mailbox. Same on origin/main. Persisting known
+    pairs or a different key is the owner's call.
 
 ## Existing code touched
 
@@ -938,14 +1532,18 @@ Live, by hand, after the deploy:
 |---|---|
 | `cmd/postbox-mcp/` | New. |
 | `internal/mcp/` (name is the implementer's) | New: tools, sign-in and throttle, configuration, the log, the summary, unsubscribe. |
-| `internal/mail/` | Extended: read and set keywords and report them in listings; fetch the unsubscribe, signature and authentication headers; report whether a folder accepts `\Deleted` and keywords; report where a moved message went; a pool keyed by address and password; a login that sends its own program name and a made-up address per mailbox in place of the caller's; `replied`; paging that survives moves. Postbox's behaviour is unchanged. |
-| `internal/compose/` | Used as is (`Parse`, `Respond`, `Build`, `HTMLToText`), with hidden-text removal added where it is needed. |
-| `internal/auth/`, `internal/store/`, `internal/config/`, `internal/api/` | Left alone. |
-| `Dockerfile` | Builds and ships the second program. |
-| `deploy/ci/compose.yaml`, `deploy/ci/test.sh` | A `postbox-mcp` service, an HTTPS unsubscribe listener, and the steps for criteria 1 to 25. |
+| `internal/mail/` | Extended: read and set keywords and report them in listings; fetch the unsubscribe, signature and authentication headers; report whether a folder accepts `\Deleted` and keywords; report where a moved message went; a pool keyed by address and password; a login that sends its own program name and a made-up address per mailbox in place of the caller's; `replied`; paging that survives moves; a body source read up to a limit, with the header fields a reply needs and without attachments, reporting a broken transfer encoding; header fields for the list and conversations read in batches, from ENVELOPE only for headers up to 32 KiB; a conversation read limited to its newest messages; reply searches that leave out Message-IDs too long to be real and name fewer at a time, and keep a hit only when its In-Reply-To or References, read up to 16 KiB, names one exactly, reading at most 1,000 hits a call; replied found the same way from In-Reply-To; a limited read keeps a Sent reply beside a folder message with the same Message-ID; a pool setting for longer snippets, which then also mark a fetch that stopped short. Postbox's behaviour is unchanged for headers up to 32 KiB, except that its list names a conversation by a message still there after one is expunged during the listing, and its reply search skips Message-IDs over 984 characters and shows only Sent messages that name one of the conversation's exactly. |
+| `internal/compose/` | Used as is (`Parse`, `Respond`, `Build`, `HTMLToText`), with hidden-text removal added where it is needed, `ParseHeader` for a reply read without its body, and HTML to text made linear for webmail too: numbered lists, quotes written at most 10 deep, and link text. A work budget on turning HTML into text, which webmail's quotes and the plain-text part of the rich mail it sends get too: past it the quote or plain-text part ends in a line saying so. |
+| `internal/api/` | The conversation view asks `mail` for every message of a conversation (a limit of 0), as before; nothing else. |
+| `internal/auth/`, `internal/store/`, `internal/config/` | Left alone. |
+| `Dockerfile` | Builds and ships the second program, on Go 1.27.5; copies `third_party/` before `go mod download`. |
+| `go.mod`, `go.sum` | Go 1.27.5; `golang.org/x/net`, whose HTML tokenizer the work budget uses, and `golang.org/x/sync`, whose semaphore weighs header reading, are direct dependencies, with their updates; a `replace` puts the patched go-message copy in place of v0.18.2. |
+| `third_party/go-message/` | go-message v0.18.2, copied whole, with `consumeComment` made linear; `POSTBOX.md` records the patch and how to drop it. |
+| `.github/dependabot.yml` | go-message ignored while the `replace` stands. |
+| `deploy/ci/compose.yaml`, `deploy/ci/test.sh`, `deploy/ci/accounts.sh` | A `postbox-mcp` service, an HTTPS unsubscribe listener, and the steps for criteria 1 to 25; the Postbox and `postbox-mcp` containers run at a production container's limits (0.5 CPU, 256 MiB, read-only, no capabilities); a mailbox for the heavy-mail tests. |
 | `justfile` | `build` builds both programs. |
 | `README.md` | A section for the server: connecting, the tools, the limits and who enforces them, the mail app Trash setting, the example cleanup prompt. |
-| `docs/specs/postbox.md` | The "One Go binary" constraint amended; nothing else. |
+| `docs/specs/postbox.md` | The "One Go binary" constraint amended; the work budget on webmail's quotes and on the plain-text part of the rich mail it sends recorded, with its missing conversion helper as an open question; whether webmail should keep a Sent reply beside a folder message with its Message-ID, as an open question. |
 
 `kspears/iac`:
 

@@ -1,0 +1,10 @@
+From: Hostile Sender <hostile@example.org>
+To: hostile@example.test
+Subject: Hostile 32: head left open with meta and style
+Date: Mon, 2 Nov 2026 10:32:00 +0000
+Message-ID: <hostile-32@example.org>
+MIME-Version: 1.0
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: 7bit
+
+<html><head><meta charset=utf-8><style>p{color:red}</style><body><p>Hello</p></html>

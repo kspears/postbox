@@ -16,8 +16,8 @@ type unsubscribeArgs struct {
 }
 
 func (h *Handler) unsubscribe(ctx context.Context, s *session, in unsubscribeArgs) (any, error) {
-	if h.ownFolder(in.Folder) {
-		return nil, userError(msgOwnFolder)
+	if err := h.checkFolderArgs(in.Folder); err != nil {
+		return nil, err
 	}
 	return h.logged(ctx, s, func(ctx context.Context) (any, error) { return h.doUnsubscribe(ctx, s, in) })
 }

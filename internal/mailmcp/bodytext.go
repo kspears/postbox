@@ -6,6 +6,7 @@ import (
 	nethtml "golang.org/x/net/html"
 
 	"github.com/kspears/postbox/internal/compose"
+	pbmail "github.com/kspears/postbox/internal/mail"
 	"github.com/kspears/postbox/internal/render"
 )
 
@@ -16,26 +17,67 @@ const (
 	totalLimit = 16_000
 )
 
+// maxSourceBytes is the most of one message's body part the server reads, as sent and once
+// decoded: far under Postbox's 4 MiB, because turning HTML into text holds about a hundred times
+// its size in memory while it runs, and the container has 256 MiB. A longer body is read as its
+// start, and the result says so.
+const maxSourceBytes = 512 << 10
+
+// The lines that end the text of a body not read whole: longer than maxSourceBytes, too
+// complex to convert (compose.VisibleText), or with a broken transfer encoding.
+const (
+	msgBodyCut     = "[The rest of this message is too long to read here.]"
+	msgBodyComplex = "[The rest of this message is too complex to read here.]"
+	// msgUnreadable is the body of a message the mail server would not give the structure of.
+	msgUnreadable = "[The mail server could not read this message.]"
+	// msgConvertFailed is the body of a message the helper could not turn into text, within its
+	// time and memory (see convert).
+	msgConvertFailed = "[This message could not be turned into text.]"
+	msgBodyDamaged   = "[The rest of this message could not be decoded.]"
+)
+
+// bodyEnd is the line that ends a body's text when it is not the whole body, or "".
+func bodyEnd(src pbmail.Source, complex bool) string {
+	switch {
+	case complex:
+		return msgBodyComplex
+	case src.Truncated:
+		return msgBodyCut
+	case src.Damaged:
+		return msgBodyDamaged
+	}
+	return ""
+}
+
 // bodyText is a message body as plain text, without what Postbox's rendering would hide from a
 // person. An HTML body's hidden attribute becomes display:none first, because the sanitiser
-// drops the attribute and the text would show.
-func bodyText(source string, html bool) string {
+// drops the attribute and the text would show; this is origin/main's code, and it runs only in
+// the conversion helper (see convert), whose memory limit bounds the tree it builds. cut reports
+// that the text is not the whole body, which is too complex to convert (see compose.VisibleText).
+// ok is false when the hidden attributes could not be rewritten: the body is then not read at
+// all, because its hidden text would show.
+func bodyText(source string, html bool) (text string, cut, ok bool) {
 	if !html {
-		return strings.TrimSpace(source)
+		return strings.TrimSpace(source), false, true
 	}
 	if strings.Contains(strings.ToLower(source), "hidden") {
-		source = unhideAttribute(source)
+		if source, ok = unhideAttribute(source); !ok {
+			return "", false, false
+		}
 	}
 	res := render.HTML(source, render.Options{})
-	return compose.VisibleText(res.HTML, res.CSS)
+	text, cut = compose.VisibleText(res.HTML, res.CSS)
+	return text, cut, true
 }
 
 // unhideAttribute rewrites every element with the hidden attribute to carry display:none in its
-// style instead.
-func unhideAttribute(doc string) string {
+// style instead. It reports false when the body cannot be parsed, which is one nested deeper
+// than the parser allows, or written back: origin/main reads such a body as it was sent, hidden
+// text included.
+func unhideAttribute(doc string) (string, bool) {
 	root, err := nethtml.Parse(strings.NewReader(doc))
 	if err != nil {
-		return doc
+		return "", false
 	}
 	found := false
 	var walk func(*nethtml.Node)
@@ -56,13 +98,13 @@ func unhideAttribute(doc string) string {
 	}
 	walk(root)
 	if !found {
-		return doc
+		return doc, true
 	}
 	var b strings.Builder
 	if err := nethtml.Render(&b, root); err != nil {
-		return doc
+		return "", false
 	}
-	return b.String()
+	return b.String(), true
 }
 
 func setStyle(n *nethtml.Node) {

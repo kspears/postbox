@@ -1,0 +1,10 @@
+From: Hostile Sender <hostile@example.org>
+To: hostile@example.test
+Subject: Hostile 33: self-closed script in a head
+Date: Mon, 2 Nov 2026 10:33:00 +0000
+Message-ID: <hostile-33@example.org>
+MIME-Version: 1.0
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: 7bit
+
+<html><head><script src="a.js"/><script>var x;</script></head><body><p>Hello</p></body></html>

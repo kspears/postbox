@@ -1,0 +1,10 @@
+From: Hostile Sender <hostile@example.org>
+To: hostile@example.test
+Subject: Hostile 31: head left open, paragraph
+Date: Mon, 2 Nov 2026 10:31:00 +0000
+Message-ID: <hostile-31@example.org>
+MIME-Version: 1.0
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: 7bit
+
+<head><title>T</title><p>Hello</p>
