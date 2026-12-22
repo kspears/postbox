@@ -98,6 +98,10 @@ func Parse(raw []byte, folder string, uid uint32) (*Original, error) {
 // level, so 16,000 levels took 42 seconds.
 const maxNesting = 100
 
+// AtLastLevel reports whether a is a part as deep as Parse goes, where Dovecot and Parse can
+// disagree on what a part holds: a malformed message may use a boundary that another starts with.
+func AtLastLevel(a Attachment) bool { return strings.Count(a.Part, ".") >= maxNesting-2 }
+
 // walk is message.Entity.Walk, but for the multipart at the last of maxNesting levels, which
 // fn is given as one part, without the parts inside it.
 func walk(e *message.Entity, fn message.WalkFunc) error {
