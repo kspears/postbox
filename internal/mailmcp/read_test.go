@@ -149,6 +149,28 @@ func TestHiddenTextKeepsMasks(t *testing.T) {
 			t.Errorf("%s:\n got  %q\n want %q", doc, got, want)
 		}
 	}
+	// A phone number beside a short number and a decimal fraction are shown (see exempt), but not
+	// one that is masked with the hidden text in place.
+	for doc, want := range map[string]string{
+		`<label hidden>x</label><p>Call 555-123-4567 24 hours a day</p>`:               "Call 555-123-4567 24 hours a day",
+		`<label hidden>x</label><p>Press 1 555-123-4567</p><p>Got 0.123451206 SOL</p>`: "Press 1 555-123-4567\nGot 0.123451206 SOL",
+		`Account <label hidden>12</label> 555-123-4567 24 now`:                         "Account  [number] now",
+		`Call 555-123-4567 24<label hidden> 9876</label> hours`:                        "Call [number] hours",
+		`Call 555-123-4567<label hidden> 9876</label> 24 hours`:                        "Call [number] hours",
+		`Call 555-123-4567 2<label hidden>x</label>4 hours`:                            "Call [number]  4 hours",
+		`Got 0.123451206<label hidden> 77</label> SOL`:                                 "Got 0.[number] SOL",
+		`Ref 12<label hidden>34</label>.123451206 SOL`:                                 "Ref [number] SOL",
+		`https://x.test/<label hidden>a</label> 555-123-4567 24`:                       "https://x.test/ 555-123-4567 24",
+		`<label hidden>https://x.test/</label>555-123-4567 24`:                         "[number]",
+		`https://x.test/<label hidden>x </label>555-123-4567 24`:                       "https://x.test/[number]",
+		`<p><label hidden>x</label></p>https://x.test/555-123-4567 24`:                 "https://x.test/[number ••6724]",
+		`https://x.test/?a=(<label hidden>3</label> 0.123451206 SOL`:                   "https://x.test/?[…] 0.[number] SOL",
+		`https://x.test/?a=<label hidden>(</label>4111 1111 1111 1111 now`:             "https://x.test/?[…] [number] now",
+	} {
+		if got := (job{Source: doc, HTML: true, Redact: true}).run().Text; got != want {
+			t.Errorf("%s:\n got  %q\n want %q", doc, got, want)
+		}
+	}
 	// With quotes taken out, a number stands where it does on main without them.
 	for doc, want := range map[string]string{
 		`<p>Hi</p><form hidden>Your code:</form><blockquote><p>` + strings.Repeat("quoted words ", 9) + `</p></blockquote><p>482913</p>`: "Hi\n> [quoted text omitted]\n[number]",

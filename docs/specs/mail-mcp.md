@@ -532,7 +532,8 @@ and `body`.
   compared by value: one that is masked with the text in place is "[number]" wherever it stands,
   even where it was shown, but in a link that was shown whole. A number the hidden text had
   digits joined to is "[number]" too, unless the same number also stands alone and was shown:
-  no digits are read that are not shown with the text in place. A link's token, or a user name and password in it, is
+  no digits are read that are not shown with the text in place. That goes for the
+  phone numbers and decimal fractions the redaction shows too (see its rules). A link's token, or a user name and password in it, is
   masked only if what is left reads as one link: a sender who hides the start or the middle of a
   link shows them. A path segment is a token from 20 characters, so one that only hidden text right
   after the link made that long is shown, as it is with nothing after it. A link no part
