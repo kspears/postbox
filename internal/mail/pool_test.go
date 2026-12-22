@@ -313,3 +313,21 @@ func TestPoolKeysByAccountOnly(t *testing.T) {
 		t.Errorf("%d entries, want 1", n)
 	}
 }
+
+// A command that panics leaves its connection in a state nothing knows: the connection is
+// closed rather than lent out again, and its slot is freed.
+func TestPoolDropsConnectionAfterPanic(t *testing.T) {
+	p := poolServer(t, "pw")
+	for range commandConns + 1 {
+		func() {
+			defer func() { recover() }()
+			p.Do(context.Background(), acct("pw"), func(c *Conn) error { panic("mid-command") })
+		}()
+	}
+	if n := p.logins.Load(); n != commandConns+1 {
+		t.Errorf("%d logins for %d panicking requests, want one each", n, commandConns+1)
+	}
+	if err := p.Do(context.Background(), acct("pw"), func(c *Conn) error { return c.Noop().Wait() }); err != nil {
+		t.Fatal(err)
+	}
+}

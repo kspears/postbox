@@ -137,7 +137,10 @@ func (c *Conn) Dated(folder string, uids []imap.UID) (map[imap.UID]time.Time, er
 }
 
 // Headers returns the named header fields of each of uids in folder, in the order the message
-// gives them, without marking anything read. A UID that is gone is left out.
+// gives them, without marking anything read. A UID that is gone is left out, and so is one whose
+// header is longer than maxFilteredHeader (see headlines), or whose fields named pass
+// maxEnvelopeBytes: a field past the cut, a second List-Unsubscribe say, would go unseen. So is
+// one whose fields do not parse.
 func (c *Conn) Headers(folder string, uids []imap.UID, names ...string) (map[imap.UID]textproto.MIMEHeader, error) {
 	out := map[imap.UID]textproto.MIMEHeader{}
 	if len(uids) == 0 {
@@ -146,17 +149,71 @@ func (c *Conn) Headers(folder string, uids []imap.UID, names ...string) (map[ima
 	if _, err := c.Client.Select(folder, nil).Wait(); err != nil {
 		return nil, err
 	}
-	section := &imap.FetchItemBodySection{Specifier: imap.PartSpecifierHeader, HeaderFields: names, Peek: true}
-	msgs, err := c.Client.Fetch(imap.UIDSetNum(uids...), &imap.FetchOptions{UID: true, BodySection: []*imap.FetchItemBodySection{section}}).Collect()
+	err := c.fields(uids, names, func(uid imap.UID, h textproto.MIMEHeader) { out[uid] = h })
 	if err != nil {
 		return nil, err
 	}
-	for _, m := range msgs {
-		h, err := textproto.NewReader(bufio.NewReader(bytes.NewReader(m.FindBodySection(section)))).ReadMIMEHeader()
-		if err != nil && len(h) == 0 {
+	return out, nil
+}
+
+// fields reads the named header fields of uids in the open folder as Headers describes, and
+// calls each for every message that gives them. The messages are read in batches of at most
+// maxBatch messages and envelopeBudget bytes of fields, each a message's header length up to
+// maxEnvelopeBytes, under that much of headerReading's weight, so thousands of messages never
+// have their fields held at once.
+func (c *Conn) fields(uids []imap.UID, names []string, each func(imap.UID, textproto.MIMEHeader)) error {
+	uids = slices.Compact(slices.Sorted(slices.Values(uids)))
+	stamps, err := c.stamps(uids, true)
+	if err != nil {
+		return err
+	}
+	var safe []imap.UID
+	for _, uid := range uids {
+		if s, ok := stamps[uid]; ok && s.header <= maxFilteredHeader {
+			safe = append(safe, uid)
+		}
+	}
+	cost := func(uid imap.UID) int64 { return min(stamps[uid].header, maxEnvelopeBytes) }
+	var batch []imap.UID
+	var weight int64
+	for i, uid := range safe {
+		batch = append(batch, uid)
+		weight += cost(uid)
+		if i+1 < len(safe) && len(batch) < maxBatch && weight+cost(safe[i+1]) <= envelopeBudget {
 			continue
 		}
-		out[m.UID] = h
+		if err := c.fieldBatch(batch, weight, names, each); err != nil {
+			return err
+		}
+		batch, weight = batch[:0], 0
 	}
-	return out, nil
+	return nil
+}
+
+// fieldBatch reads the named fields of one batch, weight bytes of header reading, for fields.
+func (c *Conn) fieldBatch(batch []imap.UID, weight int64, names []string, each func(imap.UID, textproto.MIMEHeader)) error {
+	release, err := c.weigh(weight)
+	if err != nil {
+		return err
+	}
+	defer release()
+	section := headerPart(0, maxEnvelopeBytes, names...)
+	msgs, err := c.Client.Fetch(imap.UIDSetNum(batch...), &imap.FetchOptions{UID: true, BodySection: []*imap.FetchItemBodySection{section}}).Collect()
+	if err != nil {
+		return err
+	}
+	for _, m := range msgs {
+		raw := m.FindBodySection(section)
+		if len(raw) >= maxEnvelopeBytes {
+			continue
+		}
+		// A parse error leaves no fields: the parser stops at a malformed line and gives the
+		// fields above it, which may be forged with the sender's own below.
+		h, err := textproto.NewReader(bufio.NewReader(bytes.NewReader(raw))).ReadMIMEHeader()
+		if err != nil {
+			continue
+		}
+		each(m.UID, h)
+	}
+	return nil
 }

@@ -3,12 +3,15 @@ package compose
 import (
 	"bytes"
 	"errors"
+	"fmt"
+	"io"
 	"mime"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/emersion/go-message"
+	nethtml "golang.org/x/net/html"
 )
 
 var when = time.Date(2026, 11, 19, 10, 0, 0, 0, time.UTC)
@@ -90,6 +93,43 @@ func TestBuildHasTextAndHTML(t *testing.T) {
 	}
 }
 
+// The text part of a rich-text message is made under the same budget as any HTML read as
+// text: a forward carries a stranger's HTML. Past the budget it ends in TooComplex, and the
+// HTML part is sent whole.
+func TestBuildTextKeepsBudget(t *testing.T) {
+	d := draft()
+	d.Text, d.HTML = "", "<p>start</p>"+strings.Repeat("<p>x</p>", maxElements+10)+"<p>end</p>"
+	raw, err := Build(d, when, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entity, err := message.Read(bytes.NewReader(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var text, html string
+	entity.Walk(func(_ []int, p *message.Entity, _ error) error {
+		mt, _, _ := mime.ParseMediaType(p.Header.Get("Content-Type"))
+		if strings.HasPrefix(mt, "multipart/") {
+			return nil
+		}
+		b, _ := io.ReadAll(p.Body)
+		switch {
+		case mt == "text/plain" && text == "":
+			text = string(b)
+		case mt == "text/html":
+			html = string(b)
+		}
+		return nil
+	})
+	if !strings.HasPrefix(text, "start") || !strings.HasSuffix(strings.TrimSpace(text), TooComplex) {
+		t.Errorf("text part: %.40q ... %q", text, text[max(0, len(text)-80):])
+	}
+	if !strings.Contains(html, "<p>end</p>") {
+		t.Error("the HTML part was cut")
+	}
+}
+
 func TestBuildFetchesServerParts(t *testing.T) {
 	d := draft()
 	d.Attachments = []Attachment{{Folder: "INBOX", UID: 3, Part: "2", Name: "a.pdf", Type: "application/pdf"}}
@@ -115,6 +155,29 @@ func TestParseOriginal(t *testing.T) {
 	}
 	if o.Text != "Hello there\nSecond" || o.ReplyTo[0].Email != "lists@example.test" || o.MessageID != "m2@example.test" || o.References[0] != "m1@example.test" {
 		t.Errorf("got %+v", o)
+	}
+}
+
+// ParseHeader gives what Parse gives from the header, the Message-ID whole however long.
+func TestParseHeader(t *testing.T) {
+	id := strings.Repeat("x", 300) + "@example.test"
+	header := "From: Bob <bob@example.test>\r\nTo: alice@example.test\r\nSubject: =?utf-8?q?Caf=C3=A9?=\r\n" +
+		"Message-ID: <" + id + ">\r\nIn-Reply-To: <m1@example.test>\r\n\r\n"
+	o, err := ParseHeader([]byte(header))
+	if err != nil {
+		t.Fatal(err)
+	}
+	whole, err := Parse([]byte(header+"body"), "INBOX", 9)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o.Subject != "Café" || o.MessageID != id || o.References[0] != "m1@example.test" || o.From[0] != whole.From[0] ||
+		o.Subject != whole.Subject || o.MessageID != whole.MessageID || o.Text != "" {
+		t.Errorf("got %+v, Parse gives %+v", o, whole)
+	}
+	d := Respond(o, ModeReply, []Person{{Email: "alice@example.test"}})
+	if d.InReplyTo != id || d.References[len(d.References)-1] != id {
+		t.Errorf("threading: %q %q", d.InReplyTo, d.References)
 	}
 }
 
@@ -270,5 +333,95 @@ func TestInlineImageIsAnInlinePart(t *testing.T) {
 	}
 	if bytes.Contains(raw, []byte("attachment; filename=dot.png")) {
 		t.Error("the image is an attachment")
+	}
+}
+
+// A link's address follows its text unless the text, spaces collapsed and trimmed, is the
+// address itself.
+func TestHTMLToTextLinkText(t *testing.T) {
+	for in, want := range map[string]string{
+		`<a href="https://x.test"> https://x.test </a>`:                           "https://x.test",
+		`<a href="https://x.test">&nbsp;https://x.test&#x2003;</a>`:               "https://x.test",
+		`<a href="https://x.test">https://<b>x</b>.test</a>`:                      "https://x.test",
+		`<a href="a b">a<br>` + "\n\t" + `<i> b</i></a>`:                          "a\nb",
+		`<a href="a b">a&nbsp; b</a>`:                                             "a\u00a0 b <a b>",
+		`<a href="https://x.test">https://x.test/more</a>`:                        "https://x.test/more <https://x.test>",
+		`<a href="ab">a</a>`:                                                      "a <ab>",
+		`<a href="https://x.test"><table><td><a href="y">y</a>https://x.test</a>`: "yhttps://x.test\n<https://x.test>",
+	} {
+		if got := HTMLToText(in); got != want {
+			t.Errorf("HTMLToText(%s)\n got  %q\n want %q", in, got, want)
+		}
+	}
+}
+
+// Each list item's number was found by counting the items before it, so a long list took
+// quadratic time: 40,000 items took about 10 seconds.
+func TestHTMLToTextLongList(t *testing.T) {
+	const n = maxElements - 2 // within the work budget
+	start := time.Now()
+	got := HTMLToText("<ol>" + strings.Repeat("<li>a", n) + "</ol>")
+	if d := time.Since(start); d > 5*time.Second {
+		t.Fatalf("took %v", d)
+	}
+	if !strings.HasPrefix(got, "1. a\n2. a\n") || !strings.HasSuffix(got, fmt.Sprintf("\n%d. a", n)) {
+		t.Errorf("numbering: %q … %q", got[:20], got[len(got)-20:])
+	}
+	nested := `<ol><li>a<ol><li>x</li><li>y</li></ol></li><p>gap</p><li>b</li><li>c</li></ol><ol><li>d</li></ol>`
+	if got, want := HTMLToText(nested), "1. a\n1. x\n2. y\ngap\n2. b\n3. c\n1. d"; got != want {
+		t.Errorf("nested lists\n got  %q\n want %q", got, want)
+	}
+}
+
+// Every line of text inside deeply nested quotes was written with one marker per level, so
+// 100 KB of HTML became 15 MB of text.
+func TestHTMLToTextQuoteDepth(t *testing.T) {
+	in := strings.Repeat("<blockquote>", 400) + strings.Repeat("a<br>", 20000)
+	got := HTMLToText(in)
+	if len(got) > 5*len(in) {
+		t.Errorf("%d bytes of HTML became %d of text", len(in), len(got))
+	}
+	first, _, _ := strings.Cut(got, "\n")
+	if want := strings.Repeat("> ", maxQuoteDepth) + "a"; first != want {
+		t.Errorf("first line %q, want %q", first, want)
+	}
+}
+
+// Each link's text was gathered from all that is inside it, so links nested through tables
+// and objects (up to the parser's depth limit) made the work grow with depth times length:
+// 1 MB took 9 seconds.
+func TestHTMLToTextNestedLinks(t *testing.T) {
+	// Each unit opens two or five elements; the parser refuses more than 512 open at once.
+	for unit, n := range map[string]int{`<a href="https://x.test">x<object>`: 250, `<a href="https://x.test">x<table><td>`: 100} {
+		in := strings.Repeat(unit, n) + strings.Repeat("word ", 200000)
+		start := time.Now()
+		got := HTMLToText(in)
+		if d := time.Since(start); d > 3*time.Second {
+			t.Errorf("%s: took %v", unit, d)
+		}
+		if !strings.Contains(got, "word word") {
+			t.Errorf("%s: text lost", unit)
+		}
+	}
+}
+
+// White space after a link's text, in many text nodes, is gathered in time linear in its
+// length, however long the address it is weighed against. The tree is parsed without the
+// budget, which would cut so many nodes under so long a link before this is reached.
+func TestLinksShowingAddressPendingSpace(t *testing.T) {
+	cost := func(n int) time.Duration {
+		in := `<a href="https://x.test/` + strings.Repeat("p", 4*n) + `">x` + strings.Repeat("<span>\u2003</span>", n) + `</a>`
+		root, err := nethtml.Parse(strings.NewReader(in))
+		if err != nil {
+			t.Fatal(err)
+		}
+		start := time.Now()
+		linksShowingAddress(root)
+		return time.Since(start)
+	}
+	cost(1 << 12)
+	small, large := cost(1<<13), cost(1<<16)
+	if large > 30*small+50*time.Millisecond {
+		t.Errorf("8 times the nodes took %v, against %v", large, small)
 	}
 }

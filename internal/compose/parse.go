@@ -1,6 +1,7 @@
 package compose
 
 import (
+	"bufio"
 	"bytes"
 	"io"
 	"mime"
@@ -10,6 +11,7 @@ import (
 	"github.com/emersion/go-message"
 	_ "github.com/emersion/go-message/charset"
 	gomail "github.com/emersion/go-message/mail"
+	"github.com/emersion/go-message/textproto"
 
 	"github.com/kspears/postbox/internal/render"
 )
@@ -35,25 +37,7 @@ func Parse(raw []byte, folder string, uid uint32) (*Original, error) {
 	if err != nil && !message.IsUnknownCharset(err) && !message.IsUnknownEncoding(err) {
 		return nil, err
 	}
-	h := gomail.Header{Header: entity.Header}
-	o := &Original{
-		From:    people(h, "From"),
-		ReplyTo: people(h, "Reply-To"),
-		To:      people(h, "To"),
-		Cc:      people(h, "Cc"),
-		Bcc:     people(h, "Bcc"),
-	}
-	o.Subject, _ = h.Subject()
-	o.Date = h.Get("Date")
-	o.MessageID, _ = h.MessageID()
-	if ids, _ := h.MsgIDList("In-Reply-To"); len(ids) > 0 {
-		o.InReplyTo = ids[0]
-	}
-	o.References, _ = h.MsgIDList("References")
-	if len(o.References) == 0 && o.InReplyTo != "" {
-		o.References = []string{o.InReplyTo}
-	}
-
+	o := fromHeader(gomail.Header{Header: entity.Header})
 	err = entity.Walk(func(path []int, part *message.Entity, err error) error {
 		if err != nil && !message.IsUnknownCharset(err) && !message.IsUnknownEncoding(err) {
 			return nil // a broken part is skipped, not fatal
@@ -99,6 +83,37 @@ func Parse(raw []byte, folder string, uid uint32) (*Original, error) {
 		o.Text = HTMLToText(o.HTML)
 	}
 	return o, nil
+}
+
+// ParseHeader reads a message's header alone, as a reply needs it: everything Parse gives but
+// the text and attachments.
+func ParseHeader(header []byte) (*Original, error) {
+	h, err := textproto.ReadHeader(bufio.NewReader(bytes.NewReader(header)))
+	if err != nil {
+		return nil, err
+	}
+	return fromHeader(gomail.Header{Header: message.Header{Header: h}}), nil
+}
+
+func fromHeader(h gomail.Header) *Original {
+	o := &Original{
+		From:    people(h, "From"),
+		ReplyTo: people(h, "Reply-To"),
+		To:      people(h, "To"),
+		Cc:      people(h, "Cc"),
+		Bcc:     people(h, "Bcc"),
+	}
+	o.Subject, _ = h.Subject()
+	o.Date = h.Get("Date")
+	o.MessageID, _ = h.MessageID()
+	if ids, _ := h.MsgIDList("In-Reply-To"); len(ids) > 0 {
+		o.InReplyTo = ids[0]
+	}
+	o.References, _ = h.MsgIDList("References")
+	if len(o.References) == 0 && o.InReplyTo != "" {
+		o.References = []string{o.InReplyTo}
+	}
+	return o
 }
 
 // partName is the IMAP part number for a go-message walk path, which counts from 0 where IMAP

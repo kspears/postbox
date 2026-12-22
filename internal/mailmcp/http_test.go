@@ -1,8 +1,11 @@
 package mailmcp
 
 import (
+	"bytes"
 	"crypto/tls"
+	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -10,6 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/kspears/postbox/internal/clock"
 	pbmail "github.com/kspears/postbox/internal/mail"
@@ -218,5 +222,66 @@ func TestSignInPreparesTheFolder(t *testing.T) {
 		if got := seen(); !slices.Equal(got, tt.want) {
 			t.Errorf("%s: %q, want %q (once, not again at the second sign-in)", tt.name, got, tt.want)
 		}
+	}
+}
+
+// A refusal closes its connection, a wrong password's included; a signed-in request keeps it.
+func TestRefusalCloses(t *testing.T) {
+	srv, _ := testHandler(t)
+	for auth, wantClose := range map[string]bool{"": true, "Bearer aaaa-bbbb-cccc-dddd": true, "Bearer " + goodPW: false} {
+		req, _ := http.NewRequest(http.MethodPost, srv.URL+"/mcp/a@example.test", strings.NewReader(initialize))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		if auth != "" {
+			req.Header.Set("Authorization", auth)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+		if resp.Close != wantClose {
+			t.Errorf("%q: %d, close %v", auth, resp.StatusCode, resp.Close)
+		}
+	}
+}
+
+// A signed-in client that stops reading a large answer holds its mailbox's place only until the
+// answer's write deadline, not until it disconnects.
+func TestStalledAnswerFreesItsPlace(t *testing.T) {
+	defer func(d time.Duration) { answerWriteTimeout = d }(answerWriteTimeout)
+	answerWriteTimeout = time.Second
+	srv, _ := testHandler(t)
+	h := srv.Config.Handler.(*Handler)
+	big := bytes.Repeat([]byte("x"), 64<<20)
+	h.mcp = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Write(big)
+	})
+	conn, err := net.Dial("tcp", srv.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	fmt.Fprintf(conn, "POST /mcp/a@example.test HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer %s\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s", goodPW, len(initialize), initialize)
+	busy := func() bool {
+		h.inFlight.mu.Lock()
+		defer h.inFlight.mu.Unlock()
+		return h.inFlight.n["a@example.test"] > 0
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for !busy() {
+		if time.Now().After(deadline) {
+			t.Fatal("the request was never counted")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	start := time.Now()
+	for busy() {
+		if time.Since(start) > 4*time.Second {
+			t.Fatal("the stalled answer still holds its place after 4 s")
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }

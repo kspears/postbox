@@ -22,13 +22,19 @@ import (
 // and opacity are not but hide what is inside. Inside @media for a screen, however deep, only
 // declarations that hide count: its conditions are not read, so a rule there can hide more
 // from Claude than a person sees, never show Claude what a person does not.
-func VisibleText(html, sheet string) string {
-	root, err := nethtml.Parse(strings.NewReader(html))
+//
+// cut reports that the text is not all of it: html passed the work budget (see budget) or its
+// text passed textLimit, and is converted up to where it passed it, or the parser refused it,
+// nested over 512 deep, and the text is empty. The caller marks it.
+func VisibleText(html, sheet string) (text string, cut bool) {
+	root, cut, err := parseBudgeted(html)
 	if err != nil {
-		return ""
+		return "", true
 	}
-	prune(root, indexSheet(sheet), false, false)
-	return treeToText(root)
+	p := pruner{rules: indexSheet(sheet), seen: map[styleKey][nProps]effect{}}
+	p.prune(root, false, false)
+	text, full := treeToText(root, textLimit(html))
+	return text, cut || full
 }
 
 // The properties that hide, as indexes.
@@ -40,19 +46,28 @@ const (
 	nProps
 )
 
-// decl is a declaration of a property that hides: its index, and its value, lowercased; for a
-// font shorthand, the size alone.
+// decl is a declaration of a property that hides: its index, and what its value does.
 type decl struct {
 	prop      int
-	value     string
+	effect    effect
 	important bool
+}
+
+// effect is what a declaration's value does, decided once when it is read: a value can be as
+// long as its sender likes, and an element must not cost a reading of it.
+type effect struct {
+	set bool // the value is not empty
+	// hides: display:none, visibility hidden or collapse, a zero font size, opacity under 0.1.
+	hides bool
+	// relative: a font size that scales the inherited one.
+	relative bool
 }
 
 // winner is the last value of one property, normal or !important, that a selector's rules
 // give: rank is its rule's place in the cascade order, 0 when there is none.
 type winner struct {
-	rank  int
-	value string
+	rank   int
+	effect effect
 }
 
 // selectorStyle holds a selector's winners, by property and importance.
@@ -105,7 +120,7 @@ func indexSheet(sheet string) ruleIndex {
 			rule = [nProps][2]*decl{}
 			blocks = append(blocks, block{open, top.media})
 		case css.DeclarationGrammar:
-			if d, ok := declaration(data, p.Values()); ok && (!top.media || hides(d)) {
+			if d, ok := declaration(data, p.Values()); ok && (!top.media || d.effect.hides) {
 				rule[d.prop][boolIndex(d.important)] = &d
 			}
 		case css.EndRulesetGrammar, css.EndAtRuleGrammar:
@@ -145,7 +160,7 @@ func file(idx ruleIndex, selectors []string, rule [nProps][2]*decl, position int
 		for prop := range rule {
 			for imp, d := range rule[prop] {
 				if d != nil {
-					st[prop][imp] = winner{specificity<<40 | position, d.value}
+					st[prop][imp] = winner{specificity<<40 | position, d.effect}
 				}
 			}
 		}
@@ -173,18 +188,20 @@ func forScreen(list string) bool {
 	return false
 }
 
-// hides reports whether a declaration's value hides.
-func hides(d decl) bool {
-	switch d.prop {
+// effectOf decides what value, lowercased, does for property prop.
+func effectOf(prop int, value string) effect {
+	e := effect{set: value != ""}
+	switch prop {
 	case display:
-		return d.value == "none"
+		e.hides = value == "none"
 	case visibility:
-		return d.value == "hidden" || d.value == "collapse"
+		e.hides = value == "hidden" || value == "collapse"
 	case fontSize:
-		return zeroSize(d.value)
+		e.hides, e.relative = zeroSize(value), relativeSize(value)
 	default:
-		return faint(d.value)
+		e.hides = faint(value)
 	}
+	return e
 }
 
 func tokenText(tokens []css.Token) string {
@@ -201,25 +218,28 @@ var importantSuffix = regexp.MustCompile(`!\s*important$`)
 // declaration reads a declaration of a property that hides; ok is false for any other, and
 // for a font shorthand with no size.
 func declaration(property []byte, values []css.Token) (d decl, ok bool) {
-	d.value = strings.ToLower(strings.TrimSpace(tokenText(values)))
-	if loc := importantSuffix.FindStringIndex(d.value); loc != nil {
-		d.value, d.important = strings.TrimSpace(d.value[:loc[0]]), true
-	}
 	switch strings.ToLower(string(property)) {
 	case "display":
 		d.prop = display
 	case "visibility":
 		d.prop = visibility
-	case "font-size":
+	case "font-size", "font":
 		d.prop = fontSize
-	case "font":
-		d.prop, d.value = fontSize, shorthandSize(d.value)
-		return d, d.value != ""
 	case "opacity":
 		d.prop = opacity
 	default:
 		return d, false
 	}
+	value := strings.ToLower(strings.TrimSpace(tokenText(values)))
+	if loc := importantSuffix.FindStringIndex(value); loc != nil {
+		value, d.important = strings.TrimSpace(value[:loc[0]]), true
+	}
+	if strings.EqualFold(string(property), "font") {
+		if value = shorthandSize(value); value == "" {
+			return d, false
+		}
+	}
+	d.effect = effectOf(d.prop, value)
 	return d, true
 }
 
@@ -250,9 +270,9 @@ func boolIndex(b bool) int {
 	return 0
 }
 
-// style is what the cascade gives n for the three properties that hide, by index; empty when
+// style is what the cascade gives n for the properties that hide, by index; not set when
 // nothing sets one.
-func style(n *nethtml.Node, idx ruleIndex) [nProps]string {
+func style(n *nethtml.Node, idx ruleIndex) [nProps]effect {
 	var best selectorStyle
 	consider := func(key string) {
 		st := idx[key]
@@ -280,25 +300,46 @@ func style(n *nethtml.Node, idx ruleIndex) [nProps]string {
 	if s := attr(n, "style"); s != "" {
 		inline = inlineDecls(s)
 	}
-	var c [nProps]string
+	var c [nProps]effect
 	for imp := range 2 {
 		for prop, w := range best {
 			if w[imp].rank > 0 {
-				c[prop] = w[imp].value
+				c[prop] = w[imp].effect
 			}
 		}
 		for _, d := range inline {
 			if boolIndex(d.important) == imp {
-				c[d.prop] = d.value
+				c[d.prop] = d.effect
 			}
 		}
 	}
 	return c
 }
 
+// styleKey is what decides an element's style: its tag, id, class and style attribute.
+type styleKey struct{ tag, id, class, style string }
+
+// pruner removes what a person would not see, deciding each style once: the parser copies an
+// element left open into every block after it, so thousands of elements can share one long
+// style or class.
+type pruner struct {
+	rules ruleIndex
+	seen  map[styleKey][nProps]effect
+}
+
+func (p *pruner) style(n *nethtml.Node) [nProps]effect {
+	k := styleKey{n.Data, attr(n, "id"), attr(n, "class"), attr(n, "style")}
+	st, ok := p.seen[k]
+	if !ok {
+		st = style(n, p.rules)
+		p.seen[k] = st
+	}
+	return st
+}
+
 // prune removes what a person would not see. hidden and zero are the inherited visibility
 // and font size.
-func prune(n *nethtml.Node, rules ruleIndex, hidden, zero bool) {
+func (p *pruner) prune(n *nethtml.Node, hidden, zero bool) {
 	for c := n.FirstChild; c != nil; {
 		next := c.NextSibling
 		switch c.Type {
@@ -307,19 +348,21 @@ func prune(n *nethtml.Node, rules ruleIndex, hidden, zero bool) {
 				n.RemoveChild(c)
 			}
 		case nethtml.ElementNode, nethtml.DocumentNode:
-			st := style(c, rules)
-			if st[display] == "none" || faint(st[opacity]) {
+			st := p.style(c)
+			// rp is hidden by a browser's own style sheet. Of the other elements that sheet
+			// hides, dialog and datalist are not let through the sanitiser.
+			if st[display].hides || st[opacity].hides || c.Type == nethtml.ElementNode && c.Data == "rp" {
 				n.RemoveChild(c)
 				break
 			}
 			h, z := hidden, zero
-			if v := st[visibility]; v != "" {
-				h = v == "hidden" || v == "collapse"
+			if v := st[visibility]; v.set {
+				h = v.hides
 			}
-			if size := st[fontSize]; size != "" {
-				z = zeroSize(size) || zero && relativeSize(size)
+			if size := st[fontSize]; size.set {
+				z = size.hides || zero && size.relative
 			}
-			prune(c, rules, h, z)
+			p.prune(c, h, z)
 		}
 		c = next
 	}

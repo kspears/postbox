@@ -20,7 +20,7 @@ func TestBodyTextDropsHiddenText(t *testing.T) {
 	html := `<html><head><style>.x{display:none}</style></head><body>
 <p>Visible words</p><p hidden>attribute hidden</p><p class="x">sheet hidden</p>
 <p style="display:none">inline hidden</p><script>alert(1)</script></body></html>`
-	got := bodyText(html, true)
+	got, _, _ := bodyText(html, true)
 	if !strings.Contains(got, "Visible words") {
 		t.Errorf("visible text missing: %q", got)
 	}
@@ -68,6 +68,21 @@ func TestKept(t *testing.T) {
 	for _, tt := range tests {
 		if got := isKept(tt.folder, tt.flags); got != tt.want {
 			t.Errorf("%s %v: %v", tt.folder, tt.flags, got)
+		}
+	}
+}
+
+// Elements a browser's own style sheet hides: rp is let through by the sanitiser and dropped;
+// dialog and datalist are not let through, so their text is shown in Postbox's reader as plain
+// text, and is read as shown.
+func TestBrowserHiddenElements(t *testing.T) {
+	for doc, want := range map[string]string{
+		`<p>Hello<ruby><rp>RP TEXT</rp></ruby></p>`: "Hello",
+		`<p>Hello</p><dialog>Shown</dialog>`:        "Hello\nShown",
+		`<p>Hello</p><datalist>Shown</datalist>`:    "Hello\nShown",
+	} {
+		if got, _, _ := bodyText(doc, true); got != want {
+			t.Errorf("%s: %q, want %q", doc, got, want)
 		}
 	}
 }

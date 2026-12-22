@@ -11,7 +11,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/emersion/go-imap/v2"
-	"github.com/emersion/go-imap/v2/imapclient"
 	nethtml "golang.org/x/net/html"
 
 	"github.com/kspears/postbox/internal/render"
@@ -23,35 +22,61 @@ const (
 	// text. One size for every part keeps one FETCH per part path; a short plain part sends
 	// only what it has.
 	snippetFetch = 32 << 10
-	snippetRunes = 160 // longest snippet shown
+	snippetRunes = 160 // longest snippet shown, unless the pool sets SnippetLength
 )
 
-// snippets returns the start of each message's text, keyed by UID. Messages without a text
-// part get none.
-func (c *Conn) snippets(msgs []*imapclient.FetchMessageBuffer) (map[imap.UID]string, error) {
+// textAt is where a message's text part is, and what reading it needs: what textPart picks,
+// without the rest of the structure, which can hold the envelopes of attached messages.
+type textAt struct {
+	uid  imap.UID
+	path []int
+	part *imap.BodyStructureSinglePart // its type, encoding and parameters only
+}
+
+// textOf is textAt for the message uid of structure bs, and false when it has no text part.
+func textOf(uid imap.UID, bs imap.BodyStructure) (textAt, bool) {
+	path, part := textPart(bs)
+	if part == nil {
+		return textAt{}, false
+	}
+	return textAt{uid, path, &imap.BodyStructureSinglePart{
+		Type: part.Type, Subtype: part.Subtype, Params: part.Params, Encoding: part.Encoding,
+	}}, true
+}
+
+// snippetText is the start of a message's text, and whether more of it followed.
+type snippetText struct {
+	text string
+	cut  bool
+}
+
+// snippets returns the start of each message's text, keyed by UID.
+func (c *Conn) snippets(texts []textAt) (map[imap.UID]snippetText, error) {
 	type want struct {
 		part    *imap.BodyStructureSinglePart
 		section *imap.FetchItemBodySection
 	}
 	wanted := map[imap.UID]want{}
 	sections := map[string]*imap.FetchItemBodySection{}
-	for _, m := range msgs {
-		path, part := textPart(m.BodyStructure)
-		if part == nil {
-			continue
-		}
+	for _, m := range texts {
 		// One section per part path, shared by every message whose text sits at that path.
-		key := fmt.Sprint(path)
+		key := fmt.Sprint(m.path)
 		s := sections[key]
 		if s == nil {
-			s = section(path, snippetFetch)
+			s = section(m.path, snippetFetch)
 			sections[key] = s
 		}
-		wanted[m.UID] = want{part: part, section: s}
+		wanted[m.uid] = want{part: m.part, section: s}
 	}
-	out := map[imap.UID]string{}
+	out := map[imap.UID]snippetText{}
 	if len(wanted) == 0 {
 		return out, nil
+	}
+	// A pool that sets SnippetLength reads a snippet's cut from the flag; webmail reads it
+	// from the "…" a snippet cut by length ends in.
+	runes, marked := snippetRunes, true
+	if c.pool != nil {
+		runes, marked = c.pool.snippetLength(), c.pool.SnippetLength == 0
 	}
 
 	// One FETCH per distinct section, so no message is asked for a part it does not have. They
@@ -69,7 +94,9 @@ func (c *Conn) snippets(msgs []*imapclient.FetchMessageBuffer) (map[imap.UID]str
 			return nil, err
 		}
 		for _, b := range bufs {
-			out[b.UID] = snippet(b.FindBodySection(s), wanted[b.UID].part)
+			raw := b.FindBodySection(s)
+			text, cut := snippet(raw, wanted[b.UID].part, runes, marked)
+			out[b.UID] = snippetText{text, cut}
 		}
 	}
 	return out, nil
@@ -115,15 +142,15 @@ var quotedLines = regexp.MustCompile(`(?m)^\s*>.*$`)
 
 // htmlText reduces the start of an HTML document to its text, leaving out the elements whose
 // text is never content (render.NotContent), and stops once it has more than a snippet's
-// worth. The tokenizer follows a browser's rules for comments (Outlook's conditional ones hold
+// worth, runes characters. The tokenizer follows a browser's rules for comments (Outlook's conditional ones hold
 // text such as "96"), raw-text elements and quoted attributes, and drops a tag or comment the
 // fetch cut off. Text hidden by CSS stays: a sender's hidden preheader is meant as the preview.
-func htmlText(doc string) string {
+func htmlText(doc string, runes int) string {
 	z := nethtml.NewTokenizer(strings.NewReader(doc))
 	var b strings.Builder
 	var open []string // the non-content elements around the current token, innermost last
 	shown := 0
-	for shown <= snippetRunes {
+	for shown <= runes {
 		tt := z.Next()
 		switch tt {
 		case nethtml.ErrorToken:
@@ -190,10 +217,16 @@ func invisible(word string) bool {
 
 func invisibleRune(r rune) bool { return unicode.Is(unicode.Cf, r) || r == '\u034f' }
 
-// snippet turns the first bytes of a body part into a line of plain text.
-func snippet(raw []byte, part *imap.BodyStructureSinglePart) string {
+// snippet turns the first bytes of a body part into a line of plain text, at most runes
+// characters, and reports whether more of the text followed: it was cut at runes, the fetch
+// stopped before the part ended, or decoding failed part-way. With marked, a text cut at runes
+// ends in "…", as webmail shows it.
+func snippet(raw []byte, part *imap.BodyStructureSinglePart, runes int, marked bool) (string, bool) {
+	more := len(raw) >= snippetFetch
 	// The fetch stops part-way, possibly inside a base64 quantum or a "=XX" escape: trim to
-	// what decodes, then decode as a whole body would be.
+	// what decodes, then decode as a whole body would be. Data trimmed is a fault the decoder
+	// would have met; a soft line break's "=" is not data.
+	trimmed := false
 	switch strings.ToLower(part.Encoding) {
 	case "base64":
 		raw = bytes.Map(func(r rune) rune {
@@ -202,31 +235,41 @@ func snippet(raw []byte, part *imap.BodyStructureSinglePart) string {
 			}
 			return r
 		}, raw)
-		raw = raw[:len(raw)/4*4]
+		n := len(raw) / 4 * 4
+		trimmed = len(bytes.Trim(raw[n:], "=")) > 0
+		raw = raw[:n]
 	case "quoted-printable":
 		if i := bytes.LastIndexByte(raw, '='); i >= 0 && len(raw)-i < 3 {
+			trimmed = len(bytes.TrimSpace(raw[i+1:])) > 0
 			raw = raw[:i]
 		}
 	}
-	decoded, _ := io.ReadAll(textDecoder(bytes.NewReader(raw), part)) // keep what decoded
+	decoded, err := io.ReadAll(textDecoder(bytes.NewReader(raw), part)) // keep what decoded
+	more = more || err != nil || trimmed
 
 	text := string(decoded)
 	if strings.EqualFold(part.Subtype, "html") || looksLikeHTML(text) {
-		text = htmlText(text)
+		text = htmlText(text, runes)
 	} else {
+		// A read that stops in a quoted line, which goes, ends where the kept text was written.
+		last := strings.TrimRightFunc(text, unicode.IsSpace)
+		more = more && !quotedLines.MatchString(last[strings.LastIndexByte(last, '\n')+1:])
 		text = quotedLines.ReplaceAllString(text, "")
 	}
 	text = strings.ToValidUTF8(text, "")
 	// Fields splits on every Unicode space, the non-breaking one included.
 	words := slices.DeleteFunc(strings.Fields(text), invisible)
 	text = strings.Join(words, " ")
-	if utf8.RuneCountInString(text) > snippetRunes {
+	if utf8.RuneCountInString(text) > runes {
 		cut := 0
-		for range snippetRunes {
+		for range runes {
 			_, size := utf8.DecodeRuneInString(text[cut:])
 			cut += size
 		}
-		text = strings.TrimSpace(text[:cut]) + "…"
+		text, more = strings.TrimSpace(text[:cut]), true
+		if marked {
+			text += "…"
+		}
 	}
-	return text
+	return text, more && text != ""
 }

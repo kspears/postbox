@@ -57,7 +57,7 @@ func TestSnippet(t *testing.T) {
 		{"invalid UTF-8 removed", "ok \xff\xfe there", part("plain", "8bit", "utf-8"), "ok there"},
 	}
 	for _, tt := range tests {
-		if got := snippet([]byte(tt.raw), tt.part); got != tt.want {
+		if got, _ := snippet([]byte(tt.raw), tt.part, snippetRunes, true); got != tt.want {
 			t.Errorf("%s: got %q, want %q", tt.name, got, tt.want)
 		}
 	}
@@ -78,5 +78,73 @@ func TestTextPart(t *testing.T) {
 	onlyHTML := &imap.BodyStructureMultiPart{Subtype: "mixed", Children: []imap.BodyStructure{attached, html}}
 	if path, p := textPart(onlyHTML); p != html || len(path) != 1 || path[0] != 2 {
 		t.Errorf("html with a text attachment: %v %v", path, p)
+	}
+}
+
+// A pool may ask for longer snippets, for a program that cuts them again after reading the
+// rest of what it needs. It learns whether more text followed from a flag, never from the text:
+// cut at the length, a fetch that stopped before the part ended, or a part that failed to
+// decode part-way. Webmail's snippet is unchanged.
+func TestSnippetLength(t *testing.T) {
+	plain := part("plain", "7bit", "utf-8")
+	long := strings.Repeat("word ", 100)
+	if got, cut := snippet([]byte(long), plain, 320, false); got != strings.TrimSpace(long[:320]) || !cut {
+		t.Errorf("320: %q, cut %v", got, cut)
+	}
+	if got, cut := snippet([]byte(long), plain, snippetRunes, true); got != strings.TrimSpace(long[:snippetRunes])+"…" || !cut {
+		t.Errorf("webmail long: %q, cut %v", got, cut)
+	}
+	full := "Your code is" + strings.Repeat(" ", snippetFetch)
+	if got, cut := snippet([]byte(full), plain, 320, false); got != "Your code is" || !cut {
+		t.Errorf("fetch cut: %q, cut %v", got, cut)
+	}
+	// A whole message that ends in "…" is not cut.
+	for _, whole := range []string{"Thanks, talk soon…", "Short and complete.", "Done [" + CutMark + "]"} {
+		if got, cut := snippet([]byte(whole), plain, 320, false); got != whole || cut {
+			t.Errorf("whole %q: %q, cut %v", whole, got, cut)
+		}
+		if got, _ := snippet([]byte(whole), plain, snippetRunes, true); got != whole {
+			t.Errorf("webmail %q: %q", whole, got)
+		}
+	}
+	// A transfer encoding damaged part-way ends the text at the fault, which is cut there.
+	b64 := part("plain", "base64", "utf-8")
+	damaged := base64.StdEncoding.EncodeToString([]byte("482913\nis y")) + "!!!!" + base64.StdEncoding.EncodeToString([]byte("our Example verification code."))
+	if got, cut := snippet([]byte(damaged), b64, 320, false); !cut || !strings.HasPrefix(got, "482913") || strings.Contains(got, "verification") {
+		t.Errorf("damaged: %q, cut %v", got, cut)
+	}
+	// Bytes trimmed before decoding, an incomplete base64 quantum or "=X" escape, are a fault.
+	whole64 := base64.StdEncoding.EncodeToString([]byte("Ref 482913 is"))
+	if got, cut := snippet([]byte(whole64+"eW"), b64, 320, false); !cut || got != "Ref 482913 is" {
+		t.Errorf("base64 trimmed: %q, cut %v", got, cut)
+	}
+	qp := part("plain", "quoted-printable", "utf-8")
+	if got, cut := snippet([]byte("Ref 482913 is =4"), qp, 320, false); !cut || got != "Ref 482913 is" {
+		t.Errorf("qp trimmed: %q, cut %v", got, cut)
+	}
+	for _, whole := range [][]byte{[]byte(whole64[:16] + "\r\n" + whole64[16:] + "\r\n"), []byte("Ref 482913 is=\r\n"), []byte("Ref 482913 is=")} {
+		enc := b64
+		if whole[0] == 'R' {
+			enc = qp
+		}
+		if got, cut := snippet(whole, enc, 320, false); cut || got != "Ref 482913 is" {
+			t.Errorf("whole %q: %q, cut %v", whole, got, cut)
+		}
+	}
+	// A read that stops inside a dropped quote ends where the kept text was written.
+	inQuote := "See you at 3.\n> " + strings.Repeat("old words ", snippetFetch/10)
+	if got, cut := snippet([]byte(inQuote), plain, 320, false); got != "See you at 3." || cut {
+		t.Errorf("stopped in a quote: %q, cut %v", got, cut)
+	}
+	if got, cut := snippet([]byte(inQuote+"\nYour code"), plain, 320, false); got != "See you at 3. Your code" || !cut {
+		t.Errorf("stopped after a quote: %q, cut %v", got, cut)
+	}
+	s := newHeaderServer(t, nil)
+	if s.pool.snippetLength() != snippetRunes {
+		t.Errorf("default %d", s.pool.snippetLength())
+	}
+	s.pool.SnippetLength = 320
+	if s.pool.snippetLength() != 320 {
+		t.Errorf("set %d", s.pool.snippetLength())
 	}
 }

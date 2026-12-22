@@ -121,7 +121,10 @@ an operator who deploys the container and runs its CLI.
 - The message list groups the messages of the open folder into conversations by thread.
 - A row shows the participants' names, the subject, the start of the latest message, its date,
   the number of messages when more than one, and markers for unread, flagged, and attachments.
-  Rows are ordered by the date of the latest message, newest first.
+  Rows are ordered by the date of the latest message, newest first. In a conversation of more
+  than 101 messages, the participants and the attachment marker come from its oldest message
+  and its newest 100 by arrival; the count, unread and flagged markers and the date from every
+  message.
 - Opening a conversation shows the thread's messages from the open folder together with the
   user's own replies from Sent, oldest first. Messages of the same thread filed in other
   folders are not joined in v1.
@@ -628,6 +631,7 @@ performance panel, median of five tries.
 | Embedded images of a forwarded message | Attached as files | The forward quotes the original's text, which does not show them | agent default |
 | Identity chosen for a reply | The one in the original's To, then Cc, then the login address | The address the mail was sent to is the one to answer from | agent default |
 | A paragraph in the plain-text part of rich mail | One line | The editor makes a paragraph per press of Enter | agent default |
+| Plain-text part of rich mail past the work budget | Made under the same budget as any HTML read as text: past it the part ends in "[The rest of this message is too complex to show as text.]", and the HTML part goes whole | A forward carries a stranger's HTML, and making text from it unbounded costs memory and time without limit | agent default |
 | Where Settings lives | A dialog from the account menu | Settings are few; no page of their own is needed | agent default |
 | HTML part of a plain-text message | Made from the text: escaped, line breaks kept, links and quoted lines marked | Every message goes out with both parts, as criterion 21 asks, before the rich-text editor exists | agent default |
 | Reply to one's own message | Goes to the original recipients, or back to oneself when there were none | Matches other mail clients | agent default |
@@ -692,6 +696,18 @@ performance panel, median of five tries.
 3. The size of the fixture mailbox used by the integration suite, and whether any speed
    criterion is automated against it. Owner: whoever writes the plan, confirmed by Kevin.
 4. Whether the name "Postbox" stays for a public release. Owner: Kevin.
+5. Known gap: webmail's quote of an HTML message in Reply and Forward, and the text part of
+   rich mail, are bounded only by `compose`'s work budget, which cuts the costly shapes found
+   so far but is not a proof that parsing is bounded: an input the budget counts too low can
+   take webmail's memory and time. The mail MCP server converts in a child process with its
+   own limits; webmail has no such process. Kevin chose on 2026-12-18 to give webmail its own
+   conversion process in a follow-up change.
+6. A conversation drops a reply from Sent whose `Message-ID` a message of the open folder
+   already has, so a copy the user filed there is not shown twice. A sender who received the
+   user's reply knows its `Message-ID` and can send a message carrying it: the real reply then
+   disappears from the conversation and the sender's message stands in its place. The mail MCP
+   server keeps both; webmail keeps the present rule. Owner: Kevin, to decide whether webmail
+   should keep both too.
 
 ## Existing code touched
 

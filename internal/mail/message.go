@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"mime/quotedprintable"
 	"slices"
 	"strings"
@@ -50,8 +51,16 @@ type Message struct {
 	HasBody     bool         `json:"hasBody"`
 	Attachments []Attachment `json:"attachments"`
 	// Flags holds the message's flags and keywords, for the mail MCP server.
-	Flags     []imap.Flag `json:"-"`
-	messageID string
+	Flags []imap.Flag `json:"-"`
+	// FromLeft, ToLeft and CcLeft count the people the pool's PeopleLimit left out of From, To
+	// and Cc, for the mail MCP server.
+	FromLeft, ToLeft, CcLeft int `json:"-"`
+	// Unreadable marks a message the server refused to give the header fields and structure
+	// of: it is shown with none, for the mail MCP server to say so.
+	Unreadable bool `json:"-"`
+	// SubjectCut says the header limit cut Subject, for the mail MCP server.
+	SubjectCut bool `json:"-"`
+	messageID  string
 }
 
 // layout is what a message's structure says to show.
@@ -160,71 +169,140 @@ func section(path []int, size int64) *imap.FetchItemBodySection {
 	return s
 }
 
+// maxConversationReplies bounds the account's own replies a limited Conversation reads from
+// Sent: as many as the folder's messages it keeps, so each kept message could have one.
+const maxConversationReplies = 100
+
 // Conversation returns the messages of the conversation in folder that contains id, oldest
-// first, joined by the account's own replies from sent (the Sent folder's name, or "").
-func (c *Conn) Conversation(folder string, id imap.UID, sent string) ([]Message, error) {
+// first, joined by the account's own replies from sent (the Sent folder's name, or ""). With a
+// limit, it keeps the folder's newest limit messages by arrival and says how many older ones
+// it left out: one fetch reads the arrival of every message of the thread, and only the kept
+// ones have their headers and structure read. Replies from sent are searched for every kept
+// message and come in addition, the maxConversationReplies with the highest UIDs (the last put
+// in Sent), picked from the confirmed hits (see answering) before any is read; any others are
+// left out uncounted. A reply with the Message-ID of a folder's message is kept beside it.
+func (c *Conn) Conversation(folder string, id imap.UID, sent string, limit int) (msgs []Message, left int, err error) {
 	if _, err := c.Client.Select(folder, nil).Wait(); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	threads, err := c.threads()
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	i := slices.IndexFunc(threads, func(t []imap.UID) bool { return slices.Contains(t, id) })
 	if i < 0 {
-		return nil, ErrNotFound
+		return nil, 0, ErrNotFound
 	}
-	msgs, err := c.messages(folder, threads[i])
+	uids := threads[i]
+	if limit > 0 && len(uids) > limit {
+		if uids, left, err = c.newest(uids, limit); err != nil {
+			return nil, 0, err
+		}
+	}
+	msgs, err = c.messages(folder, uids)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 
 	if sent != "" && sent != folder && len(msgs) > 0 {
-		replies, err := c.repliesIn(sent, msgs)
-		if err != nil {
-			return nil, err
+		most := 0
+		if limit > 0 {
+			most = maxConversationReplies
 		}
+		replies, err := c.repliesIn(sent, msgs, most)
+		if err != nil {
+			return nil, 0, err
+		}
+		// Webmail drops a reply whose Message-ID a message of the folder already has, a copy of
+		// it filed there. A limited read keeps both: a sender who received the reply knows its
+		// Message-ID and could otherwise put a forgery in its place.
 		for _, r := range replies {
-			if !slices.ContainsFunc(msgs, func(m Message) bool { return m.messageID != "" && m.messageID == r.messageID }) {
+			if limit > 0 || !slices.ContainsFunc(msgs, func(m Message) bool { return m.messageID != "" && m.messageID == r.messageID }) {
 				msgs = append(msgs, r)
 			}
 		}
 	}
 	slices.SortStableFunc(msgs, func(a, b Message) int { return a.Date.Compare(b.Date) })
-	return msgs, nil
+	return msgs, left, nil
 }
 
-// messages fetches the headers and structure of uids in the open folder.
+// newest returns the limit of uids, in the open folder, that arrived last, and how many of
+// the rest are still there.
+func (c *Conn) newest(uids []imap.UID, limit int) ([]imap.UID, int, error) {
+	type arrival struct {
+		uid     imap.UID
+		arrived time.Time
+	}
+	var all []arrival
+	for chunk := range slices.Chunk(slices.Compact(slices.Sorted(slices.Values(uids))), stampChunk) {
+		bufs, err := c.Fetch(imap.UIDSetNum(chunk...), &imap.FetchOptions{UID: true, InternalDate: true}).Collect()
+		if err != nil {
+			return nil, 0, err
+		}
+		for _, b := range bufs {
+			all = append(all, arrival{b.UID, b.InternalDate})
+		}
+	}
+	slices.SortFunc(all, func(a, b arrival) int {
+		return cmp.Or(a.arrived.Compare(b.arrived), cmp.Compare(a.uid, b.uid))
+	})
+	left := max(0, len(all)-limit)
+	out := make([]imap.UID, 0, limit)
+	for _, a := range all[left:] {
+		out = append(out, a.uid)
+	}
+	return out, left, nil
+}
+
+// messages fetches the headers and structure of uids in the open folder, in batches (see
+// headlines), in the order of their UIDs.
 func (c *Conn) messages(folder string, uids []imap.UID) ([]Message, error) {
-	bufs, err := c.Fetch(imap.UIDSetNum(uids...), &imap.FetchOptions{
-		UID: true, Flags: true, Envelope: true, InternalDate: true,
-		BodyStructure: &imap.FetchItemBodyStructure{Extended: true},
-	}).Collect()
+	stamps, err := c.stamps(uids, true)
 	if err != nil {
 		return nil, err
 	}
-	msgs := make([]Message, 0, len(bufs))
-	for _, b := range bufs {
-		l := plan(b.BodyStructure)
+	order := make([]imap.UID, 0, len(stamps))
+	for uid := range stamps {
+		order = append(order, uid)
+	}
+	slices.Sort(order)
+	msgs := make([]Message, 0, len(order))
+	err = c.headlines(order, stamps, true, func(h headline) {
+		s := stamps[h.uid]
+		l := plan(h.structure)
 		m := Message{
-			Folder: folder, UID: b.UID, Date: b.InternalDate,
-			Unread:      !slices.Contains(b.Flags, imap.FlagSeen),
-			Flagged:     slices.Contains(b.Flags, imap.FlagFlagged),
+			Folder: folder, UID: h.uid, Date: s.arrived,
+			Unread:      !slices.Contains(s.flags, imap.FlagSeen),
+			Flagged:     slices.Contains(s.flags, imap.FlagFlagged),
 			HasBody:     l.bodyPart != nil,
 			Attachments: l.attachments,
-			Flags:       b.Flags,
-			From:        []Person{}, To: []Person{}, Cc: []Person{},
+			Flags:       s.flags,
+			From:        cutList(people(h.from), h.fromCut),
+			To:          cutList(people(h.to), h.toCut),
+			Cc:          cutList(people(h.cc), h.ccCut),
+			FromLeft:    h.fromLeft, ToLeft: h.toLeft, CcLeft: h.ccLeft,
+			Unreadable: h.unreadable,
+			Subject:    h.subject,
+			SubjectCut: h.subjectCut,
+			messageID:  h.messageID,
 		}
-		if e := b.Envelope; e != nil {
-			m.From, m.To, m.Cc = people(e.From), people(e.To), people(e.Cc)
-			m.Subject, m.messageID = e.Subject, e.MessageID
-			if !e.Date.IsZero() {
-				m.Date = e.Date
-			}
+		if !h.date.IsZero() {
+			m.Date = h.date
 		}
 		msgs = append(msgs, m)
+	})
+	if err != nil {
+		return nil, err
 	}
 	return msgs, nil
+}
+
+// cutList ends a list that a limit cut short in a person named CutMark.
+func cutList(ps []Person, cut bool) []Person {
+	if cut {
+		return append(ps, Person{Name: CutMark})
+	}
+	return ps
 }
 
 func people(addrs []imap.Address) []Person {
@@ -254,37 +332,33 @@ func anyHeader(fields, values []string) *imap.SearchCriteria {
 	return criteria
 }
 
-// repliesIn finds, in the Sent folder, messages that answer any message of the conversation.
-func (c *Conn) repliesIn(sent string, msgs []Message) ([]Message, error) {
+// repliesIn finds, in the Sent folder, messages whose In-Reply-To or References name a message
+// of the conversation exactly (see answering). With most above 0, for a limited read, it looks
+// for replies to every message given and reads only the most of them put in Sent last, by UID.
+// With most 0, as webmail reads, it looks for replies to the newest twenty.
+func (c *Conn) repliesIn(sent string, msgs []Message, most int) ([]Message, error) {
 	var ids []string
 	for _, m := range msgs {
-		if m.messageID != "" {
-			ids = append(ids, "<"+m.messageID+">")
+		if m.messageID != "" && len(m.messageID) <= maxMessageIDLen {
+			ids = append(ids, m.messageID)
 		}
 	}
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	// A reply names its parent in In-Reply-To and its ancestors in References. The newest
-	// twenty are enough to catch every reply in practice and keep the search small.
-	if len(ids) > 20 {
+	// A reply names its parent in In-Reply-To and its ancestors in References. For webmail the
+	// newest twenty are enough to catch every reply in practice and keep the search small.
+	if most == 0 && len(ids) > 20 {
 		ids = ids[len(ids)-20:]
 	}
-	criteria := anyHeader([]string{"In-Reply-To", "References"}, ids)
 
-	if _, err := c.Client.Select(sent, nil).Wait(); err != nil {
-		if isClientNo(err) {
-			return nil, nil // no Sent folder yet
-		}
+	found, err := c.answering(sent, ids, most, "In-Reply-To", "References")
+	if err != nil || len(found) == 0 {
 		return nil, err
 	}
-	found, err := c.UIDSearch(criteria, nil).Wait()
-	if err != nil {
-		return nil, err
-	}
-	uids := found.AllUIDs()
-	if len(uids) == 0 {
-		return nil, nil
+	uids := slices.Sorted(maps.Keys(found))
+	if most > 0 && len(uids) > most {
+		uids = uids[len(uids)-most:]
 	}
 	return c.messages(sent, uids)
 }
@@ -337,6 +411,13 @@ func (c *Conn) bodyLayout(folder string, uid imap.UID) (layout, error) {
 	if _, err := c.Client.Select(folder, nil).Wait(); err != nil {
 		return layout{}, err
 	}
+	// A structure holds the envelope of every attached message, as much as a batch of
+	// headlines may cost, so it is read under the same weight (see headerReading).
+	release, err := c.weigh(maxStructureCost)
+	if err != nil {
+		return layout{}, err
+	}
+	defer release()
 	bufs, err := c.Fetch(imap.UIDSetNum(uid), &imap.FetchOptions{UID: true, BodyStructure: &imap.FetchItemBodyStructure{Extended: true}}).Collect()
 	if err != nil {
 		return layout{}, err
@@ -349,8 +430,15 @@ func (c *Conn) bodyLayout(folder string, uid imap.UID) (layout, error) {
 
 // decodeBody decodes a fetched body part to valid UTF-8.
 func decodeBody(raw []byte, part *imap.BodyStructureSinglePart) string {
-	text, _ := io.ReadAll(textDecoder(bytes.NewReader(raw), part))
-	return strings.ToValidUTF8(string(text), "�")
+	text, _ := decodeText(raw, part)
+	return text
+}
+
+// decodeText is decodeBody reporting whether decoding stopped at a fault, so the text is what
+// came before it.
+func decodeText(raw []byte, part *imap.BodyStructureSinglePart) (string, bool) {
+	text, err := io.ReadAll(textDecoder(bytes.NewReader(raw), part))
+	return strings.ToValidUTF8(string(text), "�"), err != nil
 }
 
 // decoder undoes a part's Content-Transfer-Encoding.

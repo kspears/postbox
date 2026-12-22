@@ -152,15 +152,25 @@ func tightenEquals(v string) string {
 }
 
 // joinQuoted rejoins fields that strings.Fields split inside a quoted string.
+// It counts each field's quotes once and builds each joined field once, so the work grows with
+// the fields' length, not with its square.
 func joinQuoted(fields []string) []string {
 	var out []string
 	for i := 0; i < len(fields); i++ {
-		f := fields[i]
-		for strings.Count(f, `"`)%2 == 1 && i+1 < len(fields) {
-			i++
-			f += " " + fields[i]
+		odd := strings.Count(fields[i], `"`)%2 == 1
+		if !odd || i+1 == len(fields) {
+			out = append(out, fields[i])
+			continue
 		}
-		out = append(out, f)
+		var b strings.Builder
+		b.WriteString(fields[i])
+		for odd && i+1 < len(fields) {
+			i++
+			b.WriteByte(' ')
+			b.WriteString(fields[i])
+			odd = odd != (strings.Count(fields[i], `"`)%2 == 1)
+		}
+		out = append(out, b.String())
 	}
 	return out
 }

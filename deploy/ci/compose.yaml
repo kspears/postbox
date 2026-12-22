@@ -173,7 +173,19 @@ services:
       # Unsubscribe requests must never reach this name's addresses; dovecot stands in for the
       # mail server's public name.
       POSTBOX_MCP_OWN_NAME: dovecot
+      # The server's own heap target, under the container's limit; the conversion helper starts
+      # with an empty environment and sets its own.
+      GOMEMLIMIT: 192MiB
+    # A production container's limits, under which the body conversion helper must work.
     read_only: true
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    pids_limit: 256
+    mem_limit: 256m
+    memswap_limit: 256m
+    cpus: 0.5
+    tmpfs:
+      - /tmp:size=16m
     volumes:
       - ca:/ca:ro
 
@@ -192,7 +204,16 @@ services:
       POSTBOX_CLIENT_IP_HEADER: X-Test-Client-IP
       POSTBOX_TRUSTED_PROXY: 172.29.77.11
       POSTBOX_MCP_DAILY_LIMIT: "3"
+      GOMEMLIMIT: 192MiB
     read_only: true
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    pids_limit: 256
+    mem_limit: 256m
+    memswap_limit: 256m
+    cpus: 0.5
+    tmpfs:
+      - /tmp:size=16m
     volumes:
       - ca:/ca:ro
 
@@ -200,7 +221,7 @@ services:
   # `docker compose run --rm go go run ./cmd/mailbench check`. The mail MCP stack tests run
   # here too, from the one address postbox-mcp believes X-Test-Client-IP from.
   go:
-    image: golang:1.27.4-trixie@sha256:0265811751813d84b20ece57dc7af6c2f9832595c5e8dc3d138f05aca9f9bf28
+    image: golang:1.27.5-trixie@sha256:0927a69e8e51ee2a7c8a9eebd81faf0dc9b363f3192a7e84f8c9b41635565f3c
     profiles: [tools]
     depends_on:
       - dovecot

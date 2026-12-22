@@ -8,6 +8,7 @@ package mcpstack
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"math"
 	"net/http"
@@ -443,5 +444,174 @@ func TestPagingSurvivesMoves(t *testing.T) {
 		if n != 1 {
 			t.Errorf("%s listed %d times", subject, n)
 		}
+	}
+}
+
+// A conversation of up to 100 messages is read whole; past that, the newest 100 and the number
+// of older ones left out, each of which a read by uid still reaches with the uids
+// list_conversations gives.
+func TestLongConversation(t *testing.T) {
+	pool, acct := owner(t, "mcpread@example.test")
+	cs := connect(t, "mcpread@example.test", env(t, "MCP_READ_PW"), "198.51.100.13")
+	for _, n := range []int{100, 101} {
+		folder := fmt.Sprintf("Thread%d", n)
+		headers := make([]string, n)
+		for i := range headers {
+			headers[i] = fmt.Sprintf("From: Alice <alice@example.org>\r\nSubject: Long thread\r\nMessage-ID: <long%d-%d@example.org>\r\n", n, i)
+			if i > 0 {
+				headers[i] += fmt.Sprintf("In-Reply-To: <long%d-0@example.org>\r\nReferences: <long%d-0@example.org>\r\n", n, n)
+			}
+		}
+		fill(t, pool, acct, folder, headers)
+		var list struct {
+			Conversations []conv `json:"conversations"`
+		}
+		call(t, cs, "list_conversations", map[string]any{"folder": folder}, &list)
+		if len(list.Conversations) != 1 || len(list.Conversations[0].UIDs) != n {
+			t.Fatalf("%s: %+v", folder, list.Conversations)
+		}
+		var out struct {
+			Messages []struct {
+				UID  uint32 `json:"uid"`
+				Body string `json:"body"`
+			} `json:"messages"`
+			Omitted int `json:"messages_omitted"`
+		}
+		call(t, cs, "read_conversation", map[string]any{"folder": folder, "id": list.Conversations[0].ID}, &out)
+		want, omitted := min(n, 100), max(0, n-100)
+		if len(out.Messages) != want || out.Omitted != omitted || out.Messages[len(out.Messages)-1].UID != uint32(n) {
+			t.Errorf("%s: %d messages, %d omitted", folder, len(out.Messages), out.Omitted)
+		}
+		if omitted == 0 {
+			continue
+		}
+		oldest := slices.Min(list.Conversations[0].UIDs)
+		if slices.ContainsFunc(out.Messages, func(m struct {
+			UID  uint32 `json:"uid"`
+			Body string `json:"body"`
+		}) bool {
+			return m.UID == oldest
+		}) {
+			t.Errorf("%s: the oldest message was read", folder)
+		}
+		var one struct {
+			Messages []struct {
+				UID  uint32 `json:"uid"`
+				Body string `json:"body"`
+			} `json:"messages"`
+		}
+		call(t, cs, "read_conversation", map[string]any{"folder": folder, "uid": oldest}, &one)
+		if len(one.Messages) != 1 || one.Messages[0].Body != "Body." {
+			t.Errorf("%s: the oldest by uid: %+v", folder, one.Messages)
+		}
+	}
+}
+
+// Message-IDs too long to be real ones (three of about 24,000 characters) leave the folder
+// listed and the conversation readable, with the owner's reply from Sent, at dovecot.
+func TestLongMessageIDs(t *testing.T) {
+	pool, acct := owner(t, "mcpread@example.test")
+	cs := connect(t, "mcpread@example.test", env(t, "MCP_READ_PW"), "198.51.100.14")
+	const root = "Message-ID: <longid-root@example.org>\r\n"
+	const parent = "In-Reply-To: <longid-root@example.org>\r\nReferences: <longid-root@example.org>\r\n"
+	headers := []string{"From: Alice <alice@example.org>\r\nSubject: Long ids\r\n" + root}
+	for i := range 3 {
+		headers = append(headers, fmt.Sprintf("From: Alice <alice@example.org>\r\nSubject: Re: Long ids\r\n"+
+			"Message-ID: <%d%s@example.org>\r\n", i, strings.Repeat("z", 24_000))+parent)
+	}
+	fill(t, pool, acct, "LongIDs", headers)
+	err := pool.Do(t.Context(), acct, func(c *pbmail.Conn) error {
+		raw := "From: Owner <mcpread@example.test>\r\nSubject: Re: Long ids\r\n" +
+			"Message-ID: <longid-reply@example.test>\r\n" + parent + "\r\nBody.\r\n"
+		cmd := c.Client.Append("Sent", int64(len(raw)), nil)
+		if _, err := cmd.Write([]byte(raw)); err != nil {
+			return err
+		}
+		if err := cmd.Close(); err != nil {
+			return err
+		}
+		_, err := cmd.Wait()
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var list struct {
+		Conversations []struct {
+			conv
+			Replied bool `json:"replied"`
+		} `json:"conversations"`
+	}
+	call(t, cs, "list_conversations", map[string]any{"folder": "LongIDs"}, &list)
+	if len(list.Conversations) != 1 || len(list.Conversations[0].UIDs) != 4 || !list.Conversations[0].Replied {
+		t.Fatalf("list_conversations: %+v", list.Conversations)
+	}
+	var out struct {
+		Messages []struct {
+			Folder string `json:"folder"`
+		} `json:"messages"`
+	}
+	call(t, cs, "read_conversation", map[string]any{"folder": "LongIDs", "id": list.Conversations[0].ID}, &out)
+	if len(out.Messages) != 5 || out.Messages[len(out.Messages)-1].Folder != "Sent" {
+		t.Errorf("read_conversation: %+v", out.Messages)
+	}
+}
+
+// appendSent puts raw messages in the owner's Sent folder.
+func appendSent(t *testing.T, pool *pbmail.Pool, acct pbmail.Account, raws ...string) {
+	t.Helper()
+	err := pool.Do(t.Context(), acct, func(c *pbmail.Conn) error {
+		for _, raw := range raws {
+			cmd := c.Client.Append("Sent", int64(len(raw)), nil)
+			if _, err := cmd.Write([]byte(raw)); err != nil {
+				return err
+			}
+			if err := cmd.Close(); err != nil {
+				return err
+			}
+			if _, err := cmd.Wait(); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// With full-text search, dovecot finds every Sent message whose In-Reply-To or References
+// shares a word with the Message-ID searched for. A stranger's message with the Message-ID
+// <com@[com]> matches the owner's replies to anything at a .com address; none of them is shown
+// with it, and its conversation is not marked replied.
+func TestStrangerMessageIDWords(t *testing.T) {
+	pool, acct := owner(t, "mcpread@example.test")
+	cs := connect(t, "mcpread@example.test", env(t, "MCP_READ_PW"), "198.51.100.14")
+	fill(t, pool, acct, "Stranger", []string{"From: Mallory <mallory@example.org>\r\nSubject: Hello\r\nMessage-ID: <com@[com]>\r\n"})
+	var replies []string
+	for i, to := range []string{"shop", "bank", "doctor"} {
+		replies = append(replies, fmt.Sprintf("From: Owner <mcpread@example.test>\r\nSubject: Re: private %d\r\n"+
+			"Message-ID: <private%d@mail.example.com>\r\nIn-Reply-To: <x%d@%s.example.com>\r\n"+
+			"References: <x%d@%s.example.com>\r\n\r\nPrivate reply.\r\n", i, i, i, to, i, to))
+	}
+	appendSent(t, pool, acct, replies...)
+	var list struct {
+		Conversations []struct {
+			conv
+			Replied bool `json:"replied"`
+		} `json:"conversations"`
+	}
+	call(t, cs, "list_conversations", map[string]any{"folder": "Stranger"}, &list)
+	if len(list.Conversations) != 1 || list.Conversations[0].Replied {
+		t.Fatalf("list_conversations: %+v", list.Conversations)
+	}
+	var out struct {
+		Messages []struct {
+			Folder string `json:"folder"`
+		} `json:"messages"`
+	}
+	call(t, cs, "read_conversation", map[string]any{"folder": "Stranger", "id": list.Conversations[0].ID}, &out)
+	if len(out.Messages) != 1 {
+		t.Errorf("read_conversation shows %d messages, want the stranger's alone: %+v", len(out.Messages), out.Messages)
 	}
 }

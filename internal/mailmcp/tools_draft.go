@@ -8,12 +8,23 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/emersion/go-imap/v2"
 
 	"github.com/kspears/postbox/internal/compose"
 	pbmail "github.com/kspears/postbox/internal/mail"
+)
+
+// Caps on save_draft's and create_folder's text, in characters; the request body limit
+// (maxBody) is worked out from them.
+const (
+	maxSubject    = 200
+	maxDraftBody  = 20_000
+	maxAddress    = 320 // an address of at most 254 characters and a name
+	maxRecipients = 50  // to and cc together
+	maxFolderName = 100
 )
 
 const (
@@ -38,6 +49,9 @@ type replyRef struct {
 }
 
 func (h *Handler) saveDraft(ctx context.Context, s *session, in draftArgs) (any, error) {
+	if err := checkDraft(in); err != nil {
+		return nil, err
+	}
 	me := compose.Person{Email: s.mailbox}
 	d := compose.NewDraft(me)
 	if in.ReplyTo == nil {
@@ -69,31 +83,15 @@ func (h *Handler) saveDraft(ctx context.Context, s *session, in draftArgs) (any,
 	return h.logged(ctx, s, func(ctx context.Context) (any, error) {
 		now := h.now()
 		e := newEntry(now, actDraftSaved)
+		quoteCut := false
+		if in.ReplyTo != nil {
+			var err error
+			if d, quoteCut, err = h.replyDraft(ctx, s, *in.ReplyTo, in.All, me); err != nil {
+				return nil, err
+			}
+		}
 		var msg []byte
 		err := h.pool.Do(ctx, s.account(), func(c *pbmail.Conn) error {
-			if in.ReplyTo != nil {
-				raw, err := c.Raw(in.ReplyTo.Folder, in.ReplyTo.UID)
-				if errors.Is(err, pbmail.ErrNotFound) || err == nil && raw == nil {
-					return userError(fmt.Sprintf("No message %d in %s.", in.ReplyTo.UID, in.ReplyTo.Folder))
-				}
-				if err != nil {
-					return folderError(err, in.ReplyTo.Folder)
-				}
-				o, err := compose.Parse(raw, in.ReplyTo.Folder, uint32(in.ReplyTo.UID))
-				if err != nil {
-					return err
-				}
-				// The quote leaves out what the original hides from a person, as reading does.
-				if o.HTML != "" {
-					o.Text = bodyText(o.HTML, true)
-				}
-				mode := compose.ModeReply
-				if in.All {
-					mode = compose.ModeReplyAll
-				}
-				d = compose.Respond(o, mode, []compose.Person{me})
-				d.From = me
-			}
 			d.Text = in.Body + d.Text
 			d.HTML = ""
 			var err error
@@ -103,8 +101,7 @@ func (h *Handler) saveDraft(ctx context.Context, s *session, in draftArgs) (any,
 			if err := h.limitCheck(c, now, "", 1, 0, 0); err != nil {
 				return err
 			}
-			e.Subject = d.Subject
-			e.Reason = "to " + recipients(d.To)
+			e.describeDraft(d)
 			if err := h.appendLog(c, s, []entry{e}); err != nil {
 				return userError(msgNoLog)
 			}
@@ -125,8 +122,82 @@ func (h *Handler) saveDraft(ctx context.Context, s *session, in draftArgs) (any,
 		if err != nil {
 			return nil, err
 		}
-		return map[string]any{"folder": folder, "uid": uid}, nil
+		out := map[string]any{"folder": folder, "uid": uid}
+		if quoteCut {
+			out["quote_truncated"] = true
+		}
+		return out, nil
 	})
+}
+
+// replyHeaders are the original's header fields a reply is built from.
+var replyHeaders = []string{"From", "Reply-To", "To", "Cc", "Subject", "Date", "Message-ID", "In-Reply-To", "References"}
+
+// replyDraft starts a reply to the message at ref, quoting its text. It reads the original's
+// header fields and body part alone, so replying to mail with large attachments reads none of
+// them, and turns the body into text once the connection is back in the pool. quoteCut reports
+// that the quote holds the body's start only (see bodyEnd).
+func (h *Handler) replyDraft(ctx context.Context, s *session, ref replyRef, all bool, me compose.Person) (d *compose.Draft, quoteCut bool, err error) {
+	var src pbmail.Source
+	err = h.pool.Do(ctx, s.account(), func(c *pbmail.Conn) (err error) {
+		src, err = c.BodySource(ref.Folder, ref.UID, maxSourceBytes, replyHeaders...)
+		return err
+	})
+	if err == nil && src.HeaderCut {
+		return nil, false, userError(fmt.Sprintf("Message %d in %s has a header too long to reply to.", ref.UID, ref.Folder))
+	}
+	if errors.Is(err, pbmail.ErrNotFound) || err == nil && src.Header == nil {
+		return nil, false, userError(fmt.Sprintf("No message %d in %s.", ref.UID, ref.Folder))
+	}
+	if err != nil {
+		return nil, false, folderError(err, ref.Folder)
+	}
+	o, err := compose.ParseHeader(src.Header)
+	if err != nil {
+		return nil, false, err
+	}
+	// The quote leaves out what the original hides from a person, as reading does.
+	var complex bool
+	if src.HTML {
+		res, err := convert(ctx, s.mailbox, job{Source: src.Text, HTML: true})
+		if err != nil {
+			return nil, false, err
+		}
+		o.Text, complex = res.Text, res.Cut || res.Failed
+		if res.Failed {
+			o.Text = msgConvertFailed
+		}
+	} else {
+		o.Text = strings.ReplaceAll(src.Text, "\r\n", "\n")
+	}
+	mode := compose.ModeReply
+	if all {
+		mode = compose.ModeReplyAll
+	}
+	d = compose.Respond(o, mode, []compose.Person{me})
+	d.From = me
+	return d, bodyEnd(src, complex) != "", nil
+}
+
+// checkDraft refuses draft arguments past their caps, before anything reads them.
+func checkDraft(in draftArgs) error {
+	switch {
+	case utf8.RuneCountInString(in.Body) > maxDraftBody:
+		return userError(fmt.Sprintf("The body can be at most %d characters.", maxDraftBody))
+	case utf8.RuneCountInString(in.Subject) > maxSubject:
+		return userError(fmt.Sprintf("The subject can be at most %d characters.", maxSubject))
+	case len(in.To)+len(in.Cc) > maxRecipients:
+		return userError(fmt.Sprintf("Give at most %d recipients in to and cc together.", maxRecipients))
+	}
+	for _, a := range slices.Concat(in.To, in.Cc) {
+		if utf8.RuneCountInString(a) > maxAddress {
+			return userError(fmt.Sprintf("A recipient can be at most %d characters.", maxAddress))
+		}
+	}
+	if in.ReplyTo != nil {
+		return checkFolders(in.ReplyTo.Folder)
+	}
+	return nil
 }
 
 func people(addrs []string) ([]compose.Person, error) {
@@ -142,11 +213,19 @@ func people(addrs []string) ([]compose.Person, error) {
 }
 
 func recipients(people []compose.Person) string {
-	var emails []string
-	for _, p := range people {
-		emails = append(emails, p.Email)
+	var b strings.Builder
+	for i, p := range people {
+		email := clip(p.Email, maxEmail)
+		if i > 0 {
+			if b.Len()+len(email) > maxLogReason-50 {
+				fmt.Fprintf(&b, ", %s %d more", cutMark, len(people)-i)
+				break
+			}
+			b.WriteString(", ")
+		}
+		b.WriteString(email)
 	}
-	return strings.Join(emails, ", ")
+	return b.String()
 }
 
 // limitCheck refuses a call that would pass today's limits; see dayCount.check. junkName is the
@@ -173,6 +252,10 @@ func (h *Handler) createFolder(ctx context.Context, s *session, in createFolderA
 	switch {
 	case in.Name == "" || strings.ContainsAny(in.Name, "\r\n"):
 		return nil, userError("Give the folder a name.")
+	case utf8.RuneCountInString(in.Name) > maxFolderName:
+		return nil, userError(fmt.Sprintf("A folder name can be at most %d characters.", maxFolderName))
+	case strings.ContainsFunc(in.Name, unicode.IsControl):
+		return nil, userError("A folder name cannot contain control characters.")
 	case hasLink(in.Name):
 		return nil, userError(fmt.Sprintf(msgHasLink, "A reason or folder name"))
 	case h.ownFolder(in.Name):
@@ -215,11 +298,21 @@ func (h *Handler) createFolder(ctx context.Context, s *session, in createFolderA
 		if errors.Is(err, pbmail.ErrFolderExists) {
 			return nil, userError(fmt.Sprintf("A folder named %s exists.", in.Name))
 		}
-		if err != nil {
+		if err := folderRefused(in.Name, err); err != nil {
 			return nil, err
 		}
 		return map[string]any{"name": in.Name}, nil
 	})
+}
+
+// folderRefused is err, or a plain message in its place when the mail server refused to create
+// the folder name: its own text names no rule a caller can act on and carries its timings.
+func folderRefused(name string, err error) error {
+	var status *imap.Error
+	if !errors.As(err, &status) || status.Type != imap.StatusResponseTypeNo {
+		return err
+	}
+	return userError(fmt.Sprintf("The mail server refused to create a folder named %s. It may accept a shorter name.", name))
 }
 
 // instructionsVersion is one instructions message: uid 0 when there is none.

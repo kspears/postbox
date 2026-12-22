@@ -1,0 +1,2 @@
+Visible text 24
+qp link <javascript:top.document.title='PWNED'>
