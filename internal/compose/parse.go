@@ -39,12 +39,17 @@ func Parse(raw []byte, folder string, uid uint32) (*Original, error) {
 		return nil, err
 	}
 	o := fromHeader(gomail.Header{Header: entity.Header})
+	// Each attachment's whole size, for a message with a part at the last level (see AtLastLevel).
+	var whole []int64
+	deep := false
 	err = walk(entity, func(path []int, part *message.Entity, err error) error {
 		if err != nil && !message.IsUnknownCharset(err) && !message.IsUnknownEncoding(err) {
 			return nil // a broken part is skipped, not fatal
 		}
 		mediaType, params, _ := mime.ParseMediaType(part.Header.Get("Content-Type"))
-		if strings.HasPrefix(mediaType, "multipart/") && len(path) == maxNesting-1 {
+		cut := strings.HasPrefix(mediaType, "multipart/") && len(path) == maxNesting-1
+		if cut {
+			deep = true
 			mediaType = "application/octet-stream" // as Dovecot has it: one part, not taken apart
 		}
 		if strings.HasPrefix(mediaType, "multipart/") {
@@ -73,15 +78,22 @@ func Parse(raw []byte, folder string, uid uint32) (*Original, error) {
 				name = "attachment"
 			}
 			a := Attachment{Folder: folder, UID: uid, Part: partName(path), Name: name, Type: mediaType, Size: int64(len(body))}
-			if id := strings.Trim(part.Header.Get("Content-ID"), "<> "); id != "" && disposition != "attachment" {
+			if id := strings.Trim(part.Header.Get("Content-ID"), "<> "); id != "" && disposition != "attachment" && !cut {
 				a.Inline, a.ContentID = true, id
 			}
 			o.Attachments = append(o.Attachments, a)
+			rest, _ := io.Copy(io.Discard, part.Body)
+			whole = append(whole, a.Size+rest)
 		}
 		return nil
 	})
 	if err != nil {
 		return nil, err
+	}
+	if deep {
+		for i := range o.Attachments {
+			o.Attachments[i].Size = whole[i]
+		}
 	}
 	if o.Text == "" && o.HTML != "" {
 		o.Text = HTMLToText(o.HTML)
@@ -98,8 +110,10 @@ func Parse(raw []byte, folder string, uid uint32) (*Original, error) {
 // level, so 16,000 levels took 42 seconds.
 const maxNesting = 100
 
-// AtLastLevel reports whether a is a part as deep as Parse goes, where Dovecot and Parse can
-// disagree on what a part holds: a malformed message may use a boundary that another starts with.
+// AtLastLevel reports whether a is a part as deep as Parse goes. In a message that has one,
+// Dovecot and Parse can disagree on what a part holds, since a malformed message may use a
+// boundary that another starts with, so there Parse gives every attachment its whole size,
+// to be compared with what Dovecot serves. Elsewhere Size stops at the 8 MiB Parse reads.
 func AtLastLevel(a Attachment) bool { return strings.Count(a.Part, ".") >= maxNesting-2 }
 
 // walk is message.Entity.Walk, but for the multipart at the last of maxNesting levels, which

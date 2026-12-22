@@ -158,7 +158,8 @@ func (a *apiHandler) readDraft(w http.ResponseWriter, r *http.Request, s *sessio
 // lose content stops it, before the previous copy goes. The server can hold less of a part than
 // was read when the draft was opened, if it reads a malformed message's boundaries differently.
 // With a part at the last level read, any that comes back shorter counts; elsewhere only one
-// that comes back empty does, as a text's size there may be of its UTF-8 form.
+// that comes back empty does. A text's size is of its UTF-8 form, so one in another charset may
+// stop a draft with a part at that level, as every such draft was stopped before.
 func (a *apiHandler) saveDraft(w http.ResponseWriter, r *http.Request, s *session.Session, d *compose.Draft) (folder string, uid imap.UID, ok bool) {
 	deep := slices.ContainsFunc(d.Attachments, compose.AtLastLevel)
 	ok = a.withMail(w, r, s, func(c *mail.Conn) error {

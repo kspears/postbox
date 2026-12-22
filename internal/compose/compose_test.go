@@ -204,6 +204,29 @@ func TestParseReadsNestingAsDovecot(t *testing.T) {
 	}
 }
 
+// In a message with a multipart at the last level, that part is a file and never an image of the
+// body, which the composer drops when the body does not show it, and every size is whole.
+func TestParseLastLevelPart(t *testing.T) {
+	raw := strings.Replace(nested(maxNesting), "boundary=b00099\r\n", "boundary=b00099\r\nContent-ID: <x@example.test>\r\n", 1)
+	big := strings.Repeat(strings.Repeat("x", 78)+"\r\n", 9<<20/80)
+	raw = strings.Replace(raw, "SGVsbG8=", big, 1)
+	raw = strings.TrimSuffix(raw, "--b00000--\r\n") + "--b00000\r\nContent-Type: application/octet-stream; name=big\r\n\r\n" + big + "\r\n--b00000--\r\n"
+	o, err := Parse([]byte(raw), "INBOX", 9)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(o.Attachments) != 2 {
+		t.Fatalf("%d attachments, want 2", len(o.Attachments))
+	}
+	deep, beside := o.Attachments[0], o.Attachments[1]
+	if !AtLastLevel(deep) || deep.Inline || deep.ContentID != "" || deep.Size <= int64(len(big)) {
+		t.Errorf("last level: %+v", deep)
+	}
+	if AtLastLevel(beside) || beside.Size != int64(len(big)) {
+		t.Errorf("beside it: %d bytes, want %d", beside.Size, len(big))
+	}
+}
+
 // ParseHeader gives what Parse gives from the header, the Message-ID whole however long.
 func TestParseHeader(t *testing.T) {
 	id := strings.Repeat("x", 300) + "@example.test"
