@@ -3,6 +3,7 @@
 package mcpstack
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -135,7 +136,7 @@ func fillThread(t *testing.T, mailbox, folder, shape string, n int) {
 // as text, and the largest answer. MCP_LOAD_SHAPE says what is read: "body" (the default),
 // uid 1 of INBOX; "caps" or "lt", a hostile thread of 100 messages it first writes to the new
 // folder MCP_LOAD_FOLDER in each mailbox (see hostileMessage and ltMessage). MCP_LOAD_TOOL is
-// read_conversation (the default), list_conversations or search. With MCP_LOAD_PW3, the app
+// read_conversation (the default), list_conversations or search, for MCP_LOAD_QUERY. With MCP_LOAD_PW3, the app
 // password of mcppaging, an ordinary reader reads a 20-message thread there over and over while
 // the load runs, and reports how long its reads took.
 // The container's memory is read from outside while it runs (open questions 10 and 13 in
@@ -164,7 +165,7 @@ func TestReadLoad(t *testing.T) {
 	case "list_conversations":
 		args = map[string]any{"folder": args["folder"]}
 	case "search":
-		args = map[string]any{"query": "x.test", "in": args["folder"]}
+		args = map[string]any{"query": cmp.Or(os.Getenv("MCP_LOAD_QUERY"), "x.test"), "in": args["folder"]}
 	}
 
 	stop := make(chan struct{})
