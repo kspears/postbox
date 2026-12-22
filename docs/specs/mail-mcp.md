@@ -514,7 +514,7 @@ and `body`.
   what a browser shows in two cases, both read as hidden: in a body with no doctype, where a
   browser gives a table its own font size inside `font-size:0`, and a button inside one. A
   number that is masked with that text in place stays masked without it: the text can name a
-  code, or part a number from the next word, from which a space parts it now. Numbers are
+  code, or part a number from the next word, from which two spaces part it now. Numbers are
   compared by value: one that is masked anywhere with the text in place is "[number]" wherever
   it stands, and so is one the hidden text had digits of. A link's token is masked only if what is left reads as a link: a
   sender who hides the start of a link shows its token. A link no part

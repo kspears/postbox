@@ -50,6 +50,9 @@ func TestDropHidden(t *testing.T) {
 		`A<label style="font-size:0"><a href="https://x.test/X">X</a></label>B`:                                  "AB",
 		`A<label style="font-size:0"><a href="https://x.test/">X<img alt=i src="https://x.test/i"></a></label>B`: "A <https://x.test/>B",
 		`<label style="display:none">X</label><a style="font-size:0" href="https://x.test/">X</a>`:               "<https://x.test/>",
+		`<style>a{font-size:0}</style>A<label hidden>X</label><a href="https://x.test/">X</a>`:                   "A <https://x.test/>",
+		`<style>a{visibility:hidden}</style>A<label hidden>X</label><a href="https://x.test/">X</a>`:             "A <https://x.test/>",
+		`A<a href="javascript:1" style="font-size:0"><object><a href="https://x.test/X">X</a></object></a>B`:     "AB",
 		`<style>x-y{display:none}</style>A<x-y>X</x-y>B`:                                                         "AB",
 		// No mark can be written by the sender, and raw text keeps its style sheet.
 		`A<label` + none + `>X</label>m00000000-1;B`:                                                      "Am00000000-1;B",

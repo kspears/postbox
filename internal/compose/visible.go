@@ -110,7 +110,7 @@ func DropHidden(doc, sheet string) (visible string, cut bool) {
 	for n := range root.Descendants() {
 		n.Attr = hideByAttr(n.Attr)
 	}
-	p.links = true
+	p.links = mark
 	p.prune(root, false, false, false)
 	for n := range root.Descendants() {
 		marks := attr(n, "href")
@@ -487,9 +487,10 @@ type styleKey struct{ tag, id, class, style string }
 // style or class.
 type pruner struct {
 	rules ruleIndex
-	// links takes the address off a link no part of which is seen, for the visibility or font size
-	// it inherits from an element render.HTML removes.
-	links bool
+	// links, when set, takes the address off a link no part of which is seen, for the visibility
+	// or font size it inherits from an element render.HTML removes. It is how the address of a
+	// link render.HTML keeps starts (see DropHidden).
+	links string
 	seen  map[styleKey][nProps]effect
 }
 
@@ -530,7 +531,8 @@ func (p *pruner) prune(n *nethtml.Node, hidden, zero, removed bool) (shows bool)
 			if size := st[fontSize]; size.set {
 				z = size.hides || zero && size.relative
 			}
-			r := removed || p.links && (st[visibility].hides || st[fontSize].hides) &&
+			r := removed || p.links != "" && (st[visibility].hides || st[fontSize].hides) &&
+				!strings.HasPrefix(attr(c, "href"), p.links) && // a link with a mark is kept
 				render.Unwraps(nethtml.Token{Type: nethtml.StartTagToken, Data: c.Data, Attr: c.Attr})
 			// A font size does not hide an image; newsletters set it to zero around them.
 			inside := p.prune(c, h, z, r) || c.Data == "img" && !h

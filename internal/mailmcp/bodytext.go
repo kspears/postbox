@@ -87,8 +87,9 @@ func bodyText(source string, html bool) (text string, cut bool, was string, ok b
 
 var goneLine = regexp.MustCompile(`(?m)^[ \t]*` + compose.Dropped + `[ \t` + compose.Dropped + `]*(?:\n|\z)`)
 
-// closeGaps takes compose.Dropped out of s, with the lines that hold nothing else. A number keeps
-// a space from a letter or digit the text taken out parted it from.
+// closeGaps takes compose.Dropped out of s, with the lines that hold nothing else. A number is
+// kept two spaces from a letter or digit the text taken out parted it from: no number rule of
+// redact reads across two, so the numbers of a table's cells are not taken for one.
 func closeGaps(s string) string {
 	parts := strings.Split(goneLine.ReplaceAllString(s, ""), compose.Dropped)
 	var b strings.Builder
@@ -99,7 +100,7 @@ func closeGaps(s string) string {
 		}
 		next, _ := utf8.DecodeRuneInString(part)
 		if unicode.IsDigit(last) && (unicode.IsDigit(next) || unicode.IsLetter(next)) || unicode.IsLetter(last) && unicode.IsDigit(next) {
-			b.WriteByte(' ')
+			b.WriteString("  ")
 		}
 		b.WriteString(part)
 		last, _ = utf8.DecodeLastRuneInString(part)
