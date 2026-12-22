@@ -59,13 +59,18 @@ func TestConvertFailures(t *testing.T) {
 		"time":   func() { convertTimeout = time.Millisecond },
 		"memory": func() { childMaxHeap = 1 << 20 },
 		"output": func() { maxHelperOutput = 100 },
+		"page":   func() { maxPageOutput = 100 },
 	} {
 		t.Run(name, func(t *testing.T) {
-			timeout, heap, output := convertTimeout, childMaxHeap, maxHelperOutput
-			t.Cleanup(func() { convertTimeout, childMaxHeap, maxHelperOutput = timeout, heap, output })
+			timeout, heap, output, page := convertTimeout, childMaxHeap, maxHelperOutput, maxPageOutput
+			t.Cleanup(func() { convertTimeout, childMaxHeap, maxHelperOutput, maxPageOutput = timeout, heap, output, page })
 			set()
 			start := time.Now()
-			res, err := convert(t.Context(), "a@example.test", job{Source: body, HTML: true})
+			j := job{Source: body, HTML: true}
+			if name == "page" {
+				j.Chars = bodyLimit
+			}
+			res, err := convert(t.Context(), "a@example.test", j)
 			if err != nil || !res.Failed || res.Text != "" {
 				t.Errorf("got %d bytes, failed %v, %v", len(res.Text), res.Failed, err)
 			}
@@ -403,6 +408,98 @@ func TestHiddenRewriteFailsClosed(t *testing.T) {
 		r, err := convert(t.Context(), "a@example.test", job{Source: src, HTML: true, Redact: true})
 		if err != nil || r.Failed || r.Text != want {
 			t.Errorf("%.40q: got %q, failed %v, %v; want %q", src, r.Text, r.Failed, err, want)
+		}
+	}
+}
+
+// craftedBody is a body just under maxSourceBytes whose redacted text is just under 8 MiB: a
+// long link of digit groups, each of which redaction marks, written once per paragraph.
+func craftedBody() string {
+	b := `<html><body><p><a href="https://e.com/` + strings.Repeat("1aaaaaa/", 400) + `">q` +
+		strings.Repeat("<p>q", 12000) + "</body></html>"
+	return b + strings.Repeat(" ", maxSourceBytes-10-len(b))
+}
+
+// readAlloc is the bytes the server allocates reading one message holding body with uid.
+func readAlloc(t *testing.T, body string) uint64 {
+	t.Helper()
+	h := bodyHandler(t, body)
+	msgs, out := bodies(1)
+	s := &session{mailbox: "a@example.test", password: goodPW}
+	in := readArgs{Folder: "INBOX", UID: 7}
+	if err := h.readBodies(t.Context(), s, msgs, out, in); err != nil { // warm the pool
+		t.Fatal(err)
+	}
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	if err := h.readBodies(t.Context(), s, msgs, out, in); err != nil {
+		t.Fatal(err)
+	}
+	runtime.ReadMemStats(&after)
+	if out[0].Body == "" || out[0].Body == msgConvertFailed {
+		t.Fatalf("no text: %q", out[0].Body)
+	}
+	return after.TotalAlloc - before.TotalAlloc
+}
+
+// The server holds no more of a body's text than the page it returns: reading the crafted body,
+// whose text is just under 8 MiB, allocates at most 256 KiB more than reading a body of the
+// same size whose text is one word. On origin/main it allocated about 70 MiB more.
+func TestReadHoldsOnlyThePage(t *testing.T) {
+	crafted := craftedBody()
+	plain := "<p>q" + strings.Repeat(" ", len(crafted)-4)
+	extra := int64(readAlloc(t, crafted)) - int64(readAlloc(t, plain))
+	t.Logf("the crafted body cost %d KiB more", extra>>10)
+	if extra > 256<<10 {
+		t.Errorf("the crafted body cost %d KiB more than a plain one of its size", extra>>10)
+	}
+}
+
+// A page the helper returns is the page origin/main's server cut from the whole text: the
+// same characters, truncated and body_cut, at every offset, for plain and HTML bodies, cut or
+// complex ones, with and without the quote taken out.
+func TestHelperPageLikeWhole(t *testing.T) {
+	bodies := []job{
+		{Source: "Hello, code 123456 for sign-in.\r\n\r\n> old reply", Strip: true, Redact: true},
+		{Source: "<p>Café 4539 1488 0343 6467</p><blockquote>quoted</blockquote>", HTML: true, Strip: true, Redact: true},
+		{Source: "<p>" + strings.Repeat("word ", 300) + "</p>", HTML: true, Redact: true, Cut: true, End: msgBodyCut},
+		{Source: "bad \xff\xfe bytes ünï", Redact: true, End: msgBodyDamaged},
+		{Source: outOfScope("div", 64<<10), HTML: true, Redact: true},
+		{Source: "", Redact: true, End: msgBodyCut},
+	}
+	for i, j := range bodies {
+		whole := j
+		whole.End = ""
+		w, err := convert(t.Context(), "a@example.test", whole)
+		if err != nil || w.Failed {
+			t.Fatalf("%d: %+v, %v", i, w, err)
+		}
+		end := j.End
+		if w.Cut {
+			end = msgBodyComplex
+		}
+		text, bodyCut := w.Text, end != ""
+		if bodyCut {
+			if text != "" {
+				end = "\n" + end
+			}
+			text += end
+		}
+		n := len([]rune(text))
+		for _, at := range []struct{ offset, chars int }{{0, 4000}, {0, 7}, {5, 10}, {n - 3, 10}, {n, 10}, {n + 5, 10}, {-2, 10}} {
+			r := []rune(text)
+			off := min(max(at.offset, 0), len(r))
+			want, wantMore := string(r[off:]), false
+			if len(r)-off > at.chars {
+				want, wantMore = string(r[off:off+at.chars]), true
+			}
+			p := j
+			p.Offset, p.Chars = at.offset, at.chars
+			got, err := convert(t.Context(), "a@example.test", p)
+			if err != nil || got.Failed || got.Text != want || got.Truncated != wantMore || got.BodyCut != bodyCut || got.Quote != w.Quote {
+				t.Errorf("%d at %d+%d: got %q %v %v, want %q %v %v", i, at.offset, at.chars, got.Text, got.Truncated, got.BodyCut, want, wantMore, bodyCut)
+			}
 		}
 	}
 }

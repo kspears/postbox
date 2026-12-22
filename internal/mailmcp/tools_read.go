@@ -539,9 +539,12 @@ func (h *Handler) readBodies(ctx context.Context, s *session, msgs []pbmail.Mess
 			return err
 		}
 		// In a conversation, a reply's quote of earlier messages repeats what the result
-		// already holds; the oldest message keeps its quote, which may be all there is.
+		// already holds; the oldest message keeps its quote, which may be all there is. The
+		// helper returns only the page asked for, so the server never holds a whole body's text.
+		// A body not read whole ends in a line saying why, which offset reaches too, and is
+		// marked, so what was read never passes for the whole.
 		res, err := convert(ctx, s.mailbox, job{Source: src.Text, HTML: src.HTML, Strip: in.ID != 0 && i > 0, Redact: true, Cut: src.Truncated || src.Damaged,
-			Limit: maxConversionTime - took})
+			Chars: min(bodyLimit, totalLimit-total), Offset: in.Offset, End: bodyEnd(src, false), Limit: maxConversionTime - took})
 		if err != nil {
 			return err
 		}
@@ -556,19 +559,8 @@ func (h *Handler) readBodies(ctx context.Context, s *session, msgs []pbmail.Mess
 			total += len([]rune(o.Body))
 			continue
 		}
-		text, complex := res.Text, res.Cut
-		o.QuoteOmitted = res.Quote
-		// A body not read whole ends in a line saying why, which offset reaches too, and is
-		// marked, so what was read never passes for the whole. A conversion cut comes first in
-		// the text, so it is the one named.
-		if end := bodyEnd(src, complex); end != "" {
-			if text != "" {
-				end = "\n" + end
-			}
-			text, o.BodyCut = text+end, true
-		}
-		o.Body, o.Truncated = cut(text, in.Offset, min(bodyLimit, totalLimit-total))
-		total += len([]rune(o.Body))
+		o.Body, o.Truncated, o.BodyCut, o.QuoteOmitted = res.Text, res.Truncated, res.BodyCut, res.Quote
+		total += utf8.RuneCountInString(o.Body)
 	}
 	return nil
 }
