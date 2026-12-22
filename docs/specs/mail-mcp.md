@@ -702,8 +702,10 @@ Text keeps its own space characters. The rules:
   Two more are shown, in steps 1 and 2 alike: a phone number or ZIP+4 code written with dashes
   alone and followed by a number of at most 3 digits (`Call 555-123-4567 24 hours a day`), or a
   dashed phone number after such a number (`Press 1 555-123-4567`), when the two are the whole
-  run; and the digits after the decimal point of a number that stands on its own, with at most
-  3 digits before the point and no more numbers after it (`0.123451206 SOL`). A fraction that
+  run; and the digits after the decimal point of a number that stands on its own
+  (`0.123451206 SOL`): at most 3 digits before the point, a space or the start of the text
+  before it (its sign, a currency sign and `(` may lead it), and after it, past any sentence
+  punctuation, the end of the text or a space that no other number follows. A fraction that
   passes the card check, and one inside a path or an identifier, is masked. What this gives up:
   an account number written in one of those shapes shows.
 - A date with a year from 1900 to 2099 written with dashes, year first (`2026-12-11`) or day

@@ -233,10 +233,11 @@ func isYear(v string) bool {
 	return len(v) == 4 && (strings.HasPrefix(v, "19") || strings.HasPrefix(v, "20"))
 }
 
-// replaceNumbers replaces each run r.digits finds in s with redactNumber's mark, except the
-// digits after the decimal point of a number standing on its own ("0.123456789 SOL"), which are
-// a fraction, not an account. Inside a path or an identifier ("signup/1718880.123456789") they
-// are still masked.
+// replaceNumbers replaces each run r.digits finds in s with redactNumber's mark, except two
+// kinds of run that are not an account: a dashed phone number beside a short number (see
+// besidePhone), when no more digits run on from it, and the digits after the decimal point of a
+// number standing on its own ("0.123456789 SOL"). Inside a path or an identifier
+// ("signup/1718880.123456789") those are still masked. A card number always is.
 func replaceNumbers(s string, r numberRules) string {
 	var b strings.Builder
 	last := 0
@@ -249,10 +250,9 @@ func replaceNumbers(s string, r numberRules) string {
 			}
 			show = strings.IndexFunc(v[len(v)-4:], func(c rune) bool { return !unicode.IsDigit(c) }) < 0 && !isDigit(v[len(v)-5])
 		}
-		// Only an unbroken run of digits that ends the number is a fraction; a run with more
-		// groups after it ("$1.00 4111 1111 1111 1111", "0.1234567890.5678") is masked whole,
-		// as is a card number.
-		if allDigits(v) && !card(v) && fraction(s[:m[0]]) && !joinedNumber(s[m[1]:]) {
+		before, after := s[:m[0]], s[m[1]:]
+		if !card(digitsOf(v)) && (allDigits(v) && fraction(before) && numberEnds(after) ||
+			besidePhone(v, r.notSecretAll) && !runsOn(before, after)) {
 			continue
 		}
 		b.WriteString(s[last:m[0]])
@@ -274,10 +274,10 @@ func glued(s string, i, j int) bool {
 	return i > 0 && word(before) || j < len(s) && word(after)
 }
 
-// fraction reports whether before ends in a whole number of at most 3 digits and a decimal
-// point, the number, with its sign if any, starting the text or set off by a space not
-// preceded by a digit, "(" or a currency sign. "id-42." inside a path is not a number of its
-// own.
+// fraction reports whether before ends in the start of a decimal number that stands on its own:
+// a whole number of at most 3 digits and a decimal point, with its sign, currency sign and
+// opening parenthesis, if any, after a space or at the start of the text. "id-42." and "pay$1."
+// inside a path are not.
 func fraction(before string) bool {
 	if !strings.HasSuffix(before, ".") {
 		return false
@@ -287,39 +287,47 @@ func fraction(before string) bool {
 	if n := len(before) - len(whole); n == 0 || n > 3 {
 		return false // no digit before the point, or so many ("12345.") it is likely an identifier
 	}
-	whole = strings.TrimRight(whole, "+-~≈")
-	r, n := utf8.DecodeLastRuneInString(whole)
-	if unicode.IsSpace(r) {
-		// "10 2.123456789" may be one number written in groups.
-		prev := whole[:len(whole)-n]
-		return prev == "" || !isDigit(prev[len(prev)-1])
-	}
-	return whole == "" || strings.ContainsRune("($€£¥", r)
-}
-
-// joinedNumber reports whether s starts with a date set aside, or with one character that is
-// not a letter (a space of any kind, a dot, a comma, a slash) and then a digit or a date set
-// aside: more numbers run on.
-func joinedNumber(s string) bool {
-	if strings.HasPrefix(s, datePlaceholder) {
+	const signs = "+-~≈"
+	whole = strings.TrimRight(whole, signs)
+	lead := strings.TrimRight(strings.TrimRight(strings.TrimRight(whole, "$€£¥"), signs), "(")
+	if lead == "" {
 		return true
 	}
-	r, n := utf8.DecodeRuneInString(s)
-	rest := s[n:]
-	return n > 0 && !unicode.IsLetter(r) && (rest != "" && isDigit(rest[0]) || strings.HasPrefix(rest, datePlaceholder))
+	r, n := utf8.DecodeLastRuneInString(lead)
+	// "10 2.123456789" may be one number written in groups.
+	return unicode.IsSpace(r) && (lead != whole || !endsInDigit(lead[:len(lead)-n]))
 }
+
+// numberEnds reports whether after, the text after a decimal number, shows the number to end
+// there: sentence punctuation, if any, then the end of the text, or a space that no other number
+// (a date set aside and a masked SSN included) follows.
+func numberEnds(after string) bool {
+	after = strings.TrimLeft(after, `.,;:!?)%'"`)
+	if after == "" {
+		return true
+	}
+	r, n := utf8.DecodeRuneInString(after)
+	rest := after[n:]
+	return unicode.IsSpace(r) && (rest == "" || !isDigit(rest[0])) &&
+		!strings.HasPrefix(rest, datePlaceholder) && !strings.HasPrefix(rest, "[ssn]")
+}
+
+// runsOn reports whether a dash or space joins the text between before and after to a digit in
+// either, so that it is part of a run too long for one match.
+func runsOn(before, after string) bool {
+	joins := func(r rune) bool { return r == '-' || unicode.Is(unicode.Zs, r) }
+	b, n := utf8.DecodeLastRuneInString(before)
+	a, m := utf8.DecodeRuneInString(after)
+	return joins(b) && endsInDigit(before[:len(before)-n]) || joins(a) && len(after) > m && isDigit(after[m])
+}
+
+func endsInDigit(s string) bool { return s != "" && isDigit(s[len(s)-1]) }
 
 // redactNumber masks a long number: a card number when it passes the Luhn check, otherwise any
 // number of 9 digits or more, keeping the last 4 so a person can still tell accounts apart
-// unless show is false (see numberRules.wholeWords). A dashed phone number beside a short number
-// stays (see besidePhone).
+// unless show is false (see numberRules.wholeWords).
 func redactNumber(v string, notSecretAll *regexp.Regexp, show bool) string {
-	digits := strings.Map(func(r rune) rune {
-		if unicode.IsDigit(r) {
-			return r
-		}
-		return -1
-	}, v)
+	digits := digitsOf(v)
 	if notSecretAll.MatchString(v) {
 		return v
 	}
@@ -330,7 +338,7 @@ func redactNumber(v string, notSecretAll *regexp.Regexp, show bool) string {
 	if card(digits) {
 		return "[card" + last4 + "]"
 	}
-	if len(digits) >= 9 && !besidePhone(v, notSecretAll) {
+	if len(digits) >= 9 {
 		return "[number" + last4 + "]"
 	}
 	return v
@@ -357,6 +365,16 @@ func besidePhone(v string, notSecretAll *regexp.Regexp) bool {
 		}
 	}
 	return false
+}
+
+// digitsOf returns v's digits alone.
+func digitsOf(v string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsDigit(r) {
+			return r
+		}
+		return -1
+	}, v)
 }
 
 // allDigits reports whether v is ASCII digits only.

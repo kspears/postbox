@@ -167,12 +167,22 @@ func TestRedact(t *testing.T) {
 		{"[OTP] 123\u00a0456", "[OTP] [code]"},
 		{"[OTP]\u00a0123\u00a0456", "[OTP]\u00a0[code]"},
 		{"Your [PIN]: 123\u00a0456", "Your [PIN]: [code]"},
+		// A decimal is shown only when it stands on its own on both sides.
+		{"https://example.com/pay$1.123456789", "https://example.com/pay$1.[number ••6789]"},
+		{"https://example.com/acct_(1.123456789)", "https://example.com/acct_(1.[number ••6789])"},
+		{"File 1.123456789/invoice", "File 1.[number ••6789]/invoice"},
+		{"Ref 1.123456789-ABC", "Ref 1.[number ••6789]-ABC"},
+		{"Paid 1.606834907 560-24-8272", "Paid 1.[number ••4907] [ssn]"},
+		{"Fee (-$0.123451206), paid", "Fee (-$0.123451206), paid"},
+		{"Up 0.123451206%!", "Up 0.123451206%!"},
+		// A phone number at the end of a run too long for one match is part of that run.
+		{"1234 5678 9012 3456 7890 123 555-123-4567 24", "[number ••0123] [number ••6724]"},
 		// The second step keeps the same two shapes, with any Unicode space, and still masks
 		// a number that only its spaces join to more digits.
 		{"Call 555-123-4567\u00a024 hours a day", "Call 555-123-4567\u00a024 hours a day"},
 		{"Press 1\u202f555-123-4567", "Press 1\u202f555-123-4567"},
 		{"Fee 0.123451206\u00a0SOL", "Fee 0.123451206\u00a0SOL"},
-		{"Call 555-123-4567 24\u00a04111", "Call [number ••4111]"},
+		{"Call 555-123-4567 24\u00a04111", "Call [number ••6724]\u00a04111"},
 		{"Call 555-123-4567\u00a01234", "Call [number ••1234]"},
 		{"Account 123\u00a0456 7890\u00a024", "Account [number]"},
 	}
