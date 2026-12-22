@@ -56,8 +56,10 @@ func VisibleText(html, sheet string) (text string, cut bool) {
 // whose mark is not in the tree once pruned goes. The marks start with a random number, so a
 // sender cannot write one.
 //
-// cut reports that doc passed the work budget (see budget), and what is past it is dropped, or
-// that the parser refused it, and the result is empty.
+// cut reports that doc passed the work budget (see budget), and what is past it is dropped; or
+// that the result is empty, because the parser refused doc, or doc has raw text with tags in it
+// or a CDATA section after an <svg> or <math>, where a parser can read tags in what is text
+// here. No mail needs those.
 func DropHidden(doc, sheet string) (visible string, cut bool) {
 	p := pruner{rules: indexSheet(sheet), seen: map[styleKey][nProps]effect{}}
 	if !p.hiddenByRemoved(doc) {
@@ -68,9 +70,12 @@ func DropHidden(doc, sheet string) (visible string, cut bool) {
 	// hidden is what each marked token becomes if it is hidden, by its place in doc.
 	hidden := map[int]string{}
 	z := nethtml.NewTokenizer(strings.NewReader(doc))
-	at := 0
+	at, foreign := 0, false
 	for tt := z.Next(); tt != nethtml.ErrorToken; tt = z.Next() {
 		raw := string(z.Raw())
+		if foreign && (tt == nethtml.TextToken && markup.MatchString(raw) || strings.HasPrefix(raw, "<![CDATA[")) {
+			return "", true
+		}
 		switch tt {
 		case nethtml.TextToken:
 			// White space, and the NUL the parser ignores, reopen nothing and stay.
@@ -81,6 +86,7 @@ func DropHidden(doc, sheet string) (visible string, cut bool) {
 			marked.WriteString(raw)
 		case nethtml.StartTagToken, nethtml.SelfClosingTagToken:
 			t := filteredToken(z)
+			foreign = foreign || t.Data == "svg" || t.Data == "math"
 			// A link keeps its tag, with an address treeToText leaves out. One the sanitiser
 			// removes shows no address, and would be kept if it had this one.
 			if t.Data == "a" && attr(&nethtml.Node{Attr: t.Attr}, "href") != "" && !render.Unwraps(t) {
@@ -164,6 +170,9 @@ func filteredToken(z *nethtml.Tokenizer) nethtml.Token {
 	t.Attr[i].Val = "display:none;" + t.Attr[i].Val
 	return t
 }
+
+// markup finds a tag or a comment in text, which only raw text (a <style>, a <noembed>) can hold.
+var markup = regexp.MustCompile(`<[a-zA-Z/!?]`)
 
 // dropped stands for a text DropHidden took out: a code point no text uses.
 const dropped = "\uFDD0"

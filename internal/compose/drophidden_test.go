@@ -79,6 +79,12 @@ func TestDropHiddenFailsClosed(t *testing.T) {
 	if got, cut := dropHidden(hide + strings.Repeat("<x>", maxElements+1) + `<label style="display:none">X`); strings.Contains(got, "X") || !cut {
 		t.Errorf("past the budget: %q, cut %v", got, cut)
 	}
+	// After an <svg>, a parser can read tags in what is raw text or a comment to a tokenizer.
+	for _, foreign := range []string{`<svg><noembed><b></noembed>`, `<math/><![CDATA[x>y]]>`} {
+		if got, cut := dropHidden(foreign + hide); got != "" || !cut {
+			t.Errorf("%s: %q, cut %v", foreign, got, cut)
+		}
+	}
 	if got, cut := dropHidden(hide + strings.Repeat("<x>", 600) + "tail"); got != "" || !cut {
 		t.Errorf("too deep: %q, cut %v", got, cut)
 	}
