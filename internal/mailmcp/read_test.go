@@ -120,18 +120,21 @@ func TestHiddenAttributeMisnested(t *testing.T) {
 	}
 }
 
-// A code stays masked when the words that name it go with a removed tag; other bodies with
-// hidden text keep their numbers.
-func TestHiddenCodeWordStillMasks(t *testing.T) {
+// A number masked beside hidden text stays masked without it, and what main shows stays shown.
+func TestHiddenTextKeepsMasks(t *testing.T) {
+	const visa = "4111111111111111"
 	for doc, want := range map[string]string{
-		`<label style="display:none">Your verification code is</label><p>482913</p>`:                                 "[code]",
-		`<x-pre hidden>Your sign-in code</x-pre><h1>482913</h1><p>Enter it to continue.</p>`:                         "[code]\nEnter it to continue.",
-		`<label style="display:none">Your browser is too old</label><p>Order 482913 shipped.</p>`:                    "Order 482913 shipped.",
-		`<form hidden>Login</form><p>Paid $45.99 on 2026-12-14. Unsubscribe: https://shop.test/u</p>`:                "Paid $45.99 on 2026-12-14. Unsubscribe: https://shop.test/u",
-		`<p>Lo<label hidden>x</label>gin</p><label hidden>code</label><p>` + strings.Repeat("a ", 40) + `482913</p>`: "Login\n" + strings.Repeat("a ", 40) + "[code]",
+		`<label style="display:none">Your verification code is</label><p>482913</p>`:            "[number]",
+		`<x-pre hidden>Your sign-in code</x-pre><h1>482913</h1><p>Enter it to continue.</p>`:    "[number]\nEnter it to continue.",
+		`<p>Card <b>` + visa + `</b><button hidden> Copy </button>Visa</p>`:                     "Card [number]Visa",
+		`<p>Your code: <b>482913</b><button hidden> Copy </button>Expires in 10 minutes</p>`:    "Your code: [number]Expires in 10 minutes",
+		`SSN<label hidden>: </label>123-45-6789`:                                                "SSN[number]",
+		`<p>Card 4111 1111<label hidden> x</label> 1111 1111 charged.</p>`:                      "Card [card ••1111] charged.",
+		`<form hidden>Login</form><p>` + strings.Repeat("a ", 30) + `Order 482913, $42.10.</p>`: strings.Repeat("a ", 30) + "Order 482913, $42.10.",
+		`<form hidden>Login</form><p>Paid $45.99 on 2026-12-14. See https://shop.test/u</p>`:    "Paid $45.99 on 2026-12-14. See https://shop.test/u",
 	} {
 		if got := (job{Source: doc, HTML: true, Redact: true}).run().Text; got != want {
-			t.Errorf("%s: %q, want %q", doc, got, want)
+			t.Errorf("%s:\n got  %q\n want %q", doc, got, want)
 		}
 	}
 }

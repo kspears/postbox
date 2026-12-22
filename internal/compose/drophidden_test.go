@@ -65,6 +65,7 @@ func TestDropHiddenLeavesOthers(t *testing.T) {
 		`<p style="display:none">x</p><label>y</label>`,
 		`<style>.h{display:none}</style><p class=h>x</p><form class=k>y</form>`,
 		`<svg style="display:none"><title>x</title></svg><title style="display:none">t</title>y`,
+		`<input type=checkbox style="display:none">x`,
 		`<body style="margin:0"><center style="font-size:12px">x</center><unclosed`,
 	} {
 		if got, cut := DropHidden(doc, render.HTML(doc, render.Options{}).CSS); got != doc || cut {

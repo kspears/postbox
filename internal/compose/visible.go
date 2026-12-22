@@ -143,7 +143,7 @@ func DropHidden(doc, sheet string) (visible string, cut bool) {
 }
 
 // hiddenByRemoved reports whether doc has a tag that hides what is inside it and that
-// render.HTML removes, keeping its text.
+// render.HTML removes, keeping its text. A void one, such as a hidden checkbox, holds none.
 func (p *pruner) hiddenByRemoved(doc string) bool {
 	z := nethtml.NewTokenizer(strings.NewReader(doc))
 	for tt := z.Next(); tt != nethtml.ErrorToken; tt = z.Next() {
@@ -152,7 +152,7 @@ func (p *pruner) hiddenByRemoved(doc string) bool {
 		}
 		t := filteredToken(z)
 		st := p.style(&nethtml.Node{Data: t.Data, Attr: hideByAttr(t.Attr)})
-		if slices.ContainsFunc(st[:], func(e effect) bool { return e.hides }) && render.Unwraps(t) {
+		if !void[t.Data] && slices.ContainsFunc(st[:], func(e effect) bool { return e.hides }) && render.Unwraps(t) {
 			return true
 		}
 	}

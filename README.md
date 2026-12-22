@@ -236,8 +236,7 @@ Body text sent to Claude leaves out what Postbox's rendering hides from a person
 attribute, and `display:none`, `visibility:hidden`, a zero font size or an opacity under 0.1
 set in a style attribute or by a style sheet rule whose selector is a plain tag, class or id.
 Text an element hides that Postbox removes while keeping its text, such as `<label hidden>` or a
-form styled `display:none`, is left out as well, though Postbox's reader shows it; if that text
-spoke of a code, every number in the body that could be one is masked.
+form styled `display:none`, is left out as well, though Postbox's reader shows it.
 Inside `@media` for screens only rules that hide count, whatever the window size they are for,
 so Claude can miss a variant of a responsive message but never sees text a rule shows only at
 some size. Text is still sent when it is hidden another way: by a compound or descendant

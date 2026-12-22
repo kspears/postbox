@@ -45,8 +45,26 @@ type numberRules struct {
 	// they are a group of their own. So the step writes no word the text did not show, and
 	// leaves no part of a word behind.
 	wholeWords bool
-	// anywhere masks codes with no code word near.
-	anywhere bool
+}
+
+// keepMasks masks each number in s, a redacted text with hidden text taken out of it, that was,
+// the redacted text with the hidden text in it, does not show. The hidden text can name a code
+// or part a number from the next word, and without it no rule may find the number.
+func keepMasks(s, was string) string {
+	shown := map[string]bool{}
+	for _, d := range reDigits.FindAllString(reLastFour.ReplaceAllString(was, ""), -1) {
+		shown[d] = true
+	}
+	return reMarkOrRun.ReplaceAllStringFunc(s, func(run string) string {
+		if !strings.HasPrefix(run, "[") {
+			for _, d := range reDigits.FindAllString(run, -1) {
+				if !shown[d] {
+					return "[number]"
+				}
+			}
+		}
+		return run
+	})
 }
 
 // redactNumbers masks SSNs, long numbers and codes near a code word in s by rules r, with the
@@ -198,7 +216,7 @@ func redactCodes(s string, r numberRules) string {
 			return w[0] > 0 && w[1] < len(s) && s[w[0]-1:w[1]+1] == "[code]"
 		})
 	}
-	if len(words) == 0 && !r.anywhere {
+	if len(words) == 0 {
 		return s
 	}
 	keep := r.notSecret.FindAllStringIndex(s, -1)
@@ -212,7 +230,7 @@ func redactCodes(s string, r numberRules) string {
 		for len(keep) > 0 && keep[0][1] <= m[0] {
 			keep = keep[1:]
 		}
-		near := r.anywhere || len(words) > 0 && words[0][0] <= m[1]+codeWindow
+		near := len(words) > 0 && words[0][0] <= m[1]+codeWindow
 		kept := len(keep) > 0 && keep[0][0] < m[1]
 		if !near || kept || isYear(s[m[0]:m[1]]) || strings.HasSuffix(s[:m[0]], "••") || r.wholeWords && glued(s, m[0], m[1]) {
 			continue
@@ -226,34 +244,6 @@ func redactCodes(s string, r numberRules) string {
 	}
 	b.WriteString(s[last:])
 	return b.String()
-}
-
-// redactAllCodes redacts s, whose code words are not all there to see: every number that would
-// be masked near one is.
-func redactAllCodes(s string) string {
-	s = redact(s)
-	for _, r := range []numberRules{mainRules, spaceRules} {
-		r.anywhere = true
-		s = redactNumbers(s, r)
-	}
-	return s
-}
-
-// lostCodeWord reports whether before has a code word more often than after.
-func lostCodeWord(before, after string) bool {
-	count := map[string]int{}
-	for _, w := range spaceRules.codeWord.FindAllString(before, -1) {
-		count[strings.ToLower(w)]++
-	}
-	for _, w := range spaceRules.codeWord.FindAllString(after, -1) {
-		count[strings.ToLower(w)]--
-	}
-	for _, n := range count {
-		if n > 0 {
-			return true
-		}
-	}
-	return false
 }
 
 // isYear reports whether v is a plausible year, which "valid until 2027" should keep.
@@ -578,6 +568,9 @@ var (
 	reLastFour = regexp.MustCompile(`\[(card|number) ••\d{4}\]`)
 	// reNumberRun is a run of ASCII digits, with the single separators that join a number's parts.
 	reNumberRun = regexp.MustCompile(`[0-9]+(?:[.,:/ -][0-9]+)*`)
+	// reMarkOrRun is a mark with its last four digits, or a run of digits.
+	reMarkOrRun = regexp.MustCompile(reLastFour.String() + `|` + reNumberRun.String())
+	reDigits    = regexp.MustCompile(`[0-9]+`)
 )
 
 // redactCutBody redacts the text of a body that is cut: the start of a longer body, or a body
