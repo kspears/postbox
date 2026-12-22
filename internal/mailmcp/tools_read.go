@@ -453,23 +453,27 @@ func (h *Handler) readConversation(ctx context.Context, s *session, in readArgs)
 		MessagesOmitted int `json:"messages_omitted,omitempty"`
 	}
 	var msgs []pbmail.Message
+	// A conversation's place among the loads is taken before a connection is: a read waiting
+	// for it holds none of its mailbox's connections, and the pool limits how long the holder
+	// waits for one. It is given up once the headers are cut to the answer's budget, before the
+	// unsubscribe headers are fetched and any body is converted, so a read never holds it and a
+	// conversion slot at once.
+	loaded := func() {}
+	if in.ID != 0 {
+		done, err := loads.acquire(ctx, s.mailbox)
+		if err != nil {
+			return nil, err
+		}
+		loaded = sync.OnceFunc(done)
+		defer loaded()
+	}
 	err := h.pool.Do(ctx, s.account(), func(c *pbmail.Conn) error {
 		var err error
-		// A conversation's place among the loads is taken once the connection is held, and
-		// given up once its headers are cut to the answer's budget, before any body is
-		// converted, so a read never holds it and a conversion slot at once.
-		loaded := func() {}
 		if in.ID != 0 {
 			var sent string
 			if sent, err = c.SentFolder(); err != nil {
 				return err
 			}
-			done, err := loads.acquire(ctx, s.mailbox)
-			if err != nil {
-				return err
-			}
-			loaded = sync.OnceFunc(done)
-			defer loaded()
 			msgs, out.MessagesOmitted, err = c.Conversation(in.Folder, in.ID, sent, maxConversationMessages)
 		} else {
 			msgs, err = c.Messages(in.Folder, []imap.UID{in.UID})
@@ -551,9 +555,10 @@ var loads = slots{size: maxLoads}
 const maxAnswerHeaders = 1 << 20
 
 // keepHeaders says which of msgs a read of folder keeps while every kept message's headers fit
-// maxAnswerHeaders, each group from the last to arrive (the highest uid; a sender writes the
-// Date): the folder's last message always, then the owner's replies from other folders (Sent),
-// which a sender cannot push out, then the folder's other messages. The folder's messages left
+// maxAnswerHeaders, each group from the highest uid down (a sender writes the Date, not the
+// uid; list_conversations names a conversation's latest message by uid too): the folder's last
+// message always, then the owner's replies from other folders (Sent), which no more than that
+// one message of a sender's can push out, then the folder's other messages. The folder's messages left
 // out are older than every one kept, each read alone by uid; replies left out are not counted,
 // as those past the most a conversation gives are not.
 func keepHeaders(folder string, msgs []messageOut) []bool {
