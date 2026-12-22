@@ -1,6 +1,7 @@
 package mailmcp
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -485,12 +486,19 @@ func (h *Handler) readConversation(ctx context.Context, s *session, in readArgs)
 		for i, m := range msgs {
 			out.Messages[i] = messageHeaders(m)
 		}
-		// Past maxAnswerHeaders, the older messages are left out, as past
+		// Past maxAnswerHeaders, the folder's older messages are left out, as past
 		// maxConversationMessages, before anything more is read for them.
-		// Copied, so the messages left out are not kept alive by the slices' arrays.
-		left := len(msgs) - headersFit(out.Messages)
-		msgs, out.Messages = slices.Clone(msgs[left:]), slices.Clone(out.Messages[left:])
-		out.MessagesOmitted += left
+		keep := keepHeaders(in.Folder, out.Messages)
+		var keptMsgs []pbmail.Message
+		var keptOut []messageOut
+		for i, k := range keep {
+			if k {
+				keptMsgs, keptOut = append(keptMsgs, msgs[i]), append(keptOut, out.Messages[i])
+			} else {
+				out.MessagesOmitted++
+			}
+		}
+		msgs, out.Messages = keptMsgs, keptOut
 		// The unsubscribe headers, for the conversation's own folder only: the owner's replies
 		// from Sent never offer one.
 		var own []imap.UID
@@ -507,6 +515,9 @@ func (h *Handler) readConversation(ctx context.Context, s *session, in readArgs)
 			if target, _ := oneClick(headers[m.UID]); m.Folder == in.Folder && target != nil {
 				out.Messages[i].CanUnsubscribe = true
 			}
+			// The bodies need no more of a message than this; the rest, uncut, is freed before
+			// the place among the loads is given up.
+			msgs[i] = pbmail.Message{Folder: m.Folder, UID: m.UID, HasBody: m.HasBody, Unreadable: m.Unreadable}
 		}
 		return nil
 	})
@@ -539,21 +550,39 @@ var loads = slots{size: maxLoads}
 // fill a hundred messages' headers to their caps, about 170 KB each.
 const maxAnswerHeaders = 1 << 20
 
-// headersFit is how many of msgs, the newest last, fit maxAnswerHeaders counted from the
-// newest. The newest always fits, so a read by uid and a conversation's newest message are
-// always given.
-func headersFit(msgs []messageOut) int {
+// keepHeaders says which of msgs a read of folder keeps: the owner's replies from other folders
+// (Sent) always, then the folder's messages from the last to arrive (the highest uid; a sender
+// writes the Date) while every kept message's headers fit maxAnswerHeaders. The folder's last
+// message is always kept, so a read by uid and a conversation's newest message are always given;
+// those left out are older than every kept one and each is read alone by uid.
+func keepHeaders(folder string, msgs []messageOut) []bool {
+	keep := make([]bool, len(msgs))
 	total := 0
-	for i := len(msgs) - 1; i >= 0; i-- {
-		var n byteCount
-		enc := json.NewEncoder(&n)
-		enc.SetEscapeHTML(false) // as the result is written
-		enc.Encode(msgs[i])
-		if total += int(n); total > maxAnswerHeaders && i < len(msgs)-1 {
-			return len(msgs) - 1 - i
+	var own []int
+	for i, m := range msgs {
+		if m.Folder != folder {
+			keep[i], total = true, total+headerSize(m)
+			continue
 		}
+		own = append(own, i)
 	}
-	return len(msgs)
+	slices.SortFunc(own, func(a, b int) int { return cmp.Compare(msgs[b].UID, msgs[a].UID) })
+	for n, i := range own {
+		if total += headerSize(msgs[i]); total > maxAnswerHeaders && n > 0 {
+			break
+		}
+		keep[i] = true
+	}
+	return keep
+}
+
+// headerSize is the bytes m takes in a result, as the result is written.
+func headerSize(m messageOut) int {
+	var n byteCount
+	enc := json.NewEncoder(&n)
+	enc.SetEscapeHTML(false)
+	enc.Encode(m)
+	return int(n)
 }
 
 // byteCount counts the bytes written to it.

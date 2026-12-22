@@ -253,31 +253,66 @@ func headerBytes(msgs []messageOut) int {
 	return total
 }
 
-// A conversation's messages are kept newest first while their headers fit maxAnswerHeaders;
-// the newest is kept whatever its size. Ordinary mail is nowhere near the limit.
-func TestHeadersFit(t *testing.T) {
+// kept is the messages keepHeaders keeps of msgs, read in folder INBOX.
+func kept(msgs []messageOut) []messageOut {
+	var out []messageOut
+	for i, k := range keepHeaders("INBOX", msgs) {
+		if k {
+			out = append(out, msgs[i])
+		}
+	}
+	return out
+}
+
+// withUIDs is msgs with uids 1, 2, … in order.
+func withUIDs(msgs []messageOut) []messageOut {
+	out := slices.Clone(msgs)
+	for i := range out {
+		out[i].UID = imap.UID(i + 1)
+	}
+	return out
+}
+
+// A conversation's messages are kept from the last to arrive while their headers fit
+// maxAnswerHeaders, the owner's replies from Sent always; the folder's last message is kept
+// whatever its size. Ordinary mail is nowhere near the limit.
+func TestKeepHeaders(t *testing.T) {
 	wide := strings.Repeat("😀", 400)
 	person := pbmail.Person{Name: wide, Email: wide}
 	people := slices.Repeat([]pbmail.Person{person}, maxPeople+5)
 	attachments := slices.Repeat([]pbmail.Attachment{{Name: wide, Type: wide, Size: 1}}, maxAttachments+5)
 	hostile := messageHeaders(pbmail.Message{Folder: "INBOX", Subject: wide, From: people, To: people, Cc: people, Attachments: attachments})
 	small := messageHeaders(pbmail.Message{Folder: "INBOX", Subject: "Hi", From: []pbmail.Person{{Name: "A", Email: "a@example.org"}}})
-	one := headerBytes([]messageOut{hostile})
-	t.Logf("a hostile message's headers: %d KB", one>>10)
+	t.Logf("a hostile message's headers: %d KB", headerBytes([]messageOut{hostile})>>10)
 
-	msgs := slices.Repeat([]messageOut{hostile}, maxConversationMessages)
-	n := headersFit(msgs)
-	if kept := msgs[len(msgs)-n:]; headerBytes(kept) > maxAnswerHeaders || headerBytes(msgs[len(msgs)-n-1:]) <= maxAnswerHeaders {
-		t.Errorf("kept %d of %d hostile messages, %d bytes", n, len(msgs), headerBytes(kept))
+	msgs := withUIDs(slices.Repeat([]messageOut{hostile}, maxConversationMessages))
+	got := kept(msgs)
+	if n := len(got); n == 0 || got[0].UID != imap.UID(len(msgs)-n+1) || headerBytes(got) > maxAnswerHeaders || headerBytes(msgs[len(msgs)-n-1:]) <= maxAnswerHeaders {
+		t.Errorf("kept %d of %d hostile messages, %d bytes", n, len(msgs), headerBytes(got))
 	}
-	// The newest is kept even past the limit on its own, and with it nothing older.
+	// Order by date does not matter: an old message dated in the future is left out before the
+	// last to arrive, which comes first in the result.
+	reordered := slices.Clone(msgs)
+	reordered[0], reordered[len(reordered)-1] = reordered[len(reordered)-1], reordered[0]
+	if got := kept(reordered); !slices.ContainsFunc(got, func(m messageOut) bool { return m.UID == 100 }) || slices.ContainsFunc(got, func(m messageOut) bool { return m.UID == 1 }) {
+		t.Errorf("kept by position, not arrival: %d messages", len(got))
+	}
+	// The last to arrive is kept even past the limit on its own, and with it nothing older.
 	huge := hostile
 	huge.Attachments = slices.Repeat(hostile.Attachments, 20)
-	if n := headersFit([]messageOut{small, small, huge}); n != 1 {
-		t.Errorf("kept %d behind a newest message past the limit, want 1", n)
+	if got := kept(withUIDs([]messageOut{small, small, huge})); len(got) != 1 || got[0].UID != 3 {
+		t.Errorf("kept %d behind a newest message past the limit, want it alone", len(got))
 	}
-	if n := headersFit([]messageOut{huge}); n != 1 {
-		t.Errorf("a read by uid of a message past the limit kept %d", n)
+	if got := kept([]messageOut{huge}); len(got) != 1 {
+		t.Errorf("a read by uid of a message past the limit kept %d", len(got))
+	}
+	// The owner's replies from Sent are always kept and count toward the budget.
+	reply := hostile
+	reply.Folder = "Sent"
+	withReplies := append(withUIDs(slices.Repeat([]messageOut{hostile}, 3)), slices.Repeat([]messageOut{reply}, 6)...)
+	got = kept(withReplies)
+	if n := len(got); n != 7 || got[0].UID != 3 {
+		t.Errorf("with six large replies: kept %d, want the six and the folder's last", n)
 	}
 
 	// A busy thread: 100 replies, each to 8 people and copied to 4, with two attachments.
@@ -291,9 +326,9 @@ func TestHeadersFit(t *testing.T) {
 		From: to[:1], To: to, Cc: cc, Date: time.Now(),
 		Attachments: []pbmail.Attachment{{Name: "Q3 budget v4 (final).xlsx", Type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", Size: 48213}, {Name: "agenda.pdf", Type: "application/pdf", Size: 91234}},
 	})
-	thread := slices.Repeat([]messageOut{ordinary}, maxConversationMessages)
+	thread := withUIDs(slices.Repeat([]messageOut{ordinary}, maxConversationMessages))
 	t.Logf("an ordinary message's headers: %d bytes; a 100-message thread: %d KB", headerBytes(thread[:1]), headerBytes(thread)>>10)
-	if n := headersFit(thread); n != len(thread) {
+	if n := len(kept(thread)); n != len(thread) {
 		t.Errorf("an ordinary thread kept %d of %d", n, len(thread))
 	}
 }

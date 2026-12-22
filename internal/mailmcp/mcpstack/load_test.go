@@ -52,8 +52,9 @@ func hostileMessage(i int) string {
 
 type readOut struct {
 	Messages []struct {
-		UID  uint32 `json:"uid"`
-		Body string `json:"body"`
+		UID         uint32 `json:"uid"`
+		Body        string `json:"body"`
+		BodyOmitted bool   `json:"body_omitted"`
 	} `json:"messages"`
 	Omitted int `json:"messages_omitted"`
 }
@@ -202,7 +203,7 @@ func TestReadLoad(t *testing.T) {
 		})
 	}
 
-	var answered, text, failed, errs, largest atomic.Int64
+	var answered, text, failed, omitted, errs, largest atomic.Int64
 	start := time.Now()
 	for round := range rounds {
 		var wg sync.WaitGroup
@@ -236,9 +237,12 @@ func TestReadLoad(t *testing.T) {
 					return
 				}
 				for _, msg := range read.Messages {
-					if msg.Body == "[This message could not be turned into text.]" {
+					switch {
+					case msg.BodyOmitted:
+						omitted.Add(1)
+					case msg.Body == "[This message could not be turned into text.]":
 						failed.Add(1)
-					} else {
+					default:
 						text.Add(1)
 					}
 				}
@@ -248,8 +252,8 @@ func TestReadLoad(t *testing.T) {
 	}
 	close(stop)
 	probe.Wait()
-	t.Logf("%s, %d callers x %d rounds in %v: %d answered, largest %d KB (%d bodies as text, %d could not be turned into text), %d errors",
-		tool, readers, rounds, time.Since(start).Round(time.Second), answered.Load(), largest.Load()>>10, text.Load(), failed.Load(), errs.Load())
+	t.Logf("%s, %d callers x %d rounds in %v: %d answered, largest %d KB (%d bodies as text, %d could not be turned into text, %d omitted), %d errors",
+		tool, readers, rounds, time.Since(start).Round(time.Second), answered.Load(), largest.Load()>>10, text.Load(), failed.Load(), omitted.Load(), errs.Load())
 	if len(waits) > 0 {
 		slices.Sort(waits)
 		t.Logf("ordinary reads: %d, median %v, slowest %v", len(waits), waits[len(waits)/2].Round(time.Millisecond), waits[len(waits)-1].Round(time.Millisecond))
