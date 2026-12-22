@@ -632,6 +632,9 @@ performance panel, median of five tries.
 | Identity chosen for a reply | The one in the original's To, then Cc, then the login address | The address the mail was sent to is the one to answer from | agent default |
 | A paragraph in the plain-text part of rich mail | One line | The editor makes a paragraph per press of Enter | agent default |
 | Plain-text part of rich mail past the work budget | Made under the same budget as any HTML read as text: past it the part ends in "[The rest of this message is too complex to show as text.]", and the HTML part goes whole | A forward carries a stranger's HTML, and making text from it unbounded costs memory and time without limit | agent default |
+| Nested multiparts in a reply, forward or opened draft | Taken apart 100 levels down, the message's own included, as Dovecot does: the multipart at the last level is one attachment holding all that is inside it | It is the part the reading pane lists, and the parts inside it have no number to fetch them by, so a forward that named them could not be saved or sent; reading every level took 42 s and 1.1 GB for a message nested 16,000 deep. Text below the last level is in the attachment, not in the quote or the draft's text | user, 2026-12-22 |
+| Long style attributes | A style attribute over 64 KiB is dropped whole wherever HTML is sanitised, the reading pane included | The CSS parser holds every token of a declaration at once: one 4 MiB attribute took about 600 MB to show, now 62 MB | user, 2026-12-22 |
+| Messages processed at once | Two across the server, one per account: a body rendered for the reading pane, or a message read for a reply, forward or opened draft. At most 16 across the server, one per account, are fetched, waiting for that or being processed. A request waits as long as it lasts, holding no mail connection, and gives up its place when the browser goes away | Ordinary mail takes under a millisecond (a 400 KB newsletter 23 ms), and the costliest crafted body known takes about 0.9 s or 280 MB; two at once bound what crafted mail costs together, and one per account leaves the other to everyone else. The second number is there because a waiting request would otherwise hold its message, up to 100 MB (the limit: user; the numbers: agent default) | user, 2026-12-22 |
 | Where Settings lives | A dialog from the account menu | Settings are few; no page of their own is needed | agent default |
 | HTML part of a plain-text message | Made from the text: escaped, line breaks kept, links and quoted lines marked | Every message goes out with both parts, as criterion 21 asks, before the rich-text editor exists | agent default |
 | Reply to one's own message | Goes to the original recipients, or back to oneself when there were none | Matches other mail clients | agent default |
@@ -701,7 +704,13 @@ performance panel, median of five tries.
    so far but is not a proof that parsing is bounded: an input the budget counts too low can
    take webmail's memory and time. The mail MCP server converts in a child process with its
    own limits; webmail has no such process. Kevin chose on 2026-12-18 to give webmail its own
-   conversion process in a follow-up change.
+   conversion process in a follow-up change, then on 2026-12-22 small fixes in its own process
+   instead: nested multiparts read as Dovecot does, style attributes over 64 KiB dropped, and
+   two messages processed at once, one per account (see the decisions). What crafted mail can
+   still cost, measured on a laptop: a 4 MiB body whose style element is one rule with a 4 MiB
+   selector list or value, about 280 MB and 0.3 s to show; attributes merged into `<html>` or
+   `<body>`, 0.9 s for 4 MiB; and a body nested 99 levels deep, read through one reader per
+   level, about 1 s per 25 MB to reply to or forward, so about 4 s at Postfix's 100 MB limit.
 6. A conversation drops a reply from Sent whose `Message-ID` a message of the open folder
    already has, so a copy the user filed there is not shown twice. A sender who received the
    user's reply knows its `Message-ID` and can send a message carrying it: the real reply then
