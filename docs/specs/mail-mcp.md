@@ -318,7 +318,7 @@ mail". Each tool carries MCP annotations saying whether it only reads.
 | `list_folders` | none | Each folder but the server's: `name`, `role` (inbox, archive, trash, drafts, sent, junk, or none), `unread`, `total`. | no |
 | `list_conversations` | `folder`; `before` (a cursor) | Up to 50 conversations, newest first, and `next`, the cursor for the following page. | no |
 | `search` | `query`; `in` (a folder; default the Inbox); `offset` | Up to 50 messages matching every word, newest first, each as a conversation of that message alone with its `folder`, and `next`. Scope is Postbox's: with `in` set to Junk or Trash, that folder only; otherwise every folder but those two and the server's. | no |
-| `read_conversation` | `folder`, `id`; or `folder`, `uid` and `offset` for one message | The conversation's newest 100 messages in the folder by arrival, with the owner's replies in Sent to them on top, and `messages_omitted`, the number of the folder's older ones left out, when there are more. An older message is read on its own by `uid`, from the conversation's `uids` in `list_conversations`. | no |
+| `read_conversation` | `folder`, `id`; or `folder`, `uid` and `offset` for one message | The conversation's newest 100 messages in the folder by arrival, with the owner's replies in Sent to them on top, and `messages_omitted`, the number of older ones left out, when there are more. Messages are kept newest first while their headers, as the result writes them, fit 1 MiB; the newest is always kept. `messages_omitted` counts the messages left out past the newest 100 and past 1 MiB together. An older message is read on its own by `uid`, from the conversation's `uids` in `list_conversations`. | no |
 | `set_flags` | `folder`, `uids`, `read` and/or `flagged` (true or false) | The number changed. | no |
 | `save_draft` | `to`, `cc`, `subject`, `body`; or `reply_to` (`folder`, `uid`), `all` (true for reply-all), `body` | The draft's `folder` and `uid`, and `quote_truncated: true` when the quote holds the start of the original's body only: the body is longer than the server reads, past the work budget, or broken part-way (see the body limits below). A reply reads the original's header fields and body part alone, never its attachments. | yes |
 | `move` | `folder`, `uids`, `to` (a destination), `reason` (one line, at most 200 characters) | One result per message: `moved`, `kept`, `not_found` or `failed`, with the log entry's `id`. | yes |
@@ -641,7 +641,12 @@ and `body`.
   standard output; it opens no mail, connection or file of its own (the Go runtime reads the
   container's processor quota). The server kills it after 10 seconds or when the request
   ends (but for the quote of a reply `save_draft` makes, which, like the rest of that logged
-  call, finishes after the caller goes), and reads at most 8 MiB of its answer. The child keeps the memory its
+  call, finishes after the caller goes). A read asks it for the page it returns, the characters from
+  `offset` up to the body's share of the limits below, with the line that ends a body not read
+  whole added before the page is cut and after the whole text is redacted, so a page is
+  redacted exactly as the whole text is and the server never holds a body's whole text. The
+  server reads at most 64 KiB of a page's answer, and 8 MiB of the whole text a reply's quote
+  needs. The child keeps the memory its
   runtime holds under 64 MiB (a garbage collector target of half that, and a watchdog that
   exits past it), which the costliest body the work budget lets through needs, and raises its
   own `oom_score_adj` so the kernel stops it before the server. A helper the kernel stops sets
@@ -1414,8 +1419,9 @@ Live, by hand, after the deploy:
 | Packaging | Second program in the Postbox image | One release, one pin | agent default |
 | MCP library | The official Go SDK | Maintained with the protocol | agent default |
 | Cleanup cadence | Twice a day, in the example prompt | Kevin's "once or twice a day" | user |
-| Conversion in a child process | Each body is turned into text by the server's binary started in an internal mode, killed after 10 s or when a read-only tool's request ends, its memory held under 64 MiB, its answer read up to 8 MiB, at most two at once and one per mailbox | Three audits in a row found a new way for one email to make conversion take seconds or gigabytes; a child bounds the cases nobody has found yet, at the cost of a process start per body: under 10 ms per body (7.4 to 8.6 ms) measured in a container at production limits (0.5 CPU, 256 MiB), so plain-text bodies go through it too. Two children at their limit and the server reading headers at its own fit 256 MiB; heavy bodies, headers and attached messages read at once in two mailboxes peaked at 149 MiB | agent default, 2026-12-18 |
+| Conversion in a child process | Each body is turned into text by the server's binary started in an internal mode, killed after 10 s or when a read-only tool's request ends, its memory held under 64 MiB, its answer read up to 64 KiB for a read's page and 8 MiB for a reply's quote, at most two at once and one per mailbox | Three audits in a row found a new way for one email to make conversion take seconds or gigabytes; a child bounds the cases nobody has found yet, at the cost of a process start per body: under 10 ms per body (7.4 to 8.6 ms) measured in a container at production limits (0.5 CPU, 256 MiB), so plain-text bodies go through it too. Two children at their limit and the server reading headers at its own fit 256 MiB; heavy bodies, headers and attached messages read at once in two mailboxes peaked at 149 MiB. A read's helper returns only the page it gives (changed 2026-12-22 from the whole text): one crafted body whose redacted text is just under 8 MiB made the server hold about 54 MiB, after its conversion slot was free; eight reads of it at once across two mailboxes peaked at 224 and 230 MiB before and 127 and 130 MiB after | agent default, 2026-12-18 |
 | A read's conversion time | `read_conversation` spends at most 20 s in conversion helpers, each given the smaller of 10 s and what is left; the body a helper was stopped in by the total and those after it come back `body_omitted`, as past the 16,000 characters | A sender can thread a hundred messages that each convert slowly to nothing, which the character total never stops, so one call could hold a conversion slot and the container's processor for minutes; 20 s is twice the helper's own limit and far above an ordinary conversation's total. Lowering the helpers' priority (nice 19) was measured and did not shorten the server's own work while two helpers ran, so it is not done | agent default, 2026-12-18 |
+| Header budget of a conversation read | Messages kept newest first while their headers, as the result writes them, fit 1 MiB; the newest always; the rest counted in `messages_omitted` with those past the newest 100, each read alone by `uid`. The cut is made before unsubscribe headers are fetched and before any body is converted | Each header value is capped, but a sender can fill a hundred messages' headers to their caps (98 KB a message through dovecot, 205 KB in principle): a 9.6 MB answer, 16.8 MB in an earlier build. An ordinary thread of 100 messages to twelve people with two attachments each holds 140 KB of headers and is read whole. A sender's Sent reply past the budget is left out with the folder's messages | Kevin, 2026-12-22 (owner's decision: "Cap at 1 MiB") |
 | Messages per conversation read | The newest 100, with `messages_omitted` for the older ones, which are read by `uid` | A sender can thread thousands of messages together: under production limits 5,000 made a 1.84 MB result that took 9.5 s before the cap, and make a 54 KB result in 1.4 s with it. The older ones are left out before they are read, so the cap bounds the work as well as the result | Kevin, 2026-12-18 (owner's decision: "Newest 100") |
 | Replies per conversation read | The owner's replies in Sent to any of the 100 kept, searched for all 100, come in addition to them, at most the 100 with the highest uids in Sent, picked from the confirmed hits before any is read; others are not counted | A sender's dates cannot push the owner's replies out, `messages_omitted` counts only messages a `uid` reaches, and as many replies as kept messages lets each have one | agent default |
 | Reply search hits | Kept only when their `In-Reply-To` or `References`, read up to 16 KiB and parsed as a msg-id list, name a Message-ID of the conversation exactly; the most-replies cut comes after | dovecot's full-text search matches any message sharing a word of the id, so a stranger's `<com@[com]>` showed the owner's unrelated replies; also on main | agent default |
@@ -1423,7 +1429,7 @@ Live, by hand, after the deploy:
 | A reply with a folder message's Message-ID | Both kept, each under its folder and uid; webmail keeps the folder's alone, as on main (an open question in postbox.md) | A sender who received the reply can send a message with its Message-ID, which hid the real reply on main | agent default |
 | Message-IDs in reply searches | Longer than 984 characters left out; at most 20 and 12 KiB a search | 984 is the most RFC 5322's line holds as `Message-ID: <…>`; three ids of 24,000 characters passed dovecot's 64 KiB command line, which failed the folder's list and the conversation | agent default |
 | go-message's comment parsing | A copy of go-message v0.18.2 in `third_party/go-message`, its `consumeComment` building the comment in a `strings.Builder`, put in place by a `replace` in `go.mod`; drop the copy, the `replace`, the Dockerfile's `COPY third_party/` and Dependabot's ignore entry once an upstream release parses comments in linear time (`third_party/go-message/POSTBOX.md`). While it stands, govulncheck does not check go-message (it looks the module up by its replace path) and Dependabot ignores it, so go-message advisories are checked by hand; the `replace` names no version, so it applies to every go-message version | v0.18.2 and upstream master parse a Message-ID's comments in quadratic time, and the IMAP library runs that parser on every attached message's envelope, which no check on the message's own header reaches; a time limit per message was the other option | Kevin, 2026-12-19 |
-| Resource limits | 512 KiB of a body read, two conversions at once, 4 requests in progress per mailbox (a known pair counted before it waits for a connection, a place held until its tool finishes), 1,024 connections open, 30 s to write an answer, a 512 KiB request body, caps on every free-text argument and on sender-written header values, ENVELOPE only for headers up to 32 KiB whose Message-ID and In-Reply-To are at most 1 KiB, header fields and structures read in batches weighed by header and message size, and in a list for a conversation's oldest and newest 100 messages only, at most 384 KiB of them at once across the process, and at most 20 people of a list kept | One message or one app password cannot exhaust the container (0.5 CPU, 256 MiB) every mailbox shares; each cap sits well above legitimate use. Nothing caps a whole result: four reads at once of a sender-built conversation of 100 messages, 11.7 MB each, peaked at 240 of 256 MiB (open question 10) | agent default, 2026-12-16 |
+| Resource limits | 512 KiB of a body read, two conversions at once, 4 requests in progress per mailbox (a known pair counted before it waits for a connection, a place held until its tool finishes), 1,024 connections open, 30 s to write an answer, a 512 KiB request body, caps on every free-text argument and on sender-written header values, ENVELOPE only for headers up to 32 KiB whose Message-ID and In-Reply-To are at most 1 KiB, header fields and structures read in batches weighed by header and message size, and in a list for a conversation's oldest and newest 100 messages only, at most 384 KiB of them at once across the process, and at most 20 people of a list kept | One message or one app password cannot exhaust the container (0.5 CPU, 256 MiB) every mailbox shares; each cap sits well above legitimate use. A conversation read's headers are capped at 1 MiB (see the header budget), but reading a sender-built conversation's headers still holds tens of MiB before that cap applies (open question 13) | agent default, 2026-12-16 |
 
 ## Open questions
 
@@ -1473,10 +1479,12 @@ Live, by hand, after the deploy:
    characters and 20 seconds of conversion to bodies newest first by the sender-written `Date`,
    so one message with a future `Date`, or a few long or slow bodies, can leave the others
    omitted. Sharing the budget between messages (a cap each, or by arrival) is the owner's call.
-10. **A size budget for a whole result** (Kevin). Each body and the conversation's text are
-    capped, but nothing caps a result's whole size: four reads at once of a sender-built
-    conversation of 100 messages, 11.7 MB each, peaked at 240 of the container's 256 MiB
-    (measured on 2026-12-19). A budget on a whole result's bytes is the owner's call.
+10. **A size budget for a whole result** (Kevin). Closed 2026-12-22 by the owner's decision
+    ("Cap at 1 MiB"): a conversation read keeps its messages newest first while their headers
+    fit 1 MiB, and counts the rest in `messages_omitted` (see the header budget in the decisions
+    table). A sender-built thread of 100 messages filled to every cap answered 9.6 MB before and
+    956 KB after, with its 10 newest messages. What reading such a thread costs the server before
+    the cap applies is open question 13.
 
 11. **A code word only the quote holds** (Kevin). In a conversation read, a reply's number
     whose code word stands only in the quote below it is shown: `Here it is 482913` above
@@ -1490,20 +1498,27 @@ Live, by hand, after the deploy:
     waiting on the owner's decision). A message that copies the `Message-ID` of a message the
     owner replied to brings the owner's Sent reply into the stranger's conversation, as on
     origin/main. Whether and how to tell the two apart is the owner's call.
-13. **Memory for a whole `read_conversation` answer** (Kevin, waiting on the owner's
-    decision). One sender-built conversation gave a 16.8 MB answer and a peak of 160 to
-    165 MiB; eight such reads at once across two mailboxes got the server killed for memory
-    (origin/main sooner). Related to question 10; a limit is the owner's call. One crafted cut
-    body can also make the server itself hold about 54 MiB while it answers: the helper's
-    answer comes just under the 8 MiB `maxHelperOutput` (the `[number]` marks grow a
-    digit-heavy text about 1.9 times), then the copies made reading and paging it. The
-    conversion slot is released before that memory is, and the "two children and the server
-    fit 256 MiB" sum does not count it. Measured in a container with the production limits
-    (0.5 CPU, 256 MiB): that body read from two mailboxes at once, then eight reads at once
-    across the two, several rounds, peaked at 214 MiB in one run and 127 MiB in another, every
-    call was answered and nothing was killed; with two helpers sharing the CPU most of those
-    conversions ran into the 10 s limit. origin/main, which converts in the server with no
-    limit, was killed for memory by the two reads alone.
+13. **Memory for reading a sender-built conversation** (Kevin). The crafted body this question
+    first named is closed (2026-12-22): a read's helper returns only the page it gives, so the
+    server holds no body's whole text. One body whose redacted text is just under 8 MiB had made
+    the server allocate about 70 MiB more than a plain body of its size, after its conversion
+    slot was free; it now allocates under 256 KiB more (`TestReadHoldsOnlyThePage`). Measured in
+    the CI stack at the production limits (0.5 CPU, 256 MiB, `GOMEMLIMIT` 192 MiB), the cgroup's
+    peak with eight reads at once across two mailboxes, three rounds, on fresh containers: 224
+    and 230 MiB before, 127 and 130 MiB after; every call was answered in both, and 5 to 16 of
+    the 24 bodies came back as could not be turned into text, two helpers sharing half a CPU
+    against their 10 s limit.
+    Still open: the headers of a sender-built thread. The 1 MiB header budget (question 10)
+    bounds the answer, but the mail package reads every one of the 100 messages first. For a
+    thread of 100 messages, each to 50 people with names and addresses of 4-byte characters and
+    with 55 attachments of such names, one read holds about 19 MiB in the messages read, 37 MiB
+    of heap at its end, and allocates 266 MiB, 160 MB of it a 32 KiB copy buffer go-imap makes
+    for each attachment parameter dovecot sends as a literal. Peaks, one round: 92 MiB for one
+    read, 166 for two, 221 for four, and eight at once got the server killed for memory; before
+    the budget, two reads already reached the 256 MiB limit (the kernel reclaimed and nothing
+    was killed) and eight were killed too. Bounding it means cutting header values and
+    attachment lists as the mail package parses them, or weighing structures read across the
+    process as header fields are.
 14. **Sign-in lockout by refusals** (Kevin, waiting on the owner's decision). The throttle's
     table can be filled with made-up mailbox names from many /64s, after which new sign-ins are
     refused until windows expire; known-good pairs are lost on restart, so an attacker's five
