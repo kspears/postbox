@@ -112,7 +112,7 @@ func TestLongBodyIsMarked(t *testing.T) {
 	if !first.BodyCut || !first.Truncated || utf8.RuneCountInString(first.Body) != bodyLimit {
 		t.Errorf("first read: cut %v, truncated %v, %d characters", first.BodyCut, first.Truncated, len(first.Body))
 	}
-	text, _, _ := bodyText(html[:maxSourceBytes], true)
+	text, _, _, _ := bodyText(html[:maxSourceBytes], true)
 	whole := redactCut(text, true) + "\n" + msgBodyCut
 	last := readOne(t, h, utf8.RuneCountInString(whole)-100)
 	if !last.BodyCut || last.Truncated || !strings.HasSuffix(last.Body, "\n"+msgBodyCut) {
@@ -248,7 +248,7 @@ func TestBodyTextHeadLeftOpen(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, cut, _ := bodyText(o.HTML, true); got != tt.want || cut {
+		if got, cut, _, _ := bodyText(o.HTML, true); got != tt.want || cut {
 			t.Errorf("%s: %q, cut %v; want %q", tt.file, got, cut, tt.want)
 		}
 	}
@@ -278,7 +278,7 @@ func TestBodyTextHeadLeftOpen(t *testing.T) {
 		`<xmp/>raw</xmp>after<textarea/>t</textarea>end`:           "rawaftertend",
 		`<p>Hi</p><xmp/>raw</xmp><p>after</p>`:                     "Hi\nraw\nafter",
 	} {
-		if got, _, _ := bodyText(doc, true); got != want {
+		if got, _, _, _ := bodyText(doc, true); got != want {
 			t.Errorf("%s: %q, want %q", doc, got, want)
 		}
 	}

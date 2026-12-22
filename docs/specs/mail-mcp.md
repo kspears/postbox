@@ -492,8 +492,8 @@ and `body`.
   and the tree is written back out. So an uncut HTML body reads as origin/main reads it,
   including where that differs from Postbox's reader (a tag the sanitiser drops, such as `<a>`,
   can come back with the style and close an outer one; a self-closed `<script/>` becomes an
-  ordinary start tag, and what follows up to its end tag goes), with three places where it
-  hides more: `<rp>` text is dropped (even with `style="display:inline"`, which webmail shows),
+  ordinary start tag, and what follows up to its end tag goes), with four places where it
+  hides more: text hidden by an element the sanitiser removes (below), `<rp>` text is dropped (even with `style="display:inline"`, which webmail shows),
   quotes deeper than 10 are written 10 deep, and a body with the word `hidden` that the parser
   refuses (nested deeper than 512 elements) reads as "[This message could not be turned into
   text.]", for a read and for a reply's quote, where origin/main reads it as sent, hidden text
@@ -508,12 +508,19 @@ and `body`.
   such an element has a copy parsed with every tag in place, as a browser builds it; the text
   that copy hides is taken out of the source, and what is left is read as any other body. Tags
   stay, and so does a placeholder for each text, removed at the end, as text decides where the
-  parser reopens an element left open: such an element can only take text away. A link no part
+  parser reopens an element left open: such an element can only take text away (part of a link's own
+  text gone, the link's address, which that text showed, is written after it). The text is not
+  what a browser shows in two cases, both read as hidden: in a body with no doctype, where a
+  browser gives a table its own font size inside `font-size:0`, and a button inside one. When
+  the text taken out had a code word (see the code rule below), every number in the body reads
+  as in a cut body, since a code it named may stand in what is left. A link no part
   of which is seen, for a hidden visibility or a zero font size around it, is read without its
   address, whatever element hides it; one with an image in it keeps it at a zero font size. `dialog` and `datalist` with nothing that hides them, which
   a browser's own style sheet hides, are read as Postbox's reader shows them. The copy is
   parsed within compose's work budget: past it the text is left out and the body is marked
-  `body_cut`. Previews are Postbox's own:
+  `body_cut`. Known limit: a kept element that hides, with a removed one inside it that a
+  browser nests in another way (`<p style="display:none"><button><p>x</p></button></p>`), is
+  read as Postbox's reader shows it, text included. Previews are Postbox's own:
   The same conversion makes `save_draft`'s quote. `snippet` is
   Postbox's own. Remote content is never fetched.
 - A conversation of more than 100 messages in its folder is read as the folder's newest 100
@@ -837,8 +844,8 @@ Text keeps its own space characters. The rules:
   | One element left open with many attributes or long attribute names, then paragraphs | 128 to 512 KiB | memory limit | 0.1 s | 72 to 77 MiB |
 
   An element the sanitiser removes that hides text (above) costs a second budgeted parse: put
-  before the same shapes at 128 and 500 KiB, it makes 400 fonts ended in a table or a select
-  pass the memory limit too, and cuts some others sooner; each is marked `body_cut`.
+  before the same shapes at 128 and 500 KiB, 400 fonts ended in a table or a select reach the
+  memory limit or are cut, and some others are cut sooner; each is marked `body_cut`.
 
   The other 133 of the 150 work-budget shapes and sizes (`growth_test.go`, 128, 256 and
   512 KiB) convert as before; marketing-style mail of layout tables with `overflow:hidden`

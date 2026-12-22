@@ -81,8 +81,8 @@ type result struct {
 
 func (j job) run() result {
 	var r result
-	var ok bool
-	if r.Text, r.Cut, ok = bodyText(j.Source, j.HTML); !ok {
+	var codeHidden, ok bool
+	if r.Text, r.Cut, codeHidden, ok = bodyText(j.Source, j.HTML); !ok {
 		return result{Failed: true}
 	}
 	if j.Strip {
@@ -90,7 +90,7 @@ func (j job) run() result {
 	}
 	switch {
 	case !j.Redact:
-	case j.Cut || r.Cut:
+	case j.Cut || r.Cut || codeHidden:
 		r.Text = redactCutBody(r.Text)
 	default:
 		r.Text = redact(r.Text)

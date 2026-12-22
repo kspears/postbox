@@ -160,7 +160,7 @@ func TestStripQuoted(t *testing.T) {
 
 func TestStripQuotedHTMLBlockquote(t *testing.T) {
 	html := `<div>Works for me.</div><div class="gmail_quote"><div>On Thu, Sam wrote:</div><blockquote class="gmail_quote"><div>Lunch at noon?</div></blockquote></div>`
-	text, _, _ := bodyText(html, true)
+	text, _, _, _ := bodyText(html, true)
 	got, ok := stripQuoted(text)
 	if !ok || strings.Contains(got, "Lunch") || !strings.HasPrefix(got, "Works for me.") {
 		t.Errorf("html: %v %q", ok, got)
@@ -567,7 +567,7 @@ func TestStripThenRedact(t *testing.T) {
 	for _, in := range slices.Concat(stripThenRedactSeeds, redactSeeds) {
 		for _, cut := range []bool{false, true} {
 			got := job{Source: in, Strip: true, Redact: true, Cut: cut}.run().Text
-			text, bodyCut, _ := bodyText(in, false)
+			text, bodyCut, _, _ := bodyText(in, false)
 			s, _ := stripQuoted(text)
 			want := redact(s)
 			if cut || bodyCut {
@@ -683,7 +683,7 @@ func TestStripThenRedactAgainstMain(t *testing.T) {
 				if res.Quote {
 					quoted.Add(1)
 				}
-				text, _, _ := bodyText(in, false)
+				text, _, _, _ := bodyText(in, false)
 				stripped, _ := stripQuoted(text)
 				ref := mainRedact(stripped)
 				if res.Text != ref {

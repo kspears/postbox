@@ -21,7 +21,7 @@ func TestBodyTextDropsHiddenText(t *testing.T) {
 	html := `<html><head><style>.x{display:none}</style></head><body>
 <p>Visible words</p><p hidden>attribute hidden</p><p class="x">sheet hidden</p>
 <p style="display:none">inline hidden</p><script>alert(1)</script></body></html>`
-	got, _, _ := bodyText(html, true)
+	got, _, _, _ := bodyText(html, true)
 	if !strings.Contains(got, "Visible words") {
 		t.Errorf("visible text missing: %q", got)
 	}
@@ -103,6 +103,31 @@ func TestHiddenOnRemovedElements(t *testing.T) {
 	}
 }
 
+// The hidden attribute is read from the body as sent: written back out for the sanitiser, these
+// parse to another tree, where a hidden button or nobr ends before the text.
+func TestHiddenAttributeMisnested(t *testing.T) {
+	for _, tag := range []string{"button", "nobr"} {
+		doc := fmt.Sprintf(`A<%[1]s hidden><table><%[1]s></%[1]s>SECRET</table></%[1]s>B`, tag)
+		if got := (job{Source: doc, HTML: true}).run().Text; strings.Contains(got, "SECRET") {
+			t.Errorf("%s: %q", doc, got)
+		}
+	}
+}
+
+// A code stays masked when the words that name it go with a removed tag; other bodies with
+// hidden text keep their numbers.
+func TestHiddenCodeWordStillMasks(t *testing.T) {
+	for doc, want := range map[string]string{
+		`<label style="display:none">Your verification code is</label><p>482913</p>`:              "[number]",
+		`<x-pre hidden>Your sign-in code</x-pre><h1>482913</h1><p>Enter it to continue.</p>`:      "[number]\nEnter it to continue.",
+		`<label style="display:none">Your browser is too old</label><p>Order 482913 shipped.</p>`: "Order 482913 shipped.",
+	} {
+		if got := (job{Source: doc, HTML: true, Redact: true}).run().Text; got != want {
+			t.Errorf("%s: %q, want %q", doc, got, want)
+		}
+	}
+}
+
 // Elements a browser's own style sheet hides: rp is let through by the sanitiser and dropped;
 // dialog and datalist are not let through, so their text is shown in Postbox's reader as plain
 // text, and is read as shown.
@@ -112,7 +137,7 @@ func TestBrowserHiddenElements(t *testing.T) {
 		`<p>Hello</p><dialog>Shown</dialog>`:        "Hello\nShown",
 		`<p>Hello</p><datalist>Shown</datalist>`:    "Hello\nShown",
 	} {
-		if got, _, _ := bodyText(doc, true); got != want {
+		if got, _, _, _ := bodyText(doc, true); got != want {
 			t.Errorf("%s: %q, want %q", doc, got, want)
 		}
 	}

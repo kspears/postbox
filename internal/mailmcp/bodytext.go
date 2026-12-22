@@ -55,25 +55,39 @@ func bodyEnd(src pbmail.Source, complex bool) string {
 // sanitiser drops the attribute and the text would show; that rewrite runs only in the
 // conversion helper (see convert), whose memory limit bounds the tree it builds. cut reports
 // that the text is not the whole body, which is too complex to convert (see compose.VisibleText).
-// ok is false when the hidden attributes could not be rewritten: the body is then not read at
-// all, because its hidden text would show.
-func bodyText(source string, html bool) (text string, cut, ok bool) {
+// codeHidden reports that a code word (see redactCodes) went with a removed tag's text, so a
+// code it named can stand in text without it. ok is false when the hidden attributes could not
+// be rewritten: the body is then not read at all, because its hidden text would show.
+func bodyText(source string, html bool) (text string, cut, codeHidden, ok bool) {
 	if !html {
-		return strings.TrimSpace(source), false, true
+		return strings.TrimSpace(source), false, false, true
 	}
-	if strings.Contains(strings.ToLower(source), "hidden") {
-		if source, ok = unhideAttribute(source); !ok {
-			return "", false, false
-		}
+	doc, ok := unhide(source)
+	if !ok {
+		return "", false, false, false
 	}
-	res := render.HTML(source, render.Options{})
-	visible, dropCut := compose.DropHidden(source, res.CSS)
-	if visible != source {
-		// The sheet stays the whole body's: its text can be among what was dropped.
-		res.HTML = render.HTML(visible, render.Options{}).HTML
-	}
+	res := render.HTML(doc, render.Options{})
 	text, cut = compose.VisibleText(res.HTML, res.CSS)
-	return text, cut || dropCut, true
+	// source, not doc: a tree written back out does not always parse to the same tree.
+	visible, dropCut := compose.DropHidden(source, res.CSS)
+	if visible == source {
+		return text, cut, false, true
+	}
+	if doc, ok = unhide(visible); !ok {
+		return "", false, false, false
+	}
+	before := codeWords(text)
+	// The sheet stays the whole body's: its text can be among what was dropped.
+	text, cut = compose.VisibleText(render.HTML(doc, render.Options{}).HTML, res.CSS)
+	return text, cut || dropCut, codeWords(text) < before, true
+}
+
+// unhide is unhideAttribute for a body that may have the attribute.
+func unhide(doc string) (string, bool) {
+	if !strings.Contains(strings.ToLower(doc), "hidden") {
+		return doc, true
+	}
+	return unhideAttribute(doc)
 }
 
 // unhideAttribute rewrites every element with the hidden attribute to carry display:none in its

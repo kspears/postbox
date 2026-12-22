@@ -144,7 +144,8 @@ func (p *pruner) hiddenByRemoved(doc string) bool {
 }
 
 // filteredToken is z's current tag with its style filtered as render.HTML filters it, so that
-// a declaration a browser would not read does not count.
+// a declaration a browser would not read does not count, and with display:none in it for a
+// hidden attribute.
 func filteredToken(z *nethtml.Tokenizer) nethtml.Token {
 	t := z.Token()
 	for i, a := range t.Attr {
@@ -152,6 +153,15 @@ func filteredToken(z *nethtml.Tokenizer) nethtml.Token {
 			t.Attr[i].Val = render.FilterInlineStyle(a.Val)
 		}
 	}
+	if !slices.ContainsFunc(t.Attr, func(a nethtml.Attribute) bool { return a.Key == "hidden" }) {
+		return t
+	}
+	i := slices.IndexFunc(t.Attr, func(a nethtml.Attribute) bool { return a.Key == "style" })
+	if i < 0 {
+		i = len(t.Attr)
+		t.Attr = append(t.Attr, nethtml.Attribute{Key: "style"})
+	}
+	t.Attr[i].Val = "display:none;" + t.Attr[i].Val
 	return t
 }
 

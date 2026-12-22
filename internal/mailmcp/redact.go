@@ -227,6 +227,11 @@ func redactCodes(s string, r numberRules) string {
 }
 
 // isYear reports whether v is a plausible year, which "valid until 2027" should keep.
+// codeWords counts the code words in s, by either set of rules.
+func codeWords(s string) int {
+	return len(mainRules.codeWord.FindAllStringIndex(s, -1)) + len(spaceRules.codeWord.FindAllStringIndex(s, -1))
+}
+
 func isYear(v string) bool {
 	return len(v) == 4 && (strings.HasPrefix(v, "19") || strings.HasPrefix(v, "20"))
 }
