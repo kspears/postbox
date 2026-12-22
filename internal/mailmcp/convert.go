@@ -22,7 +22,9 @@ import (
 //   - It keeps the memory its runtime holds (heap and stacks) under childMaxHeap: a garbage
 //     collector target of half that, and a watchdog that exits past it. It asks the kernel to
 //     pick it first should the container run out of memory anyway.
-//   - The parent reads at most maxHelperOutput bytes of its answer.
+//   - The parent reads at most maxHelperOutput bytes of its answer, or maxPageOutput for a
+//     read's page: a read asks for the page it returns (Chars from Offset), so the server never
+//     holds a whole body's text, which redaction can make several times the body.
 //   - It has an empty environment, and uses no network and no file.
 //
 // childMaxHeap is sized from the body compose's work budget lets cost the most, 400 open fonts
@@ -35,6 +37,9 @@ var (
 	convertTimeout  = 10 * time.Second
 	childMaxHeap    = 64 << 20
 	maxHelperOutput = 8 << 20
+	// maxPageOutput is far above a page's answer: bodyLimit characters, each at most 6 bytes
+	// written as JSON.
+	maxPageOutput = 64 << 10
 )
 
 // ConvertArg is the argument that starts the binary as the conversion helper. It is internal:
@@ -57,21 +62,30 @@ type job struct {
 	Redact bool   `json:"redact,omitempty"` // redact the text
 	// Cut says Source is the start of a longer body, so its text is redacted as redactCutBody
 	// does.
-	Cut     bool `json:"cut,omitempty"`
-	MaxHeap int  `json:"max_heap"`
+	Cut bool `json:"cut,omitempty"`
+	// Chars, when more than 0, asks for a page: at most Chars characters of the text from
+	// character Offset on, after End is added to it. End is the line that ends a body not read
+	// whole (bodyEnd), or "".
+	Chars   int    `json:"chars,omitempty"`
+	Offset  int    `json:"offset,omitempty"`
+	End     string `json:"end,omitempty"`
+	MaxHeap int    `json:"max_heap"`
 	// Limit is the most time the helper is given, at most convertTimeout; 0 is convertTimeout.
 	Limit time.Duration `json:"-"`
 }
 
-// result is a job's text. Cut: the body was too complex to convert whole (bodyText); Quote:
-// quoted text was taken out. Failed: the conversion did not finish, by time, memory, a crash, an
-// answer that is not one or hidden attributes that could not be rewritten (bodyText), and Text
-// is empty.
+// result is a job's text, or the page of it asked for. Cut: the body was too complex to convert
+// whole (bodyText); Quote: quoted text was taken out; Truncated: more text follows the page;
+// BodyCut: the text ends in a line saying it is not the whole body. Failed: the conversion did
+// not finish, by time, memory, a crash, an answer that is not one or hidden attributes that
+// could not be rewritten (bodyText), and Text is empty.
 type result struct {
-	Text   string `json:"text"`
-	Cut    bool   `json:"cut,omitempty"`
-	Quote  bool   `json:"quote,omitempty"`
-	Failed bool   `json:"-"`
+	Text      string `json:"text"`
+	Cut       bool   `json:"cut,omitempty"`
+	Quote     bool   `json:"quote,omitempty"`
+	Truncated bool   `json:"truncated,omitempty"`
+	BodyCut   bool   `json:"body_cut,omitempty"`
+	Failed    bool   `json:"-"`
 	// Took is how long the helper ran.
 	Took time.Duration `json:"-"`
 	// Stopped: the helper was stopped at a Limit shorter than convertTimeout, so the body was
@@ -95,10 +109,29 @@ func (j job) run() result {
 	default:
 		r.Text = redact(r.Text)
 	}
+	if j.Chars > 0 {
+		r.page(j)
+	}
 	return r
 }
 
-var conversions slots
+// page cuts r's text to the page j asks for, once the line that ends a body not read whole is
+// added. A conversion cut comes first in the text, so it is the one named.
+func (r *result) page(j job) {
+	end := j.End
+	if r.Cut {
+		end = msgBodyComplex
+	}
+	if end != "" {
+		if r.Text != "" {
+			end = "\n" + end
+		}
+		r.Text, r.BodyCut = r.Text+end, true
+	}
+	r.Text, r.Truncated = cut(r.Text, j.Offset, j.Chars)
+}
+
+var conversions = slots{size: maxConversions}
 
 // convert turns j into text in a helper once mailbox has no conversion running and fewer than
 // maxConversions are. It waits as long as ctx allows; ctx ending stops the helper too. Only
@@ -136,13 +169,16 @@ func runHelper(ctx context.Context, j job) (result, bool) {
 	if err != nil {
 		return result{}, false
 	}
-	in, err := json.Marshal(j)
-	if err != nil {
+	// Without HTML escaping, a body's < and > are a byte each, not six.
+	var in bytes.Buffer
+	enc := json.NewEncoder(&in)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(j); err != nil {
 		return result{}, false
 	}
 	cmd := exec.CommandContext(ctx, exe, helperArgs...)
 	cmd.Env = []string{}
-	cmd.Stdin = bytes.NewReader(in)
+	cmd.Stdin = &in
 	cmd.WaitDelay = time.Second
 	out, err := cmd.StdoutPipe()
 	if err != nil {
@@ -151,11 +187,15 @@ func runHelper(ctx context.Context, j job) (result, bool) {
 	if err := cmd.Start(); err != nil {
 		return result{}, false
 	}
-	answer, readErr := io.ReadAll(io.LimitReader(out, int64(maxHelperOutput)+1))
-	if len(answer) > maxHelperOutput {
+	limit := maxHelperOutput
+	if j.Chars > 0 {
+		limit = maxPageOutput
+	}
+	answer, readErr := io.ReadAll(io.LimitReader(out, int64(limit)+1))
+	if len(answer) > limit {
 		cmd.Process.Kill()
 	}
-	if err := cmd.Wait(); err != nil || readErr != nil || len(answer) > maxHelperOutput {
+	if err := cmd.Wait(); err != nil || readErr != nil || len(answer) > limit {
 		return result{}, false
 	}
 	var r result
@@ -204,8 +244,9 @@ func watchHeap(limit uint64) {
 	}
 }
 
-// slots holds the conversions running: at most maxConversions, one per mailbox.
+// slots holds the calls doing one costly thing: at most size at once, one per mailbox.
 type slots struct {
+	size      int
 	all       chan struct{}
 	mu        sync.Mutex
 	mailboxes map[string]*mailboxSlot
@@ -222,7 +263,7 @@ func (s *slots) acquire(ctx context.Context, mailbox string) (func(), error) {
 	s.mu.Lock()
 	if s.mailboxes == nil {
 		s.mailboxes = map[string]*mailboxSlot{}
-		s.all = make(chan struct{}, maxConversions)
+		s.all = make(chan struct{}, s.size)
 	}
 	m := s.mailboxes[mailbox]
 	if m == nil {
