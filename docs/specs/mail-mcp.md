@@ -492,8 +492,9 @@ and `body`.
   and the tree is written back out. So an uncut HTML body reads as origin/main reads it,
   including where that differs from Postbox's reader (a tag the sanitiser drops, such as `<a>`,
   can come back with the style and close an outer one; a self-closed `<script/>` becomes an
-  ordinary start tag, and what follows up to its end tag goes), with four places where it
-  hides more: text hidden by an element the sanitiser removes (below), `<rp>` text is dropped (even with `style="display:inline"`, which webmail shows),
+  ordinary start tag, and what follows up to its end tag goes), with five places where it
+  hides more: text hidden by an element the sanitiser removes and the address of a link no part
+  of which is seen (both below), `<rp>` text is dropped (even with `style="display:inline"`, which webmail shows),
   quotes deeper than 10 are written 10 deep, and a body with the word `hidden` that the parser
   refuses (nested deeper than 512 elements) reads as "[This message could not be turned into
   text.]", for a read and for a reply's quote, where origin/main reads it as sent, hidden text
