@@ -131,7 +131,7 @@ func (r *result) page(j job) {
 	r.Text, r.Truncated = cut(r.Text, j.Offset, j.Chars)
 }
 
-var conversions slots
+var conversions = slots{size: maxConversions}
 
 // convert turns j into text in a helper once mailbox has no conversion running and fewer than
 // maxConversions are. It waits as long as ctx allows; ctx ending stops the helper too. Only
@@ -244,8 +244,9 @@ func watchHeap(limit uint64) {
 	}
 }
 
-// slots holds the conversions running: at most maxConversions, one per mailbox.
+// slots holds the calls doing one costly thing: at most size at once, one per mailbox.
 type slots struct {
+	size      int
 	all       chan struct{}
 	mu        sync.Mutex
 	mailboxes map[string]*mailboxSlot
@@ -262,7 +263,7 @@ func (s *slots) acquire(ctx context.Context, mailbox string) (func(), error) {
 	s.mu.Lock()
 	if s.mailboxes == nil {
 		s.mailboxes = map[string]*mailboxSlot{}
-		s.all = make(chan struct{}, maxConversions)
+		s.all = make(chan struct{}, s.size)
 	}
 	m := s.mailboxes[mailbox]
 	if m == nil {

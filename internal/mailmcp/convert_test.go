@@ -89,7 +89,7 @@ func TestConvertFailures(t *testing.T) {
 // At most maxConversions run at once, at most one of them for any mailbox, and a call
 // waiting for its turn gives up when its context ends.
 func TestConversionSlots(t *testing.T) {
-	var s slots
+	s := slots{size: maxConversions}
 	var mu sync.Mutex
 	running, most := map[string]int{}, 0
 	total := 0
@@ -501,5 +501,35 @@ func TestHelperPageLikeWhole(t *testing.T) {
 				t.Errorf("%d at %d+%d: got %q %v %v, want %q %v %v", i, at.offset, at.chars, got.Text, got.Truncated, got.BodyCut, want, wantMore, bodyCut)
 			}
 		}
+	}
+}
+
+// A conversation read waits for a place among the loads, gives up when its request ends, and
+// leaves none held once it has answered, here with "nothing with that id".
+func TestConversationLoadSlot(t *testing.T) {
+	h := bodyHandler(t, "<p>Hello</p>")
+	s := &session{mailbox: "a@example.test", password: goodPW}
+	in := readArgs{Folder: "INBOX", ID: 7}
+	var held []func()
+	for _, mailbox := range []string{"x@example.test", "y@example.test"} {
+		done, err := loads.acquire(t.Context(), mailbox)
+		if err != nil {
+			t.Fatal(err)
+		}
+		held = append(held, done)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	if _, err := h.readConversation(ctx, s, in); err == nil {
+		t.Error("a read went on with every place held")
+	}
+	for _, done := range held {
+		done()
+	}
+	if _, err := h.readConversation(t.Context(), s, in); err == nil || !strings.Contains(err.Error(), "Nothing with that id") {
+		t.Errorf("got %v", err)
+	}
+	if n := len(loads.all); n != 0 {
+		t.Errorf("%d places held after the read", n)
 	}
 }

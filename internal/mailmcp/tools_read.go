@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -451,6 +452,18 @@ func (h *Handler) readConversation(ctx context.Context, s *session, in readArgs)
 		MessagesOmitted int `json:"messages_omitted,omitempty"`
 	}
 	var msgs []pbmail.Message
+	// A conversation's place among the loads is held until its headers are cut to the answer's
+	// budget, and given up before any body is converted, so a read never holds it and a
+	// conversion slot at once.
+	loaded := func() {}
+	if in.ID != 0 {
+		done, err := loads.acquire(ctx, s.mailbox)
+		if err != nil {
+			return nil, err
+		}
+		loaded = sync.OnceFunc(done)
+		defer loaded()
+	}
 	err := h.pool.Do(ctx, s.account(), func(c *pbmail.Conn) error {
 		var err error
 		if in.ID != 0 {
@@ -474,8 +487,9 @@ func (h *Handler) readConversation(ctx context.Context, s *session, in readArgs)
 		}
 		// Past maxAnswerHeaders, the older messages are left out, as past
 		// maxConversationMessages, before anything more is read for them.
+		// Copied, so the messages left out are not kept alive by the slices' arrays.
 		left := len(msgs) - headersFit(out.Messages)
-		msgs, out.Messages = msgs[left:], out.Messages[left:]
+		msgs, out.Messages = slices.Clone(msgs[left:]), slices.Clone(out.Messages[left:])
 		out.MessagesOmitted += left
 		// The unsubscribe headers, for the conversation's own folder only: the owner's replies
 		// from Sent never offer one.
@@ -496,6 +510,7 @@ func (h *Handler) readConversation(ctx context.Context, s *session, in readArgs)
 		}
 		return nil
 	})
+	loaded()
 	if err != nil {
 		return nil, err
 	}
@@ -508,6 +523,14 @@ func (h *Handler) readConversation(ctx context.Context, s *session, in readArgs)
 // maxConversationMessages is how many of a conversation's messages, the newest, a read
 // returns: a sender can thread thousands together.
 const maxConversationMessages = 100
+
+// maxLoads is how many conversations are read at once across the process, one of them at most
+// for any mailbox. Reading a sender-built conversation's headers holds tens of MiB before they
+// are cut to maxAnswerHeaders (the mail package reads all of them first): one read peaked the
+// container at 92 MiB, four at once at 221 MiB, and eight at once got it killed.
+const maxLoads = 2
+
+var loads = slots{size: maxLoads}
 
 // maxAnswerHeaders is the most bytes of message headers, as written in the result, that one
 // read holds (owner's decision, 2026-12-22): every header value is capped, but a sender can
