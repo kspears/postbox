@@ -81,8 +81,10 @@ func bodyText(source string, html bool) (text string, cut bool, was string, ok b
 	}
 	was = text
 	// The sheet stays the whole body's: its text can be among what was dropped.
-	text, cut = compose.VisibleText(render.HTML(doc, render.Options{}).HTML, res.CSS)
-	return closeGaps(text), cut || dropCut, was, true
+	text, again := compose.VisibleText(render.HTML(doc, render.Options{}).HTML, res.CSS)
+	// A cut first conversion counts though this one is whole: was then ends at the cut, and what
+	// masks a number can be past it.
+	return closeGaps(text), cut || again || dropCut, was, true
 }
 
 var goneLine = regexp.MustCompile(`(?m)^[ \t]*` + compose.Dropped + `[ \t` + compose.Dropped + `]*(?:\n|\z)`)

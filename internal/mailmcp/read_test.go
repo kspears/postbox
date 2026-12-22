@@ -183,6 +183,20 @@ func TestHiddenTextKeepsMasks(t *testing.T) {
 	}
 }
 
+// A body too complex to convert with its hidden text in place shows no digit, though without the
+// text it converts whole: the word that has the number masked can be past the cut.
+func TestHiddenTextPastCut(t *testing.T) {
+	long := strings.Repeat("z", 4000)
+	for doc, want := range map[string]string{
+		`<p>Use 482913</p><label style="display:none"><a href="mailto:` + long + `">` + strings.Repeat("<p><i></i></p>", 12000) + `</a>is your code</label>`:                                     "Use [number]",
+		`<p>Call 555-123-4567 24</p><label style="display:none"><a href="https://y.test/` + long + `">` + strings.Repeat("<p><i></i></p>", 12000) + `</a>9876</label><p>Got 0.123451206 SOL</p>`: "Call [number]\n\nGot [number] SOL",
+	} {
+		if r := (job{Source: doc, HTML: true, Redact: true}).run(); r.Text != want || !r.Cut {
+			t.Errorf("%.40s: got %.200q, cut %v; want %q, cut", doc, r.Text, r.Cut, want)
+		}
+	}
+}
+
 // Elements a browser's own style sheet hides: rp is let through by the sanitiser and dropped;
 // dialog and datalist are not let through, so their text is shown in Postbox's reader as plain
 // text, and is read as shown.

@@ -541,7 +541,8 @@ and `body`.
   without its address; one with an image in it keeps it at a zero font size. `dialog` and `datalist` with nothing that hides them, which
   a browser's own style sheet hides, are read as Postbox's reader shows them. The copy is
   parsed within compose's work budget: past it the text is left out and the body is marked
-  `body_cut`; one whose text to take out is raw text holding tags (`<noembed><b></noembed>`) or
+  `body_cut`, as is a body past the budget with its hidden text in place, whose digits are all
+  masked though it would convert whole without that text; one whose text to take out is raw text holding tags (`<noembed><b></noembed>`) or
   the end of a CDATA section, after an `svg` or `math` tag, is not read at all and marked the
   same, as parsers read those differently. Known limit: a kept element that hides, with a removed one inside it that a
   browser nests in another way (`<p style="display:none"><button><p>x</p></button></p>`), is
