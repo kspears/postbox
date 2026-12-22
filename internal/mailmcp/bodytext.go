@@ -166,13 +166,21 @@ func setStyle(n *nethtml.Node) {
 }
 
 // cut returns text from character offset on, at most limit characters, and whether more
-// follows.
+// follows. It walks text rather than converting it to runes, so a long text is not copied;
+// each byte that is not UTF-8 counts as one character and becomes U+FFFD, as in a conversion.
 func cut(text string, offset, limit int) (string, bool) {
-	r := []rune(text)
-	offset = min(max(offset, 0), len(r))
-	r = r[offset:]
-	if len(r) > limit {
-		return string(r[:limit]), true
+	offset = max(offset, 0)
+	var b strings.Builder
+	n := 0
+	for _, r := range text {
+		switch {
+		case n < offset:
+		case n-offset < limit:
+			b.WriteRune(r)
+		default:
+			return b.String(), true
+		}
+		n++
 	}
-	return string(r), false
+	return b.String(), false
 }

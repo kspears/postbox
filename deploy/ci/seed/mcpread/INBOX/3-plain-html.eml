@@ -1,0 +1,9 @@
+From: Plain Label <plain-label@example.org>
+To: mcpread@example.test
+Subject: Labelled plain, sent as HTML
+Message-ID: <mcpread-plain-html@example.org>
+Date: Thu, 3 Dec 2026 09:00:00 +0000
+Content-Type: text/plain; charset=utf-8
+
+<!DOCTYPE html><html><head><title>x</title><style>p{color:red}</style></head>
+<body><p>Your order has shipped.</p><p>It arrives Friday.</p></body></html>

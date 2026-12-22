@@ -1,12 +1,15 @@
 package mailmcp
 
 import (
+	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -446,10 +449,24 @@ func (h *Handler) readConversation(ctx context.Context, s *session, in readArgs)
 	var out struct {
 		Messages []messageOut `json:"messages"`
 		// MessagesOmitted counts the conversation's older messages left out past
-		// maxConversationMessages, read one at a time with uid.
+		// maxConversationMessages or maxAnswerHeaders, read one at a time with uid.
 		MessagesOmitted int `json:"messages_omitted,omitempty"`
 	}
 	var msgs []pbmail.Message
+	// A conversation's place among the loads is taken before a connection is: a read waiting
+	// for it holds none of its mailbox's connections, and the pool limits how long the holder
+	// waits for one. It is given up once the headers are cut to the answer's budget, before the
+	// unsubscribe headers are fetched and any body is converted, so a read never holds it and a
+	// conversion slot at once.
+	loaded := func() {}
+	if in.ID != 0 {
+		done, err := loads.acquire(ctx, s.mailbox)
+		if err != nil {
+			return nil, err
+		}
+		loaded = sync.OnceFunc(done)
+		defer loaded()
+	}
 	err := h.pool.Do(ctx, s.account(), func(c *pbmail.Conn) error {
 		var err error
 		if in.ID != 0 {
@@ -468,6 +485,28 @@ func (h *Handler) readConversation(ctx context.Context, s *session, in readArgs)
 			return folderError(err, in.Folder)
 		}
 		out.Messages = make([]messageOut, len(msgs))
+		for i, m := range msgs {
+			out.Messages[i] = messageHeaders(m)
+		}
+		// Past maxAnswerHeaders, the folder's older messages are left out, as past
+		// maxConversationMessages, before anything more is read for them.
+		keep := keepHeaders(in.Folder, out.Messages)
+		// The bodies need no more of a message than its folder, uid and whether it has a body;
+		// the rest, uncut, is freed before the place among the loads is given up.
+		var keptMsgs []pbmail.Message
+		var keptOut []messageOut
+		for i, k := range keep {
+			m := msgs[i]
+			switch {
+			case k:
+				keptMsgs = append(keptMsgs, pbmail.Message{Folder: m.Folder, UID: m.UID, HasBody: m.HasBody, Unreadable: m.Unreadable})
+				keptOut = append(keptOut, out.Messages[i])
+			case m.Folder == in.Folder:
+				out.MessagesOmitted++
+			}
+		}
+		msgs, out.Messages = keptMsgs, keptOut
+		loaded()
 		// The unsubscribe headers, for the conversation's own folder only: the owner's replies
 		// from Sent never offer one.
 		var own []imap.UID
@@ -481,7 +520,6 @@ func (h *Handler) readConversation(ctx context.Context, s *session, in readArgs)
 			return err
 		}
 		for i, m := range msgs {
-			out.Messages[i] = messageHeaders(m)
 			if target, _ := oneClick(headers[m.UID]); m.Folder == in.Folder && target != nil {
 				out.Messages[i].CanUnsubscribe = true
 			}
@@ -500,6 +538,75 @@ func (h *Handler) readConversation(ctx context.Context, s *session, in readArgs)
 // maxConversationMessages is how many of a conversation's messages, the newest, a read
 // returns: a sender can thread thousands together.
 const maxConversationMessages = 100
+
+// maxLoads is how many conversations are read at once across the process, one of them at most
+// for any mailbox. Reading a sender-built conversation's headers holds tens of MiB before they
+// are cut to maxAnswerHeaders (the mail package reads all of them first): eight reads at once
+// across two mailboxes got the container killed for memory, peaked it at 219 and 235 MiB with
+// two places, and at 112 and 124 MiB with one, where an ordinary read in a third mailbox took
+// about 5 s, as with two.
+const maxLoads = 1
+
+var loads = slots{size: maxLoads}
+
+// maxAnswerHeaders is the most bytes of message headers, as written in the result, that one
+// read holds (owner's decision, 2026-12-22): every header value is capped, but a sender can
+// fill a hundred messages' headers to their caps, about 170 KB each.
+const maxAnswerHeaders = 1 << 20
+
+// keepHeaders says which of msgs a read of folder keeps while every kept message's headers fit
+// maxAnswerHeaders, each group from the highest uid down (a sender writes the Date, not the
+// uid; list_conversations names a conversation's latest message by uid too): the folder's last
+// message always, then the owner's replies from other folders (Sent), which no more than that
+// one message of a sender's can push out, then the folder's other messages. The folder's messages left
+// out are older than every one kept, each read alone by uid; replies left out are not counted,
+// as those past the most a conversation gives are not.
+func keepHeaders(folder string, msgs []messageOut) []bool {
+	var own, replies []int
+	for i, m := range msgs {
+		if m.Folder == folder {
+			own = append(own, i)
+		} else {
+			replies = append(replies, i)
+		}
+	}
+	byArrival := func(a, b int) int { return cmp.Compare(msgs[b].UID, msgs[a].UID) }
+	slices.SortFunc(own, byArrival)
+	slices.SortFunc(replies, byArrival)
+	keep := make([]bool, len(msgs))
+	total := 0
+	if len(own) > 0 {
+		keep[own[0]], total = true, headerSize(msgs[own[0]])
+		own = own[1:]
+	}
+	for _, group := range [][]int{replies, own} {
+		for _, i := range group {
+			if total += headerSize(msgs[i]); total > maxAnswerHeaders {
+				total -= headerSize(msgs[i])
+				break
+			}
+			keep[i] = true
+		}
+	}
+	return keep
+}
+
+// headerSize is the bytes m takes in a result, as the result is written.
+func headerSize(m messageOut) int {
+	var n byteCount
+	enc := json.NewEncoder(&n)
+	enc.SetEscapeHTML(false)
+	enc.Encode(m)
+	return int(n)
+}
+
+// byteCount counts the bytes written to it.
+type byteCount int
+
+func (c *byteCount) Write(p []byte) (int, error) {
+	*c += byteCount(len(p))
+	return len(p), nil
+}
 
 // maxConversionTime is the most time one read spends in helpers (see convert): past it, the
 // bodies left are omitted, as past totalLimit, so a sender's thread of bodies that are slow to
@@ -539,9 +646,12 @@ func (h *Handler) readBodies(ctx context.Context, s *session, msgs []pbmail.Mess
 			return err
 		}
 		// In a conversation, a reply's quote of earlier messages repeats what the result
-		// already holds; the oldest message keeps its quote, which may be all there is.
+		// already holds; the oldest message keeps its quote, which may be all there is. The
+		// helper returns only the page asked for, so the server never holds a whole body's text.
+		// A body not read whole ends in a line saying why, which offset reaches too, and is
+		// marked, so what was read never passes for the whole.
 		res, err := convert(ctx, s.mailbox, job{Source: src.Text, HTML: src.HTML, Strip: in.ID != 0 && i > 0, Redact: true, Cut: src.Truncated || src.Damaged,
-			Limit: maxConversionTime - took})
+			Chars: min(bodyLimit, totalLimit-total), Offset: in.Offset, End: bodyEnd(src, false), Limit: maxConversionTime - took})
 		if err != nil {
 			return err
 		}
@@ -556,19 +666,8 @@ func (h *Handler) readBodies(ctx context.Context, s *session, msgs []pbmail.Mess
 			total += len([]rune(o.Body))
 			continue
 		}
-		text, complex := res.Text, res.Cut
-		o.QuoteOmitted = res.Quote
-		// A body not read whole ends in a line saying why, which offset reaches too, and is
-		// marked, so what was read never passes for the whole. A conversion cut comes first in
-		// the text, so it is the one named.
-		if end := bodyEnd(src, complex); end != "" {
-			if text != "" {
-				end = "\n" + end
-			}
-			text, o.BodyCut = text+end, true
-		}
-		o.Body, o.Truncated = cut(text, in.Offset, min(bodyLimit, totalLimit-total))
-		total += len([]rune(o.Body))
+		o.Body, o.Truncated, o.BodyCut, o.QuoteOmitted = res.Text, res.Truncated, res.BodyCut, res.Quote
+		total += utf8.RuneCountInString(o.Body)
 	}
 	return nil
 }

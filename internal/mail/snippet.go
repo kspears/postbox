@@ -75,7 +75,9 @@ func (c *Conn) snippets(texts []textAt) (map[imap.UID]snippetText, error) {
 	// A pool that sets SnippetLength reads a snippet's cut from the flag; webmail reads it
 	// from the "…" a snippet cut by length ends in.
 	runes, marked := snippetRunes, true
+	var keepTag func(string) bool
 	if c.pool != nil {
+		keepTag = c.pool.KeepTag
 		runes, marked = c.pool.snippetLength(), c.pool.SnippetLength == 0
 	}
 
@@ -95,7 +97,7 @@ func (c *Conn) snippets(texts []textAt) (map[imap.UID]snippetText, error) {
 		}
 		for _, b := range bufs {
 			raw := b.FindBodySection(s)
-			text, cut := snippet(raw, wanted[b.UID].part, runes, marked)
+			text, cut := snippet(raw, wanted[b.UID].part, runes, marked, keepTag)
 			out[b.UID] = snippetText{text, cut}
 		}
 	}
@@ -103,32 +105,38 @@ func (c *Conn) snippets(texts []textAt) (map[imap.UID]snippetText, error) {
 }
 
 // textPart picks the part a person would read first: the first text/plain part that is not an
-// attachment, else the first such text/html part. path is nil for a single-part message.
+// attachment, or, when there is none or it is blank, the first such text/html part. path is nil
+// for a single-part message.
 func textPart(bs imap.BodyStructure) (path []int, part *imap.BodyStructureSinglePart) {
 	if bs == nil {
 		return nil, nil
 	}
 	var htmlPath []int
 	var htmlPart *imap.BodyStructureSinglePart
+	// Some senders send an empty plain part, or a line break, beside the HTML one. Only the
+	// HTML stands in for it: a later plain part is an attachment to the reader (see plan).
+	blank := func() bool { return part == nil || part.Size <= 2 }
 	bs.Walk(func(p []int, s imap.BodyStructure) bool {
 		single, ok := s.(*imap.BodyStructureSinglePart)
-		if !ok || part != nil {
-			return part == nil
+		if !ok || !blank() {
+			return blank()
 		}
 		if isAttachment(single) {
 			return true
 		}
 		switch strings.ToLower(single.MediaType()) {
 		case "text/plain":
-			path, part = slices.Clone(p), single
+			if part == nil {
+				path, part = slices.Clone(p), single
+			}
 		case "text/html":
 			if htmlPart == nil {
 				htmlPath, htmlPart = slices.Clone(p), single
 			}
 		}
-		return part == nil
+		return blank()
 	})
-	if part == nil {
+	if blank() && htmlPart != nil {
 		path, part = htmlPath, htmlPart
 	}
 	// A single-part message is fetched as BODY[TEXT], not BODY[1].
@@ -139,6 +147,98 @@ func textPart(bs imap.BodyStructure) (path []int, part *imap.BodyStructureSingle
 }
 
 var quotedLines = regexp.MustCompile(`(?m)^\s*>.*$`)
+
+// tag matches a common HTML tag, as some senders leave in a plain part: a paragraph, a line
+// break, a link, a table cell. The name must end at a space, a slash or the bracket, so an
+// address in angle brackets (<a@example.com>) is not a tag, and the attributes must close on
+// the same line within maxTag bytes (room for a tracking link), so a stray "<a few" does not
+// swallow what follows. The pattern leaves the limit to the code: a counted repeat of that size
+// made a crafted snippet cost 200 ms.
+const tag = `(?i:</?(?:a|b|br|div|em|font|h[1-6]|hr|i|img|li|ol|p|span|strong|table|tbody|td|th|tr|u|ul)(?:\s[^<>\n]*)?/?>)`
+
+const maxTag = 1024
+
+var (
+	markup = regexp.MustCompile(tag)
+	// markupOrEntity also finds an entity, and a link, whose text is kept as it is. A link goes
+	// on through a number written in groups, as it does once the number is masked.
+	markupOrEntity = regexp.MustCompile(tag + `|(?i:https?://)(?:[^\s<>]*[0-9][\s\p{Zs}]+[0-9])*[^\s<>]*|&#?[0-9A-Za-z]+;`)
+)
+
+// plainMarkup drops the tags from a plain part that holds two or more, and decodes its
+// entities. A single tag may be one the sender wrote about, so it stays.
+//
+// The mail MCP server masks numbers and links in what this returns, so it must not build one
+// the sender's text did not have, or break one up. Where a tag, a space entity or a zero-width
+// character went from between two digits, a "|" keeps the numbers apart. A link's entities stay,
+// as "&gt;" would end the link before its token, and so does any other whose character a rule
+// could read as part of a number, word or mark: see decodable.
+//
+// A tag stays when keepTag, if any, says so of it as snippet would write it: see Pool.KeepTag.
+func plainMarkup(text string, keepTag func(string) bool) string {
+	tags := slices.DeleteFunc(markup.FindAllStringIndex(text, -1), func(m []int) bool { return m[1]-m[0] > maxTag })
+	if len(tags) < 2 {
+		return text
+	}
+	var b strings.Builder
+	last := byte(0) // the last byte written that is not white space
+	gap := false    // a tag or space entity went since
+	hidden := false // a zero-width character was written since
+	write := func(s string) {
+		if gap {
+			b.WriteByte(' ')
+		}
+		// snippet drops a word of zero-width characters alone, so they part no numbers.
+		blank := func(r rune) bool { return unicode.IsSpace(r) || invisibleRune(r) }
+		if t := strings.TrimFunc(s, blank); t == "" {
+			hidden = hidden || strings.ContainsFunc(s, invisibleRune)
+		} else {
+			if (gap || hidden) && digit(t[0]) && (digit(last) || last == ')') {
+				b.WriteString(" | ")
+			}
+			last, gap, hidden = t[len(t)-1], false, false
+		}
+		b.WriteString(s)
+	}
+	at := 0
+	for _, m := range markupOrEntity.FindAllStringIndex(text, -1) {
+		write(text[at:m[0]])
+		at = m[1]
+		switch found := text[m[0]:m[1]]; {
+		case found[0] == '<' && len(found) <= maxTag && (keepTag == nil || !keepTag(oneLine(found))):
+			gap = true
+		case found[0] == '&':
+			char := nethtml.UnescapeString(found)
+			switch {
+			case strings.TrimSpace(char) == "":
+				gap = true
+			case char == "•" && (strings.HasSuffix(b.String(), "•") || strings.HasPrefix(text[at:], "•") || strings.HasPrefix(text[at:], "&")):
+				write(found) // two bullets would read as the server's own mark ("••1234")
+			case decodable(char) && (at == len(text) || !digit(text[at])) && (m[0] == 0 || !digit(text[m[0]-1])):
+				write(char)
+			default:
+				write(found)
+			}
+		default:
+			write(found)
+		}
+	}
+	write(text[at:])
+	return b.String()
+}
+
+// decodable reports whether char, an entity's text, can be written out where no digit touches
+// it: one of the characters HTML itself must escape, or a visible or zero-width one past ASCII.
+// Other ASCII ones could finish a number, an amount, a link or a code word.
+func decodable(char string) bool {
+	r, n := utf8.DecodeRuneInString(char)
+	if n < len(char) {
+		return false
+	}
+	return strings.ContainsRune(`&<>"'`, r) || r > unicode.MaxASCII && (unicode.IsGraphic(r) || invisibleRune(r))
+}
+
+func digit(c byte) bool { return c >= '0' && c <= '9' }
 
 // htmlText reduces the start of an HTML document to its text, leaving out the elements whose
 // text is never content (render.NotContent), and stops once it has more than a snippet's
@@ -190,19 +290,26 @@ func htmlText(doc string, runes int) string {
 // headElements are the elements a head may hold.
 var headElements = []string{"base", "link", "meta", "noscript", "script", "style", "template", "title"}
 
-// looksLikeHTML reports a document that is HTML whatever its part says: some senders label
-// their HTML text/plain.
-func looksLikeHTML(text string) bool {
-	doc := strings.TrimLeft(text[:min(len(text), 4096)], " \t\r\n\ufeff")
-	starts := func(prefix string) bool {
-		return len(doc) >= len(prefix) && strings.EqualFold(doc[:len(prefix)], prefix)
-	}
-	if !starts("<!doctype html") && !starts("<html") && !starts("<?xml") {
-		return false
-	}
-	doc = strings.ToLower(doc)
-	return strings.Contains(doc, "<head") || strings.Contains(doc, "<body")
+// isHTML reports whether a body part's text is to be read as HTML: it says so, or its text is
+// an HTML document whatever its label.
+func isHTML(part *imap.BodyStructureSinglePart, text string) bool {
+	return strings.EqualFold(part.Subtype, "html") || looksLikeHTML(text)
 }
+
+// looksLikeHTML reports a document that is HTML whatever its part says: some senders label
+// their HTML text/plain. An XML document is HTML only when it is XHTML.
+func looksLikeHTML(text string) bool {
+	doc := strings.ToLower(strings.TrimLeft(text[:min(len(text), 4096)], " \t\r\n\ufeff"))
+	return htmlStart.MatchString(doc) && headOrBody.MatchString(doc)
+}
+
+var (
+	// htmlStart matches the start of a lower-case HTML document: a doctype or an html tag, after
+	// an XML declaration and comments if any.
+	htmlStart = regexp.MustCompile(`^(?:<\?xml[^>]*>\s*(?:(?s:<!--.*?-->)\s*)*)?(?:<!doctype html[\s>]|<html[\s/>])`)
+	// headOrBody finds a head or body start tag, not a <header>.
+	headOrBody = regexp.MustCompile(`<(?:head|body)[\s/>]`)
+)
 
 // invisible reports a word made only of the zero-width characters bulk mail pads its preview
 // text with. Such characters inside a word (a Persian ZWNJ, an emoji ZWJ sequence) stay.
@@ -217,11 +324,17 @@ func invisible(word string) bool {
 
 func invisibleRune(r rune) bool { return unicode.Is(unicode.Cf, r) || r == '\u034f' }
 
+// oneLine is text on one line, its words a space apart, without those that are invisible.
+func oneLine(text string) string {
+	// Fields splits on every Unicode space, the non-breaking one included.
+	return strings.Join(slices.DeleteFunc(strings.Fields(text), invisible), " ")
+}
+
 // snippet turns the first bytes of a body part into a line of plain text, at most runes
 // characters, and reports whether more of the text followed: it was cut at runes, the fetch
 // stopped before the part ended, or decoding failed part-way. With marked, a text cut at runes
-// ends in "…", as webmail shows it.
-func snippet(raw []byte, part *imap.BodyStructureSinglePart, runes int, marked bool) (string, bool) {
+// ends in "…", as webmail shows it. keepTag is Pool.KeepTag.
+func snippet(raw []byte, part *imap.BodyStructureSinglePart, runes int, marked bool, keepTag func(string) bool) (string, bool) {
 	more := len(raw) >= snippetFetch
 	// The fetch stops part-way, possibly inside a base64 quantum or a "=XX" escape: trim to
 	// what decodes, then decode as a whole body would be. Data trimmed is a fault the decoder
@@ -248,18 +361,16 @@ func snippet(raw []byte, part *imap.BodyStructureSinglePart, runes int, marked b
 	more = more || err != nil || trimmed
 
 	text := string(decoded)
-	if strings.EqualFold(part.Subtype, "html") || looksLikeHTML(text) {
+	if isHTML(part, text) {
 		text = htmlText(text, runes)
 	} else {
 		// A read that stops in a quoted line, which goes, ends where the kept text was written.
 		last := strings.TrimRightFunc(text, unicode.IsSpace)
 		more = more && !quotedLines.MatchString(last[strings.LastIndexByte(last, '\n')+1:])
-		text = quotedLines.ReplaceAllString(text, "")
+		text = plainMarkup(strings.ToValidUTF8(quotedLines.ReplaceAllString(text, ""), ""), keepTag)
 	}
 	text = strings.ToValidUTF8(text, "")
-	// Fields splits on every Unicode space, the non-breaking one included.
-	words := slices.DeleteFunc(strings.Fields(text), invisible)
-	text = strings.Join(words, " ")
+	text = oneLine(text)
 	if utf8.RuneCountInString(text) > runes {
 		cut := 0
 		for range runes {

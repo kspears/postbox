@@ -332,13 +332,25 @@ func digitRunsShownMore(got, ref string) []string {
 
 var reDigitRun = regexp.MustCompile(`[0-9]+`)
 
-// checkCut fails when the redaction of text cut before more shows a run of digits that
-// origin/main's redaction of the whole text hides.
+// reNotWord matches what an exempt number can change in a cut body: marks, and what is not a letter.
+var reNotWord = regexp.MustCompile(`\[number\]|[^\pL]`)
+
+// checkCut fails when the redaction of text cut before more shows a run of digits that the
+// redaction of the whole text hides: origin/main's, with nothing exempt, and redact's.
 func checkCut(t *testing.T, text, more string) {
 	t.Helper()
-	got, ref := redactCut(text, true), mainRedact(text+more)
-	if shown := digitRunsShownMore(got, ref); len(shown) > 0 {
-		t.Errorf("%q cut before %q:\n got  %q\n main %q\n shows %v", text, more, got, ref, shown)
+	for _, c := range []struct{ got, ref string }{
+		{redactCut(noneExempt+text, true), mainRedact(text + more)},
+		{redactCut(text, true), redact(text + more)},
+	} {
+		if shown := digitRunsShownMore(c.got, c.ref); len(shown) > 0 {
+			t.Errorf("%q cut before %q:\n got   %q\n whole %q\n shows %v", text, more, c.got, c.ref, shown)
+		}
+	}
+	// A cut body shows no digit, so an exempt number must change nothing in it but marks.
+	words := func(s string) string { return reNotWord.ReplaceAllString(s, "") }
+	if got, want := words(redactCutBody(text)), words(redactCutBody(noneExempt+text)); got != want {
+		t.Errorf("%q as a cut body:\n got  %q\n want %q", text, got, want)
 	}
 }
 
@@ -357,6 +369,30 @@ var cutSeeds = [][2]string{
 	{"Here it is\n" + quoteOmitted + "\nand 4829", "13 code"},
 	{"See https://x.test/a/b c", "ode 482913"},
 	{"Ref 482913\n> ok\n", "That is your login code."},
+	{"Ref 0.123456789" + strings.Repeat(".", 200), "1234"},
+	{"Ref 0.123456789" + strings.Repeat(" ", 200), "1234"},
+	{"Fee 0.123456789 ", "1234"},
+	{"Ref 0.123456789 " + strings.Repeat("-", 528), "1234"},
+	{"Call 555-123-4567 24" + strings.Repeat(" ", 300), "5678"},
+	{"Call 555-123-4567 24", " 4111"},
+	{"Open ftp mirror https://555-123-4567 24:hunterpw", "@h.test"},
+	{"Go https://a.test/555-123-4567 24/SEGMENTabc", "D1f2G3h4"},
+}
+
+// A link that reaches the cut goes whole, though a number in it would be shown elsewhere.
+func TestCutLinkWithExemptNumber(t *testing.T) {
+	for in, want := range map[string]string{
+		"Go https://555-123-4567 24:hunterpw":                                 "Go",
+		"Go https://a.test/555-123-4567 24/SEGMENTabc":                        "Go",
+		"Go https://555-123-4567 24:" + strings.Repeat("hunterpw", 80) + "@h": "Go",
+	} {
+		if got := redactCut(in, true); got != want {
+			t.Errorf("redactCut(%.60q) = %.80q, want %q", in, got, want)
+		}
+		if got := redactCutBody(in); got != want {
+			t.Errorf("redactCutBody(%.60q) = %.80q, want %q", in, got, want)
+		}
+	}
 }
 
 func TestRedactCutAgainstMain(t *testing.T) {

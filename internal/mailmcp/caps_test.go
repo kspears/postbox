@@ -2,6 +2,8 @@ package mailmcp
 
 import (
 	"encoding/json"
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -238,5 +240,103 @@ func TestAttachmentNameRedactedShort(t *testing.T) {
 	want := clipCut(redactCut(firstBytes(name, maxNameRedacted), true), true, maxName, cutMark)
 	if got := o.Attachments[0].Name; got != want || !strings.HasSuffix(got, cutMark) {
 		t.Errorf("name %q, want %q", got, want)
+	}
+}
+
+// headerBytes is the bytes msgs' headers take in a result.
+func headerBytes(msgs []messageOut) int {
+	total := 0
+	for _, m := range msgs {
+		b, _ := json.Marshal(m)
+		total += len(b) + 1
+	}
+	return total
+}
+
+// kept is the messages keepHeaders keeps of msgs, read in folder INBOX.
+func kept(msgs []messageOut) []messageOut {
+	var out []messageOut
+	for i, k := range keepHeaders("INBOX", msgs) {
+		if k {
+			out = append(out, msgs[i])
+		}
+	}
+	return out
+}
+
+// withUIDs is msgs with uids 1, 2, … in order.
+func withUIDs(msgs []messageOut) []messageOut {
+	out := slices.Clone(msgs)
+	for i := range out {
+		out[i].UID = imap.UID(i + 1)
+	}
+	return out
+}
+
+// A conversation's messages are kept from the last to arrive while their headers fit
+// maxAnswerHeaders, the owner's replies from Sent always; the folder's last message is kept
+// whatever its size. Ordinary mail is nowhere near the limit.
+func TestKeepHeaders(t *testing.T) {
+	wide := strings.Repeat("😀", 400)
+	person := pbmail.Person{Name: wide, Email: wide}
+	people := slices.Repeat([]pbmail.Person{person}, maxPeople+5)
+	attachments := slices.Repeat([]pbmail.Attachment{{Name: wide, Type: wide, Size: 1}}, maxAttachments+5)
+	hostile := messageHeaders(pbmail.Message{Folder: "INBOX", Subject: wide, From: people, To: people, Cc: people, Attachments: attachments})
+	small := messageHeaders(pbmail.Message{Folder: "INBOX", Subject: "Hi", From: []pbmail.Person{{Name: "A", Email: "a@example.org"}}})
+	t.Logf("a hostile message's headers: %d KB", headerBytes([]messageOut{hostile})>>10)
+
+	msgs := withUIDs(slices.Repeat([]messageOut{hostile}, maxConversationMessages))
+	got := kept(msgs)
+	if n := len(got); n == 0 || got[0].UID != imap.UID(len(msgs)-n+1) || headerBytes(got) > maxAnswerHeaders || headerBytes(msgs[len(msgs)-n-1:]) <= maxAnswerHeaders {
+		t.Errorf("kept %d of %d hostile messages, %d bytes", n, len(msgs), headerBytes(got))
+	}
+	// Order by date does not matter: an old message dated in the future is left out before the
+	// last to arrive, which comes first in the result.
+	reordered := slices.Clone(msgs)
+	reordered[0], reordered[len(reordered)-1] = reordered[len(reordered)-1], reordered[0]
+	if got := kept(reordered); !slices.ContainsFunc(got, func(m messageOut) bool { return m.UID == 100 }) || slices.ContainsFunc(got, func(m messageOut) bool { return m.UID == 1 }) {
+		t.Errorf("kept by position, not arrival: %d messages", len(got))
+	}
+	// The last to arrive is kept even past the limit on its own, and with it nothing older.
+	huge := hostile
+	huge.Attachments = slices.Repeat(hostile.Attachments, 20)
+	if got := kept(withUIDs([]messageOut{small, small, huge})); len(got) != 1 || got[0].UID != 3 {
+		t.Errorf("kept %d behind a newest message past the limit, want it alone", len(got))
+	}
+	if got := kept([]messageOut{huge}); len(got) != 1 {
+		t.Errorf("a read by uid of a message past the limit kept %d", len(got))
+	}
+	// The owner's replies from Sent come after the folder's last message and before its others,
+	// within the same budget: hostile folder messages cannot push them out, and large replies
+	// cannot pass the budget.
+	reply := hostile
+	reply.Folder = "Sent"
+	smallReply := small
+	smallReply.Folder = "Sent"
+	got = kept(append(withUIDs(slices.Repeat([]messageOut{hostile}, 10)), withUIDs(slices.Repeat([]messageOut{smallReply}, 5))...))
+	if replies := slices.DeleteFunc(slices.Clone(got), func(m messageOut) bool { return m.Folder != "Sent" }); len(replies) != 5 || !slices.ContainsFunc(got, func(m messageOut) bool { return m.Folder == "INBOX" && m.UID == 10 }) {
+		t.Errorf("small replies beside hostile messages: kept %d replies of 5", len(replies))
+	}
+	got = kept(append(withUIDs(slices.Repeat([]messageOut{hostile}, 3)), withUIDs(slices.Repeat([]messageOut{reply}, 10))...))
+	if headerBytes(got) > maxAnswerHeaders || len(got) < 2 || got[0].Folder != "INBOX" || got[0].UID != 3 ||
+		slices.ContainsFunc(got[1:], func(m messageOut) bool { return m.Folder == "INBOX" }) || got[1].UID != imap.UID(10-len(got)+2) {
+		t.Errorf("large replies: kept %d, %d bytes", len(got), headerBytes(got))
+	}
+
+	// A busy thread: 100 replies, each to 8 people and copied to 4, with two attachments.
+	var to, cc []pbmail.Person
+	for i := range 8 {
+		to = append(to, pbmail.Person{Name: fmt.Sprintf("Colleague Number%d", i), Email: fmt.Sprintf("colleague.number%d@example-company.com", i)})
+	}
+	cc = to[:4]
+	ordinary := messageHeaders(pbmail.Message{
+		Folder: "INBOX", Subject: "Re: Re: Q3 planning: agenda, budget figures and the offsite schedule",
+		From: to[:1], To: to, Cc: cc, Date: time.Now(),
+		Attachments: []pbmail.Attachment{{Name: "Q3 budget v4 (final).xlsx", Type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", Size: 48213}, {Name: "agenda.pdf", Type: "application/pdf", Size: 91234}},
+	})
+	thread := withUIDs(slices.Repeat([]messageOut{ordinary}, maxConversationMessages))
+	t.Logf("an ordinary message's headers: %d bytes; a 100-message thread: %d KB", headerBytes(thread[:1]), headerBytes(thread)>>10)
+	if n := len(kept(thread)); n != len(thread) {
+		t.Errorf("an ordinary thread kept %d of %d", n, len(thread))
 	}
 }
