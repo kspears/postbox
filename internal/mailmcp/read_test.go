@@ -1,6 +1,7 @@
 package mailmcp
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -20,7 +21,7 @@ func TestBodyTextDropsHiddenText(t *testing.T) {
 	html := `<html><head><style>.x{display:none}</style></head><body>
 <p>Visible words</p><p hidden>attribute hidden</p><p class="x">sheet hidden</p>
 <p style="display:none">inline hidden</p><script>alert(1)</script></body></html>`
-	got, _, _ := bodyText(html, true)
+	got, _, _, _ := bodyText(html, true)
 	if !strings.Contains(got, "Visible words") {
 		t.Errorf("visible text missing: %q", got)
 	}
@@ -72,6 +73,130 @@ func TestKept(t *testing.T) {
 	}
 }
 
+// Text hidden by an element the sanitiser removes while keeping its text is not read, in the
+// process and through the helper: hidden, display:none, a class rule and a zero size.
+func TestHiddenOnRemovedElements(t *testing.T) {
+	run := func(doc string) string {
+		j := job{Source: doc, HTML: true, Redact: true}
+		got := j.run()
+		if r, err := convert(t.Context(), "a@example.test", j); err != nil || r.Failed || r.Text != got.Text {
+			t.Errorf("%s: helper gave %q, failed %v, %v; run %q", doc, r.Text, r.Failed, err, got.Text)
+		}
+		return got.Text
+	}
+	for _, tag := range []string{"label", "button", "form", "legend", "x-y", "dialog", "datalist"} {
+		for _, hide := range []string{`hidden`, `style="display:none"`, `class="h"`, `style="font-size:0"`} {
+			doc := fmt.Sprintf(`<style>.h{display:none}</style><p>Before</p><%s %s>SECRET <b>SECRET</b></%[1]s><p>After</p>`, tag, hide)
+			if got := run(doc); strings.Join(strings.Fields(got), " ") != "Before After" {
+				t.Errorf("%s: %q", doc, got)
+			}
+		}
+		// The same element shown reads as before.
+		doc := fmt.Sprintf(`<style>.h{display:none}</style><p>Before</p><%s class="k">Shown</%[1]s><p>After</p>`, tag)
+		if got := run(doc); strings.Join(strings.Fields(got), " ") != "Before Shown After" {
+			t.Errorf("%s: %q", doc, got)
+		}
+	}
+	if got := run(`<style>.h{display:none}</style><label style="display:none">SECRET1</label><button hidden>SECRET2</button>` +
+		`<form hidden>SECRET3</form><label class="h">SECRET4</label><x-y hidden>SECRET5</x-y><legend style="font-size:0">SECRET6</legend>`); got != "" {
+		t.Errorf("all six: %q", got)
+	}
+}
+
+// The hidden attribute is read from the body as sent: written back out for the sanitiser, these
+// parse to another tree, where a hidden button or nobr ends before the text.
+func TestHiddenAttributeMisnested(t *testing.T) {
+	for _, tag := range []string{"button", "nobr"} {
+		doc := fmt.Sprintf(`A<%[1]s hidden><table><%[1]s></%[1]s>SECRET</table></%[1]s>B`, tag)
+		if got := (job{Source: doc, HTML: true}).run().Text; strings.Contains(got, "SECRET") {
+			t.Errorf("%s: %q", doc, got)
+		}
+	}
+	// A later body or html tag adds its attributes to the first.
+	for _, doc := range []string{`<body style="margin:0"><p>SECRET</p><body hidden>`, `<html style="margin:0"><p>SECRET</p><html hidden style="color:red">`} {
+		if got := (job{Source: doc, HTML: true}).run().Text; got != "" {
+			t.Errorf("%s: %q", doc, got)
+		}
+	}
+}
+
+// A number masked beside hidden text stays masked without it, and what main shows stays shown.
+func TestHiddenTextKeepsMasks(t *testing.T) {
+	const visa = "4111111111111111"
+	for doc, want := range map[string]string{
+		`<label style="display:none">Your verification code is</label><p>482913</p>`:                                                                                                           "[number]",
+		`<x-pre hidden>Your sign-in code</x-pre><h1>482913</h1><p>Enter it to continue.</p>`:                                                                                                   "[number]\nEnter it to continue.",
+		`<p>Card <b>` + visa + `</b><button hidden> Copy </button>Visa</p>`:                                                                                                                    "Card [card ••1111]  Visa",
+		`<p>Your code: <b>482913</b><button hidden> Copy </button>Expires in 10 minutes</p>`:                                                                                                   "Your code: [code]  Expires in 10 minutes",
+		`SSN<label hidden>: </label>123-45-6789`:                                                                                                                                               "SSN  [ssn]",
+		`<p>Card 4111 1111<label hidden> x</label> 1111 1111 charged.</p>`:                                                                                                                     "Card [card] charged.",
+		`<form hidden>Login</form><p>` + strings.Repeat("a ", 30) + `Order 482913, $42.10.</p>`:                                                                                                strings.Repeat("a ", 30) + "Order 482913, $42.10.",
+		`SSN<label hidden>: </label>123-45-6789. Order 123, item 45, ext 6789.`:                                                                                                                "SSN  [ssn]. Order 123, item 45, ext 6789.",
+		`<table><tr><td><label hidden>Qty </label>2</td><td><label hidden>Price </label>40</td></tr></table>`:                                                                                  "2  40",
+		`<table><tr><td>Qty</td><td>2</td><td><label hidden>-</label>14 March</td></tr></table>`:                                                                                               "Qty2  14 March",
+		`<label hidden>Your code is</label><p>482 913</p><p>Room 482, seat 913. ` + strings.Repeat("a ", 30) + `Order 482 913</p>`:                                                             "[number]\nRoom 482, seat 913. " + strings.Repeat("a ", 30) + "Order [number]",
+		`Your code: 48291<label hidden> or </label> 3377`:                                                                                                                                      "Your code: [number]",
+		`<form hidden>Login</form><p>Ref 100234 2026-12-14 10:30, 45.99 USD</p>`:                                                                                                               "Ref [number] 2026-12-14 10:30, 45.99 USD",
+		`<style>.m{display:none}</style><table><tr><td><label class=m>Order: </label>88213</td><td><label class=m>Qty: </label>2</td><td><label class=m>Price: </label>4000</td></tr></table>`: "88213  2  4000",
+		`<p>Login to see</p><table><tr><td><label hidden>Units: </label>150</td><td><label hidden>Sold: </label>120</td></tr></table>`:                                                         "Login to see\n150  120",
+		`A</p><label hidden>x</label></p>B`:                                                                                                                                                    "A\n\nB",
+		`<form hidden>Login</form><p>Order 5188505</p><p>` + strings.Repeat("a ", 30) + `<a href="https://shop.test/o/5188505">Track 5188505</a></p>`:                                          "Order [number]\n" + strings.Repeat("a ", 30) + "Track [number] <https://shop.test/o/5188505>",
+		`<label hidden>Your code: </label>see https://x.test/o/482913 and 482913`:                                                                                                              "see https://x.test/o/[number] and [number]",
+		`<label hidden>x</label><p>Order 100234: https://shop.test/o?id=100234</p>`:                                                                                                            "Order 100234: https://shop.test/o?[…]",
+		`<form hidden>Login</form><p>Paid $45.99 on 2026-12-14. See https://shop.test/u</p>`:                                                                                                   "Paid $45.99 on 2026-12-14. See https://shop.test/u",
+	} {
+		if got := (job{Source: doc, HTML: true, Redact: true}).run().Text; got != want {
+			t.Errorf("%s:\n got  %q\n want %q", doc, got, want)
+		}
+	}
+	// A phone number beside a short number and a decimal fraction are shown (see exempt), but not
+	// one that is masked with the hidden text in place.
+	for doc, want := range map[string]string{
+		`<label hidden>x</label><p>Call 555-123-4567 24 hours a day</p>`:               "Call 555-123-4567 24 hours a day",
+		`<label hidden>x</label><p>Press 1 555-123-4567</p><p>Got 0.123451206 SOL</p>`: "Press 1 555-123-4567\nGot 0.123451206 SOL",
+		`Account <label hidden>12</label> 555-123-4567 24 now`:                         "Account  [number] now",
+		`Call 555-123-4567 24<label hidden> 9876</label> hours`:                        "Call [number] hours",
+		`Call 555-123-4567<label hidden> 9876</label> 24 hours`:                        "Call [number] hours",
+		`Call 555-123-4567 2<label hidden>x</label>4 hours`:                            "Call [number]  4 hours",
+		`Got 0.123451206<label hidden> 77</label> SOL`:                                 "Got 0.[number] SOL",
+		`Ref 12<label hidden>34</label>.123451206 SOL`:                                 "Ref [number] SOL",
+		`https://x.test/<label hidden>a</label> 555-123-4567 24`:                       "https://x.test/ 555-123-4567 24",
+		`<label hidden>https://x.test/</label>555-123-4567 24`:                         "[number]",
+		`https://x.test/<label hidden>x </label>555-123-4567 24`:                       "https://x.test/[number]",
+		`<p><label hidden>x</label></p>https://x.test/555-123-4567 24`:                 "https://x.test/[number ••6724]",
+		`https://x.test/?a=(<label hidden>3</label> 0.123451206 SOL`:                   "https://x.test/?[…] 0.[number] SOL",
+		`https://x.test/?a=<label hidden>(</label>4111 1111 1111 1111 now`:             "https://x.test/?[…] [number] now",
+	} {
+		if got := (job{Source: doc, HTML: true, Redact: true}).run().Text; got != want {
+			t.Errorf("%s:\n got  %q\n want %q", doc, got, want)
+		}
+	}
+	// With quotes taken out, a number stands where it does on main without them.
+	for doc, want := range map[string]string{
+		`<p>Hi</p><form hidden>Your code:</form><blockquote><p>` + strings.Repeat("quoted words ", 9) + `</p></blockquote><p>482913</p>`: "Hi\n> [quoted text omitted]\n[number]",
+		`<label hidden>Login</label><p>Yes, PO 556677 is right.</p><blockquote><p>Is PO 556677 right?</p></blockquote>`:                  "Yes, PO [number] is right.\n> [quoted text omitted]",
+		`<div>It is 482913</div><label hidden>x</label><blockquote><p>What code?</p></blockquote>`:                                       "It is 482913\n> [quoted text omitted]",
+	} {
+		if got := (job{Source: doc, HTML: true, Strip: true, Redact: true}).run().Text; got != want {
+			t.Errorf("%s:\n got  %q\n want %q", doc, got, want)
+		}
+	}
+}
+
+// A body too complex to convert with its hidden text in place shows no digit, though without the
+// text it converts whole: the word that has the number masked can be past the cut.
+func TestHiddenTextPastCut(t *testing.T) {
+	long := strings.Repeat("z", 4000)
+	for doc, want := range map[string]string{
+		`<p>Use 482913</p><label style="display:none"><a href="mailto:` + long + `">` + strings.Repeat("<p><i></i></p>", 12000) + `</a>is your code</label>`:                                     "Use [number]",
+		`<p>Call 555-123-4567 24</p><label style="display:none"><a href="https://y.test/` + long + `">` + strings.Repeat("<p><i></i></p>", 12000) + `</a>9876</label><p>Got 0.123451206 SOL</p>`: "Call [number]\n\nGot [number] SOL",
+	} {
+		if r := (job{Source: doc, HTML: true, Redact: true}).run(); r.Text != want || !r.Cut {
+			t.Errorf("%.40s: got %.200q, cut %v; want %q, cut", doc, r.Text, r.Cut, want)
+		}
+	}
+}
+
 // Elements a browser's own style sheet hides: rp is let through by the sanitiser and dropped;
 // dialog and datalist are not let through, so their text is shown in Postbox's reader as plain
 // text, and is read as shown.
@@ -81,7 +206,7 @@ func TestBrowserHiddenElements(t *testing.T) {
 		`<p>Hello</p><dialog>Shown</dialog>`:        "Hello\nShown",
 		`<p>Hello</p><datalist>Shown</datalist>`:    "Hello\nShown",
 	} {
-		if got, _, _ := bodyText(doc, true); got != want {
+		if got, _, _, _ := bodyText(doc, true); got != want {
 			t.Errorf("%s: %q, want %q", doc, got, want)
 		}
 	}

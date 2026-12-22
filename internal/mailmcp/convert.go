@@ -95,12 +95,14 @@ type result struct {
 
 func (j job) run() result {
 	var r result
+	var was string
 	var ok bool
-	if r.Text, r.Cut, ok = bodyText(j.Source, j.HTML); !ok {
+	if r.Text, r.Cut, was, ok = bodyText(j.Source, j.HTML); !ok {
 		return result{Failed: true}
 	}
 	if j.Strip {
 		r.Text, r.Quote = stripQuoted(r.Text)
+		was, _ = stripQuoted(was)
 	}
 	switch {
 	case !j.Redact:
@@ -108,6 +110,9 @@ func (j job) run() result {
 		r.Text = redactCutBody(r.Text)
 	default:
 		r.Text = redact(r.Text)
+		if was != "" {
+			r.Text = keepMasks(r.Text, was)
+		}
 	}
 	if j.Chars > 0 {
 		r.page(j)

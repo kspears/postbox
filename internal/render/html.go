@@ -76,6 +76,11 @@ var notContent = []string{"script", "style", "title", "head", "noscript", "templ
 // NotContent reports an element whose text is never message content.
 func NotContent(tag string) bool { return slices.Contains(notContent, tag) }
 
+// Unwraps reports a start tag that HTML removes while keeping the text inside it.
+func Unwraps(t nethtml.Token) bool {
+	return !NotContent(t.Data) && policy.Sanitize(t.String()) == ""
+}
+
 // A data: URL that holds a bitmap image. SVG is left out: it can carry script and references.
 var dataImage = regexp.MustCompile(`^image/(png|gif|jpeg|jpg|webp|bmp);base64,[A-Za-z0-9+/=\s]*$`)
 

@@ -503,18 +503,50 @@ and `body`.
   and the tree is written back out. So an uncut HTML body reads as origin/main reads it,
   including where that differs from Postbox's reader (a tag the sanitiser drops, such as `<a>`,
   can come back with the style and close an outer one; a self-closed `<script/>` becomes an
-  ordinary start tag, and what follows up to its end tag goes), with three places where it
-  hides more: `<rp>` text is dropped (even with `style="display:inline"`, which webmail shows),
+  ordinary start tag, and what follows up to its end tag goes), with four places where it
+  hides more: text hidden by an element the sanitiser removes (below), `<rp>` text is dropped (even with `style="display:inline"`, which webmail shows),
   quotes deeper than 10 are written 10 deep, and a body with the word `hidden` that the parser
   refuses (nested deeper than 512 elements) reads as "[This message could not be turned into
   text.]", for a read and for a reply's quote, where origin/main reads it as sent, hidden text
   included (`<p hidden>SECRET</p>` then 600 `<x>` shows SECRET there). The parse builds the
   whole tree before compose's work budget applies, and it runs only in the conversion helper,
   whose limits bound it (see the known limits below). The `rp` element, which a browser's own
-  style sheet hides, is dropped. `hidden` or `display:none` on an element the sanitiser removes
-  while keeping its text (`dialog`, `datalist`, `label`, `button`, `form`, `legend`, custom
-  elements) leaves the text showing: a browser hides it, Postbox's own reader shows it, and it
-  is read, as on origin/main. Previews are Postbox's own:
+  style sheet hides, is dropped. Text hidden, in any of the ways
+  above, by an element the sanitiser removes while keeping its text (`label`, `button`, `form`,
+  `legend`, `dialog`, `datalist`, `body`, custom elements, an `<a>` with no attribute left) is
+  left out too, link addresses included, though Postbox's own reader shows it: the hiding goes
+  with the tag, so it is read before the sanitiser runs (`compose.DropHidden`). A body with
+  such an element has a copy parsed with every tag in place, as a browser builds it; the text
+  that copy hides is taken out of the source, and what is left is read as any other body. Tags
+  stay, and so does a placeholder for each text, removed at the end, as text decides where the
+  parser reopens an element left open: such an element can only take text away. What is written around
+  the text can change with it: a link's address follows its text once that no longer shows it
+  whole, and a quoted message with only hidden text above it is kept, as the whole message. The text is not
+  what a browser shows in two cases, both read as hidden: in a body with no doctype, where a
+  browser gives a table its own font size inside `font-size:0`, and a button inside one. A
+  number that is masked with that text in place stays masked without it: the text can name a
+  code, or part a number from the next word, from which two spaces part it
+  now. None are added where white space already stood, so numbers left with one space between them
+  can be masked as one: a table's row of numbers with hidden labels, and a line break between its
+  cells, reads "[number]" (known limit). Numbers are
+  compared by value: one that is masked with the text in place is "[number]" wherever it stands,
+  even where it was shown, but in a link that was shown whole. A number the hidden text had
+  digits joined to is "[number]" too, unless the same number also stands alone and was shown:
+  no digits are read that are not shown with the text in place. That goes for the
+  phone numbers and decimal fractions the redaction shows too (see its rules). A link's token, or a user name and password in it, is
+  masked only if what is left reads as one link: a sender who hides the start or the middle of a
+  link shows them. A path segment is a token from 20 characters, so one that only hidden text right
+  after the link made that long is shown, as it is with nothing after it. A link no part
+  of which is seen, for a hidden visibility or a zero font size such an element gives it, is read
+  without its address; one with an image in it keeps it at a zero font size. `dialog` and `datalist` with nothing that hides them, which
+  a browser's own style sheet hides, are read as Postbox's reader shows them. The copy is
+  parsed within compose's work budget: past it the text is left out and the body is marked
+  `body_cut`, as is a body past the budget with its hidden text in place, whose digits are all
+  masked though it would convert whole without that text; one whose text to take out is raw text holding tags (`<noembed><b></noembed>`) or
+  the end of a CDATA section, after an `svg` or `math` tag, is not read at all and marked the
+  same, as parsers read those differently. Known limit: a kept element that hides, with a removed one inside it that a
+  browser nests in another way (`<p style="display:none"><button><p>x</p></button></p>`), is
+  read as Postbox's reader shows it, text included. Previews are Postbox's own:
   The same conversion makes `save_draft`'s quote. `snippet` is
   Postbox's own. Remote content is never fetched.
 - A conversation of more than 100 messages in its folder is read as the folder's newest 100
@@ -879,6 +911,11 @@ Text keeps its own space characters. The rules:
   | 400 fonts ended in a table | 128 to 512 KiB | memory limit | 0.1 s | 72 to 73 MiB |
   | 400 fonts ended in a select | 128 KiB | memory limit | 0.1 s | 72 MiB |
   | One element left open with many attributes or long attribute names, then paragraphs | 128 to 512 KiB | memory limit | 0.1 s | 72 to 77 MiB |
+
+  An element the sanitiser removes that hides text (above) costs more parses, two to three times the time: 128 KiB of
+  attributes merged into `body`, 4 to 5 s without one on a laptop, can reach the time limit. Put
+  before the same shapes at 128 and 500 KiB, 400 fonts ended in a table or a select reach the
+  memory limit or are cut, and some others are cut sooner; each is marked `body_cut`.
 
   The other 133 of the 150 work-budget shapes and sizes (`growth_test.go`, 128, 256 and
   512 KiB) convert as before; marketing-style mail of layout tables with `overflow:hidden`

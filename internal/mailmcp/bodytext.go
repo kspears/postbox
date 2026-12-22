@@ -1,7 +1,10 @@
 package mailmcp
 
 import (
+	"regexp"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	nethtml "golang.org/x/net/html"
 
@@ -50,24 +53,71 @@ func bodyEnd(src pbmail.Source, complex bool) string {
 }
 
 // bodyText is a message body as plain text, without what Postbox's rendering would hide from a
-// person. An HTML body's hidden attribute becomes display:none first, because the sanitiser
-// drops the attribute and the text would show; this is origin/main's code, and it runs only in
-// the conversion helper (see convert), whose memory limit bounds the tree it builds. cut reports
+// person, or would hide but for the sanitiser removing the tag that hides it (see
+// compose.DropHidden). An HTML body's hidden attribute becomes display:none first, because the
+// sanitiser drops the attribute and the text would show; that rewrite runs only in the
+// conversion helper (see convert), whose memory limit bounds the tree it builds. cut reports
 // that the text is not the whole body, which is too complex to convert (see compose.VisibleText).
-// ok is false when the hidden attributes could not be rewritten: the body is then not read at
-// all, because its hidden text would show.
-func bodyText(source string, html bool) (text string, cut, ok bool) {
+// was is the text with what DropHidden took out still in it, for keepMasks, or empty when it
+// took nothing. ok is false when the hidden attributes could not
+// be rewritten: the body is then not read at all, because its hidden text would show.
+func bodyText(source string, html bool) (text string, cut bool, was string, ok bool) {
 	if !html {
-		return strings.TrimSpace(source), false, true
+		return strings.TrimSpace(source), false, "", true
 	}
-	if strings.Contains(strings.ToLower(source), "hidden") {
-		if source, ok = unhideAttribute(source); !ok {
-			return "", false, false
-		}
+	doc, ok := unhide(source)
+	if !ok {
+		return "", false, "", false
 	}
-	res := render.HTML(source, render.Options{})
+	res := render.HTML(doc, render.Options{})
 	text, cut = compose.VisibleText(res.HTML, res.CSS)
-	return text, cut, true
+	// source, not doc: a tree written back out does not always parse to the same tree.
+	visible, dropCut := compose.DropHidden(source, res.CSS)
+	if visible == source {
+		return text, cut, "", true
+	}
+	if doc, ok = unhide(visible); !ok {
+		return "", false, "", false
+	}
+	was = text
+	// The sheet stays the whole body's: its text can be among what was dropped.
+	text, again := compose.VisibleText(render.HTML(doc, render.Options{}).HTML, res.CSS)
+	// A cut first conversion counts though this one is whole: was then ends at the cut, and what
+	// masks a number can be past it.
+	return closeGaps(text), cut || again || dropCut, was, true
+}
+
+var goneLine = regexp.MustCompile(`(?m)^[ \t]*` + compose.Dropped + `[ \t` + compose.Dropped + `]*(?:\n|\z)`)
+
+// closeGaps takes compose.Dropped out of s, with the lines that hold nothing else. A number is
+// kept two spaces from a letter or digit the text taken out parted it from: no number rule of
+// redact reads across two, so the numbers of a table's cells are not taken for one.
+func closeGaps(s string) string {
+	parts := strings.Split(goneLine.ReplaceAllString(s, ""), compose.Dropped)
+	var b strings.Builder
+	last := ' ' // the last rune written
+	for _, part := range parts {
+		if part == "" {
+			continue
+		}
+		next, _ := utf8.DecodeRuneInString(part)
+		if unicode.IsDigit(last) && (unicode.IsDigit(next) || unicode.IsLetter(next)) || unicode.IsLetter(last) && unicode.IsDigit(next) {
+			b.WriteString("  ")
+		}
+		b.WriteString(part)
+		last, _ = utf8.DecodeLastRuneInString(part)
+	}
+	return strings.TrimSpace(blankLines.ReplaceAllString(b.String(), "\n\n"))
+}
+
+var blankLines = regexp.MustCompile(`\n{3,}`)
+
+// unhide is unhideAttribute for a body that may have the attribute.
+func unhide(doc string) (string, bool) {
+	if !strings.Contains(strings.ToLower(doc), "hidden") {
+		return doc, true
+	}
+	return unhideAttribute(doc)
 }
 
 // unhideAttribute rewrites every element with the hidden attribute to carry display:none in its
