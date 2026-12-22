@@ -75,7 +75,9 @@ func (c *Conn) snippets(texts []textAt) (map[imap.UID]snippetText, error) {
 	// A pool that sets SnippetLength reads a snippet's cut from the flag; webmail reads it
 	// from the "…" a snippet cut by length ends in.
 	runes, marked := snippetRunes, true
+	var keepTag func(string) bool
 	if c.pool != nil {
+		keepTag = c.pool.KeepTag
 		runes, marked = c.pool.snippetLength(), c.pool.SnippetLength == 0
 	}
 
@@ -95,7 +97,7 @@ func (c *Conn) snippets(texts []textAt) (map[imap.UID]snippetText, error) {
 		}
 		for _, b := range bufs {
 			raw := b.FindBodySection(s)
-			text, cut := snippet(raw, wanted[b.UID].part, runes, marked)
+			text, cut := snippet(raw, wanted[b.UID].part, runes, marked, keepTag)
 			out[b.UID] = snippetText{text, cut}
 		}
 	}
@@ -158,11 +160,6 @@ const maxTag = 1024
 
 var (
 	markup = regexp.MustCompile(tag)
-	// codeWord finds the words mailmcp's redaction takes to name a one-time code (its codeWord
-	// rule); threeDigits, what every code it masks holds.
-	codeWord = regexp.MustCompile(`(?i)\b(?:code|codes|otp|passcode|pin|verification|verify|one[-\s\p{Zs}]time|2fa|mfa|` +
-		`two[-\s\p{Zs}]factor|security|sign[-\s\p{Zs}]in|login|log[-\s\p{Zs}]in|authenticat\w*)\b`)
-	threeDigits = regexp.MustCompile(`[0-9]{3}`)
 	// markupOrEntity also finds an entity, and a link, whose text is kept as it is. A link goes
 	// on through a number written in groups, as it does once the number is masked.
 	markupOrEntity = regexp.MustCompile(tag + `|(?i:https?://)(?:[^\s<>]*[0-9][\s\p{Zs}]+[0-9])*[^\s<>]*|&#?[0-9A-Za-z]+;`)
@@ -177,15 +174,10 @@ var (
 // as "&gt;" would end the link before its token, and so does any other whose character a rule
 // could read as part of a number, word or mark: see decodable.
 //
-// A code word inside a tag (class="otp", a link to /login) has that server mask the number
-// beside it, so with forModel a text with such a tag and a number stays as it is.
-func plainMarkup(text string, forModel bool) string {
+// A tag stays when keepTag, if any, says so of it as snippet would write it: see Pool.KeepTag.
+func plainMarkup(text string, keepTag func(string) bool) string {
 	tags := slices.DeleteFunc(markup.FindAllStringIndex(text, -1), func(m []int) bool { return m[1]-m[0] > maxTag })
 	if len(tags) < 2 {
-		return text
-	}
-	if forModel && slices.ContainsFunc(tags, func(m []int) bool { return codeWord.MatchString(text[m[0]:m[1]]) }) &&
-		threeDigits.MatchString(markup.ReplaceAllString(text, " ")) {
 		return text
 	}
 	var b strings.Builder
@@ -213,13 +205,15 @@ func plainMarkup(text string, forModel bool) string {
 		write(text[at:m[0]])
 		at = m[1]
 		switch found := text[m[0]:m[1]]; {
-		case found[0] == '<' && len(found) <= maxTag:
+		case found[0] == '<' && len(found) <= maxTag && (keepTag == nil || !keepTag(oneLine(found))):
 			gap = true
 		case found[0] == '&':
 			char := nethtml.UnescapeString(found)
 			switch {
 			case strings.TrimSpace(char) == "":
 				gap = true
+			case char == "•" && (strings.HasSuffix(b.String(), "•") || strings.HasPrefix(text[at:], "•") || strings.HasPrefix(text[at:], "&")):
+				write(found) // two bullets would read as the server's own mark ("••1234")
 			case decodable(char) && (at == len(text) || !digit(text[at])) && (m[0] == 0 || !digit(text[m[0]-1])):
 				write(char)
 			default:
@@ -235,14 +229,13 @@ func plainMarkup(text string, forModel bool) string {
 
 // decodable reports whether char, an entity's text, can be written out where no digit touches
 // it: one of the characters HTML itself must escape, or a visible or zero-width one past ASCII.
-// Other ASCII ones could finish a number, an amount, a link or a code word, and a bullet the
-// server's own mark ("••1234").
+// Other ASCII ones could finish a number, an amount, a link or a code word.
 func decodable(char string) bool {
 	r, n := utf8.DecodeRuneInString(char)
 	if n < len(char) {
 		return false
 	}
-	return strings.ContainsRune(`&<>"'`, r) || r > unicode.MaxASCII && r != '•' && (unicode.IsGraphic(r) || invisibleRune(r))
+	return strings.ContainsRune(`&<>"'`, r) || r > unicode.MaxASCII && (unicode.IsGraphic(r) || invisibleRune(r))
 }
 
 func digit(c byte) bool { return c >= '0' && c <= '9' }
@@ -331,11 +324,17 @@ func invisible(word string) bool {
 
 func invisibleRune(r rune) bool { return unicode.Is(unicode.Cf, r) || r == '\u034f' }
 
+// oneLine is text on one line, its words a space apart, without those that are invisible.
+func oneLine(text string) string {
+	// Fields splits on every Unicode space, the non-breaking one included.
+	return strings.Join(slices.DeleteFunc(strings.Fields(text), invisible), " ")
+}
+
 // snippet turns the first bytes of a body part into a line of plain text, at most runes
 // characters, and reports whether more of the text followed: it was cut at runes, the fetch
 // stopped before the part ended, or decoding failed part-way. With marked, a text cut at runes
-// ends in "…", as webmail shows it.
-func snippet(raw []byte, part *imap.BodyStructureSinglePart, runes int, marked bool) (string, bool) {
+// ends in "…", as webmail shows it. keepTag is Pool.KeepTag.
+func snippet(raw []byte, part *imap.BodyStructureSinglePart, runes int, marked bool, keepTag func(string) bool) (string, bool) {
 	more := len(raw) >= snippetFetch
 	// The fetch stops part-way, possibly inside a base64 quantum or a "=XX" escape: trim to
 	// what decodes, then decode as a whole body would be. Data trimmed is a fault the decoder
@@ -368,12 +367,10 @@ func snippet(raw []byte, part *imap.BodyStructureSinglePart, runes int, marked b
 		// A read that stops in a quoted line, which goes, ends where the kept text was written.
 		last := strings.TrimRightFunc(text, unicode.IsSpace)
 		more = more && !quotedLines.MatchString(last[strings.LastIndexByte(last, '\n')+1:])
-		text = plainMarkup(strings.ToValidUTF8(quotedLines.ReplaceAllString(text, ""), ""), !marked)
+		text = plainMarkup(strings.ToValidUTF8(quotedLines.ReplaceAllString(text, ""), ""), keepTag)
 	}
 	text = strings.ToValidUTF8(text, "")
-	// Fields splits on every Unicode space, the non-breaking one included.
-	words := slices.DeleteFunc(strings.Fields(text), invisible)
-	text = strings.Join(words, " ")
+	text = oneLine(text)
 	if utf8.RuneCountInString(text) > runes {
 		cut := 0
 		for range runes {

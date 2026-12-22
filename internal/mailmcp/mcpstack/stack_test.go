@@ -331,7 +331,8 @@ func TestReadHTMLMessage(t *testing.T) {
 
 // A plain part is not taken at its word: an HTML document labelled text/plain reads as text in
 // its snippet, through read_conversation and in webmail's reader, and an empty plain part beside
-// an HTML one takes its snippet from the HTML.
+// an HTML one takes its snippet from the HTML. Tags in plain text go from its snippet, but for
+// the one that says the number after it is a code.
 func TestPlainLabelNotTrusted(t *testing.T) {
 	cs := connect(t, "mcpread@example.test", env(t, "MCP_READ_PW"), "198.51.100.14")
 	var list struct {
@@ -346,12 +347,15 @@ func TestPlainLabelNotTrusted(t *testing.T) {
 	for _, c := range list.Conversations {
 		snippets[c.Subject], uids[c.Subject] = c.Snippet, c.UIDs[0]
 	}
-	const labelled, empty = "Labelled plain, sent as HTML", "Empty plain beside HTML"
+	const labelled, empty, tags = "Labelled plain, sent as HTML", "Empty plain beside HTML", "Tags in a plain part"
 	if got := snippets[labelled]; got != "Your order has shipped. It arrives Friday." {
 		t.Errorf("labelled snippet: %q", got)
 	}
 	if got := snippets[empty]; got != "Your deposit is complete." {
 		t.Errorf("empty-plain snippet: %q", got)
+	}
+	if got := snippets[tags]; got != `Hello Ann , <p class="otp">[code] See you soon.` {
+		t.Errorf("tags-in-plain snippet: %q", got)
 	}
 
 	var read struct {

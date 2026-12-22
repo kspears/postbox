@@ -369,9 +369,10 @@ func endRead(w http.ResponseWriter) {
 // NewHandler returns the server's HTTP handler and starts sweeping the throttle until ctx
 // ends. pool must be a pair pool; it is set to read no more people of a list than a result
 // shows, to share the process's limit on header reading, and to read snippets long enough to
-// redact their shown part with what follows.
+// redact their shown part with what follows, with the tags that name a code.
 func NewHandler(ctx context.Context, cfg Config, pool *pbmail.Pool, clk *clock.Clock) *Handler {
 	pool.PeopleLimit, pool.LimitHeaderReading, pool.SnippetLength = maxPeople, true, snippetRead
+	pool.KeepTag = spaceRules.codeWord.MatchString
 	h := &Handler{cfg: cfg, pool: pool, clock: clk, throttle: newThrottle(clk.Now),
 		unsub: newUnsubscriber(cfg.OwnName, &tls.Config{MinVersion: tls.VersionTLS12})}
 	testUnsubscriber(h.unsub, cfg)

@@ -462,14 +462,15 @@ and `body`.
 - Reading never marks a message read.
 - A text part labelled `text/plain` whose text is an HTML document (it starts with a doctype or
   `<html`, after an XML declaration or not, and has a `head` or `body` tag) is read as HTML,
-  here, in snippets and in Postbox's reader, with what that hides and shows. The reader lists
-  such a message's embedded images as attachments. A snippet of any other plain text loses its
-  common HTML tags when it has two or more, and its entities are decoded, but for those in a
-  link and those a rule below could read as part of a number or word; a `|` stands between two
-  numbers only a tag kept apart, so neither joins the other. This server's snippet keeps its
-  tags when one of them holds a code word (`<p class="otp">`) and the text a number of 3 digits
-  or more, as the word is what has the number masked. A snippet takes the text/html part in
-  place of a text/plain one of at most 2 bytes as sent (empty, or a line break).
+  here, in snippets and in Postbox's reader, with what that hides and shows: as in any HTML
+  mail, a code word in an attribute alone has no number masked. The reader lists such a
+  message's embedded images as attachments. A snippet of any other plain text loses its common
+  HTML tags when it has two or more, and its entities are decoded, but for those in a link and
+  those a rule below could read as part of a number or word; a `|` stands between two numbers
+  only a tag kept apart, so neither joins the other. This server's snippet keeps a tag that
+  holds a code word (`<p class="otp">`), as the word is what has the number beside it masked. A
+  snippet takes the text/html part in place of a text/plain one of at most 2 bytes as sent
+  (empty, or a line break).
 - `body` is plain text. An HTML body is the text of Postbox's sanitised rendering of it,
   leaving out what that rendering would hide from a person: elements with the `hidden`
   attribute or styled `display:none`, `visibility:hidden`, a font size of zero or an opacity

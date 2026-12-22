@@ -2,6 +2,7 @@ package mail
 
 import (
 	"encoding/base64"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -71,6 +72,7 @@ func TestSnippet(t *testing.T) {
 		{"table cells of digits stay apart", "<tr><td>12345</td> <td>4539 1488</td><td>5&nbsp;6</td><td>x</td></tr>", plain, "12345 | 4539 1488 | 5 | 6 x"},
 		{"digits a zero-width character parted stay apart", "<p>1234<br>\u200b<br>4539 1488</p>", part("plain", "8bit", "utf-8"), "1234 | 4539 1488"},
 		{"digits a zero-width entity parted stay apart", "<p>4539 1488<p>&#8203;<b>1</b> &zwnj; 2</p>", plain, "4539 1488 | 1 | 2"},
+		{"bullets in a plain part", "<p>New: &bull; Mugs &bull; Plates</p><br>&bull;•4829 •&bull; 4", plain, "New: • Mugs • Plates &bull;•4829 •&bull; 4"},
 		{"digits only a zero-width entity parted stay apart", "<p>Hi</p>482 &zwnj; 913<br>", plain, "Hi 482 | 913"},
 		{"digits an invalid byte parted stay apart", "<p>1234<br>\xff<br>4539 1488</p>", plain, "1234 | 4539 1488"},
 		{"an area code and a number stay apart", "<p>Code (555) <b>123-4567</b></p>", plain, "Code (555) | 123-4567"},
@@ -80,26 +82,23 @@ func TestSnippet(t *testing.T) {
 		{"one tag in a plain part kept", "Use <br> to break a line &amp; more", plain, "Use <br> to break a line &amp; more"},
 	}
 	for _, tt := range tests {
-		if got, _ := snippet([]byte(tt.raw), tt.part, snippetRunes, true); got != tt.want {
+		if got, _ := snippet([]byte(tt.raw), tt.part, snippetRunes, true, nil); got != tt.want {
 			t.Errorf("%s: got %q, want %q", tt.name, got, tt.want)
 		}
 	}
 }
 
-// A tag that names a one-time code stays, for a reader that masks numbers by the words near them.
-func TestSnippetCodeWordInTag(t *testing.T) {
-	plain := part("plain", "8bit", "utf-8")
-	for _, c := range []struct{ raw, model, webmail string }{
-		{`<p>Hi</p><p class="code">482913</p>`, `<p>Hi</p><p class="code">482913</p>`, "Hi 482913"},
-		{`<p>Hi</p><a href="https://a.test/login">482 913</a>`, `<p>Hi</p><a href="https://a.test/login">482 913</a>`, "Hi 482 913"},
-		{`<p>Hi</p><a href="https://a.test/login">Sign in</a>`, "Hi Sign in", "Hi Sign in"},
-		{`<p>Hi</p><p class="shipping">482913</p>`, "Hi 482913", "Hi 482913"},
+// A tag keepTag picks stays, as the snippet writes it, and the others go.
+func TestSnippetKeepTag(t *testing.T) {
+	keep := regexp.MustCompile(`one time|login`).MatchString
+	for in, want := range map[string]string{
+		`<p>Hi</p><p title="one  time">482913</p>`:              `Hi <p title="one time">482913`,
+		"<p>Hi</p><p title=\"one \u200b time\">482913</p>":      `Hi <p title="one time">482913`,
+		`<p>Hi</p><a href="https://a.test/login">482913</a> 12`: `Hi <a href="https://a.test/login">482913 | 12`,
+		`<p>Hi</p><p class="shipping">482913</p>`:               "Hi 482913",
 	} {
-		if got, _ := snippet([]byte(c.raw), plain, snippetRunes, false); got != c.model {
-			t.Errorf("model: %q gives %q, want %q", c.raw, got, c.model)
-		}
-		if got, _ := snippet([]byte(c.raw), plain, snippetRunes, true); got != c.webmail {
-			t.Errorf("webmail: %q gives %q, want %q", c.raw, got, c.webmail)
+		if got, _ := snippet([]byte(in), part("plain", "8bit", "utf-8"), snippetRunes, false, keep); got != want {
+			t.Errorf("%q gives %q, want %q", in, got, want)
 		}
 	}
 }
@@ -143,38 +142,38 @@ func TestTextPart(t *testing.T) {
 func TestSnippetLength(t *testing.T) {
 	plain := part("plain", "7bit", "utf-8")
 	long := strings.Repeat("word ", 100)
-	if got, cut := snippet([]byte(long), plain, 320, false); got != strings.TrimSpace(long[:320]) || !cut {
+	if got, cut := snippet([]byte(long), plain, 320, false, nil); got != strings.TrimSpace(long[:320]) || !cut {
 		t.Errorf("320: %q, cut %v", got, cut)
 	}
-	if got, cut := snippet([]byte(long), plain, snippetRunes, true); got != strings.TrimSpace(long[:snippetRunes])+"…" || !cut {
+	if got, cut := snippet([]byte(long), plain, snippetRunes, true, nil); got != strings.TrimSpace(long[:snippetRunes])+"…" || !cut {
 		t.Errorf("webmail long: %q, cut %v", got, cut)
 	}
 	full := "Your code is" + strings.Repeat(" ", snippetFetch)
-	if got, cut := snippet([]byte(full), plain, 320, false); got != "Your code is" || !cut {
+	if got, cut := snippet([]byte(full), plain, 320, false, nil); got != "Your code is" || !cut {
 		t.Errorf("fetch cut: %q, cut %v", got, cut)
 	}
 	// A whole message that ends in "…" is not cut.
 	for _, whole := range []string{"Thanks, talk soon…", "Short and complete.", "Done [" + CutMark + "]"} {
-		if got, cut := snippet([]byte(whole), plain, 320, false); got != whole || cut {
+		if got, cut := snippet([]byte(whole), plain, 320, false, nil); got != whole || cut {
 			t.Errorf("whole %q: %q, cut %v", whole, got, cut)
 		}
-		if got, _ := snippet([]byte(whole), plain, snippetRunes, true); got != whole {
+		if got, _ := snippet([]byte(whole), plain, snippetRunes, true, nil); got != whole {
 			t.Errorf("webmail %q: %q", whole, got)
 		}
 	}
 	// A transfer encoding damaged part-way ends the text at the fault, which is cut there.
 	b64 := part("plain", "base64", "utf-8")
 	damaged := base64.StdEncoding.EncodeToString([]byte("482913\nis y")) + "!!!!" + base64.StdEncoding.EncodeToString([]byte("our Example verification code."))
-	if got, cut := snippet([]byte(damaged), b64, 320, false); !cut || !strings.HasPrefix(got, "482913") || strings.Contains(got, "verification") {
+	if got, cut := snippet([]byte(damaged), b64, 320, false, nil); !cut || !strings.HasPrefix(got, "482913") || strings.Contains(got, "verification") {
 		t.Errorf("damaged: %q, cut %v", got, cut)
 	}
 	// Bytes trimmed before decoding, an incomplete base64 quantum or "=X" escape, are a fault.
 	whole64 := base64.StdEncoding.EncodeToString([]byte("Ref 482913 is"))
-	if got, cut := snippet([]byte(whole64+"eW"), b64, 320, false); !cut || got != "Ref 482913 is" {
+	if got, cut := snippet([]byte(whole64+"eW"), b64, 320, false, nil); !cut || got != "Ref 482913 is" {
 		t.Errorf("base64 trimmed: %q, cut %v", got, cut)
 	}
 	qp := part("plain", "quoted-printable", "utf-8")
-	if got, cut := snippet([]byte("Ref 482913 is =4"), qp, 320, false); !cut || got != "Ref 482913 is" {
+	if got, cut := snippet([]byte("Ref 482913 is =4"), qp, 320, false, nil); !cut || got != "Ref 482913 is" {
 		t.Errorf("qp trimmed: %q, cut %v", got, cut)
 	}
 	for _, whole := range [][]byte{[]byte(whole64[:16] + "\r\n" + whole64[16:] + "\r\n"), []byte("Ref 482913 is=\r\n"), []byte("Ref 482913 is=")} {
@@ -182,16 +181,16 @@ func TestSnippetLength(t *testing.T) {
 		if whole[0] == 'R' {
 			enc = qp
 		}
-		if got, cut := snippet(whole, enc, 320, false); cut || got != "Ref 482913 is" {
+		if got, cut := snippet(whole, enc, 320, false, nil); cut || got != "Ref 482913 is" {
 			t.Errorf("whole %q: %q, cut %v", whole, got, cut)
 		}
 	}
 	// A read that stops inside a dropped quote ends where the kept text was written.
 	inQuote := "See you at 3.\n> " + strings.Repeat("old words ", snippetFetch/10)
-	if got, cut := snippet([]byte(inQuote), plain, 320, false); got != "See you at 3." || cut {
+	if got, cut := snippet([]byte(inQuote), plain, 320, false, nil); got != "See you at 3." || cut {
 		t.Errorf("stopped in a quote: %q, cut %v", got, cut)
 	}
-	if got, cut := snippet([]byte(inQuote+"\nYour code"), plain, 320, false); got != "See you at 3. Your code" || !cut {
+	if got, cut := snippet([]byte(inQuote+"\nYour code"), plain, 320, false, nil); got != "See you at 3. Your code" || !cut {
 		t.Errorf("stopped after a quote: %q, cut %v", got, cut)
 	}
 	s := newHeaderServer(t, nil)
