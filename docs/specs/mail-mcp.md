@@ -514,13 +514,17 @@ and `body`.
   what a browser shows in two cases, both read as hidden: in a body with no doctype, where a
   browser gives a table its own font size inside `font-size:0`, and a button inside one. A
   number that is masked with that text in place stays masked without it: the text can name a
-  code, or part a number from the next word, from which two spaces part it now. Numbers are
+  code, or part a number from the next word, from which two spaces part it
+  now. None are added where white space already stood, so numbers left with one space between them
+  can be masked as one: a table's row of numbers with hidden labels, and a line break between its
+  cells, reads "[number]" (known limit). Numbers are
   compared by value: one that is masked with the text in place is "[number]" wherever it stands,
   even where it was shown, but in a link that was shown whole. A number the hidden text had
   digits joined to is "[number]" too, unless the same number also stands alone and was shown:
   no digits are read that are not shown with the text in place. A link's token, or a user name and password in it, is
   masked only if what is left reads as one link: a sender who hides the start or the middle of a
-  link shows them. A link no part
+  link shows them. A path segment is a token from 20 characters, so one that only hidden text right
+  after the link made that long is shown, as it is with nothing after it. A link no part
   of which is seen, for a hidden visibility or a zero font size such an element gives it, is read
   without its address; one with an image in it keeps it at a zero font size. `dialog` and `datalist` with nothing that hides them, which
   a browser's own style sheet hides, are read as Postbox's reader shows them. The copy is
