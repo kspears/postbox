@@ -47,29 +47,49 @@ type numberRules struct {
 	wholeWords bool
 }
 
-// keepMasks masks each number in s, a redacted text with hidden text taken out of it, that is
-// masked in was, the text before both. The hidden text can name a code or part a number from the
-// next word, and without it no rule may find the number.
+// keepMasks masks what s, a redacted text with hidden text taken out of it, shows of the numbers
+// that are masked in was, the text before both. The hidden text can name a code or part a number
+// from the next word, and without it no rule may find the number.
+//
+// Numbers are matched by value, as their places are not known: one stays only if every time was
+// has it, it is shown there. A mark keeps its last four digits only if was gets the same mark.
 func keepMasks(s, was string) string {
-	set := func(re *regexp.Regexp, s string) map[string]bool {
-		found := map[string]bool{}
-		for _, v := range re.FindAllString(s, -1) {
-			found[v] = true
-		}
-		return found
+	// Without what links hide: a number in a link's query says nothing of one in the text.
+	was = hideQueries(reURL.ReplaceAllStringFunc(was, redactURL))
+	masked := redact(was)
+	marks := count(reLastFour, masked)
+	masked = reLastFour.ReplaceAllString(masked, "[]")
+	shown := func(re *regexp.Regexp) func(string) bool {
+		all, left := count(re, was), count(re, masked)
+		return func(v string) bool { return all[v] > 0 && left[v] >= all[v] }
 	}
-	redacted := reLastFour.ReplaceAllString(redact(was), "[]")
-	before, shown, parts := set(reNumberRun, was), set(reNumberRun, redacted), set(reDigits, redacted)
+	runShown, partShown := shown(reNumberRun), shown(reDigits)
 	return reMarkOrRun.ReplaceAllStringFunc(s, func(run string) string {
-		if run[0] == '[' || shown[run] {
+		if run[0] == '[' {
+			if marks[run] > 0 {
+				return run
+			}
+			return reLastFour.ReplaceAllString(run, "[$1]")
+		}
+		if runShown(run) {
 			return run
 		}
-		// A run was does not have is one that numbers parted by hidden text make together.
-		if before[run] || slices.ContainsFunc(reDigits.FindAllString(run, -1), func(d string) bool { return !parts[d] }) {
+		return reMasked.ReplaceAllString(reDigits.ReplaceAllStringFunc(run, func(part string) string {
+			if partShown(part) {
+				return part
+			}
 			return "[number]"
-		}
-		return run
+		}), "[number]")
 	})
+}
+
+// count counts what re finds in s, by its text.
+func count(re *regexp.Regexp, s string) map[string]int {
+	n := map[string]int{}
+	for _, v := range re.FindAllString(s, -1) {
+		n[v]++
+	}
+	return n
 }
 
 // redactNumbers masks SSNs, long numbers and codes near a code word in s by rules r, with the
@@ -576,6 +596,8 @@ var (
 	// reMarkOrRun is a mark with its last four digits, or a run of digits.
 	reMarkOrRun = regexp.MustCompile(reLastFour.String() + `|` + reNumberRun.String())
 	reDigits    = regexp.MustCompile(`[0-9]+`)
+	// reMasked is a number each part of which keepMasks masked.
+	reMasked = regexp.MustCompile(`\[number\](?:[.,:/ -]\[number\])+`)
 )
 
 // redactCutBody redacts the text of a body that is cut: the start of a longer body, or a body

@@ -124,17 +124,21 @@ func TestHiddenAttributeMisnested(t *testing.T) {
 func TestHiddenTextKeepsMasks(t *testing.T) {
 	const visa = "4111111111111111"
 	for doc, want := range map[string]string{
-		`<label style="display:none">Your verification code is</label><p>482913</p>`:                          "[number]",
-		`<x-pre hidden>Your sign-in code</x-pre><h1>482913</h1><p>Enter it to continue.</p>`:                  "[number]\nEnter it to continue.",
-		`<p>Card <b>` + visa + `</b><button hidden> Copy </button>Visa</p>`:                                   "Card [card ••1111] Visa",
-		`<p>Your code: <b>482913</b><button hidden> Copy </button>Expires in 10 minutes</p>`:                  "Your code: [code] Expires in 10 minutes",
-		`SSN<label hidden>: </label>123-45-6789`:                                                              "SSN [ssn]",
-		`<p>Card 4111 1111<label hidden> x</label> 1111 1111 charged.</p>`:                                    "Card [card ••1111] charged.",
-		`<form hidden>Login</form><p>` + strings.Repeat("a ", 30) + `Order 482913, $42.10.</p>`:               strings.Repeat("a ", 30) + "Order 482913, $42.10.",
-		`SSN<label hidden>: </label>123-45-6789. Order 123, item 45, ext 6789.`:                               "SSN [ssn]. Order 123, item 45, ext 6789.",
-		`<table><tr><td><label hidden>Qty </label>2</td><td><label hidden>Price </label>40</td></tr></table>`: "2 40",
-		`<table><tr><td>Qty</td><td>2</td><td><label hidden>-</label>14 March</td></tr></table>`:              "Qty2 14 March",
-		`<form hidden>Login</form><p>Paid $45.99 on 2026-12-14. See https://shop.test/u</p>`:                  "Paid $45.99 on 2026-12-14. See https://shop.test/u",
+		`<label style="display:none">Your verification code is</label><p>482913</p>`:                                               "[number]",
+		`<x-pre hidden>Your sign-in code</x-pre><h1>482913</h1><p>Enter it to continue.</p>`:                                       "[number]\nEnter it to continue.",
+		`<p>Card <b>` + visa + `</b><button hidden> Copy </button>Visa</p>`:                                                        "Card [card ••1111] Visa",
+		`<p>Your code: <b>482913</b><button hidden> Copy </button>Expires in 10 minutes</p>`:                                       "Your code: [code] Expires in 10 minutes",
+		`SSN<label hidden>: </label>123-45-6789`:                                                                                   "SSN [ssn]",
+		`<p>Card 4111 1111<label hidden> x</label> 1111 1111 charged.</p>`:                                                         "Card [card] charged.",
+		`<form hidden>Login</form><p>` + strings.Repeat("a ", 30) + `Order 482913, $42.10.</p>`:                                    strings.Repeat("a ", 30) + "Order 482913, $42.10.",
+		`SSN<label hidden>: </label>123-45-6789. Order 123, item 45, ext 6789.`:                                                    "SSN [ssn]. Order 123, item 45, ext 6789.",
+		`<table><tr><td><label hidden>Qty </label>2</td><td><label hidden>Price </label>40</td></tr></table>`:                      "2 40",
+		`<table><tr><td>Qty</td><td>2</td><td><label hidden>-</label>14 March</td></tr></table>`:                                   "Qty2 14 March",
+		`<label hidden>Your code is</label><p>482 913</p><p>Room 482, seat 913. ` + strings.Repeat("a ", 30) + `Order 482 913</p>`: "[number]\nRoom 482, seat 913. " + strings.Repeat("a ", 30) + "Order [number]",
+		`Your code: 48291<label hidden> or </label> 3377`:                                                                          "Your code: [number]",
+		`<form hidden>Login</form><p>Ref 100234 2026-12-14 10:30, 45.99 USD</p>`:                                                   "Ref [number] 2026-12-14 10:30, 45.99 USD",
+		`<label hidden>x</label><p>Order 100234: https://shop.test/o?id=100234</p>`:                                                "Order 100234: https://shop.test/o?[…]",
+		`<form hidden>Login</form><p>Paid $45.99 on 2026-12-14. See https://shop.test/u</p>`:                                       "Paid $45.99 on 2026-12-14. See https://shop.test/u",
 	} {
 		if got := (job{Source: doc, HTML: true, Redact: true}).run().Text; got != want {
 			t.Errorf("%s:\n got  %q\n want %q", doc, got, want)
@@ -143,6 +147,7 @@ func TestHiddenTextKeepsMasks(t *testing.T) {
 	// With quotes taken out, a number stands where it does on main without them.
 	for doc, want := range map[string]string{
 		`<p>Hi</p><form hidden>Your code:</form><blockquote><p>` + strings.Repeat("quoted words ", 9) + `</p></blockquote><p>482913</p>`: "Hi\n> [quoted text omitted]\n[number]",
+		`<label hidden>Login</label><p>Yes, PO 556677 is right.</p><blockquote><p>Is PO 556677 right?</p></blockquote>`:                  "Yes, PO [number] is right.\n> [quoted text omitted]",
 		`<div>It is 482913</div><label hidden>x</label><blockquote><p>What code?</p></blockquote>`:                                       "It is 482913\n> [quoted text omitted]",
 	} {
 		if got := (job{Source: doc, HTML: true, Strip: true, Redact: true}).run().Text; got != want {
