@@ -1,9 +1,8 @@
 package mailmcp
 
-// This file is redact.go as it was before redact was split into steps (#48), word for
-// word but for its names, each led by "main" (redact is mainRedact), and for the two kinds of
-// number #44 stopped masking (mainRedactNumbers and what it calls). It is the reference FuzzRedact
-// checks redact against: nothing it hides may show. The tests call it origin/main.
+// This file is origin/main's redact.go before this branch, word for word but for its names,
+// each led by "main" (redact is mainRedact). It is the reference FuzzRedact checks the
+// branch's redact against: nothing origin/main hid may show.
 
 import (
 	"regexp"
@@ -25,7 +24,7 @@ func mainRedact(s string) string {
 	s = mainReURL.ReplaceAllStringFunc(s, mainRedactURL)
 	s, dates := mainSetDatesAside(s)
 	s = mainReSSN.ReplaceAllString(s, "[ssn]")
-	s = mainRedactNumbers(s)
+	s = mainReDigits.ReplaceAllStringFunc(s, mainRedactNumber)
 	s = mainRedactCodes(s)
 	return mainPutDatesBack(s, dates)
 }
@@ -171,97 +170,6 @@ func mainRedactCodes(s string) string {
 // isYear reports whether v is a plausible year, which "valid until 2027" should keep.
 func mainIsYear(v string) bool {
 	return len(v) == 4 && (strings.HasPrefix(v, "19") || strings.HasPrefix(v, "20"))
-}
-
-// redactNumbers masks each long number reDigits finds, but for the two kinds #44 lets through.
-func mainRedactNumbers(s string) string {
-	var b strings.Builder
-	last := 0
-	for _, m := range mainReDigits.FindAllStringIndex(s, -1) {
-		v := s[m[0]:m[1]]
-		before, after := s[:m[0]], s[m[1]:]
-		if !mainCard(mainDigitsOf(v)) && (mainAllDigits(v) && mainFraction(before) && mainNumberEnds(after) ||
-			mainBesidePhone(v, mainReNotSecretAll) && !mainRunsOn(before, after)) {
-			continue
-		}
-		b.WriteString(s[last:m[0]])
-		b.WriteString(mainRedactNumber(v))
-		last = m[1]
-	}
-	b.WriteString(s[last:])
-	return b.String()
-}
-
-func mainFraction(before string) bool {
-	if !strings.HasSuffix(before, ".") {
-		return false
-	}
-	before = before[:len(before)-1]
-	whole := strings.TrimRight(before, "0123456789")
-	if n := len(before) - len(whole); n == 0 || n > 3 {
-		return false // no digit before the point, or so many ("12345.") it is likely an identifier
-	}
-	const signs = "+-~≈"
-	whole = strings.TrimRight(whole, signs)
-	lead := strings.TrimRight(strings.TrimRight(strings.TrimRight(whole, "$€£¥"), signs), "(")
-	if lead == "" {
-		return true
-	}
-	r, n := utf8.DecodeLastRuneInString(lead)
-	// "10 2.123456789" may be one number written in groups.
-	return unicode.IsSpace(r) && (lead != whole || !mainEndsInDigit(lead[:len(lead)-n]))
-}
-
-func mainNumberEnds(after string) bool {
-	after = strings.TrimLeft(after, `.,;:!?)%'"`)
-	if after == "" {
-		return true
-	}
-	r, n := utf8.DecodeRuneInString(after)
-	rest := after[n:]
-	return unicode.IsSpace(r) && (rest == "" || !mainIsDigit(rest[0])) &&
-		!strings.HasPrefix(rest, mainDatePlaceholder) && !strings.HasPrefix(rest, "[ssn]")
-}
-
-func mainRunsOn(before, after string) bool {
-	joins := func(r rune) bool { return r == '-' || unicode.Is(unicode.Zs, r) }
-	b, n := utf8.DecodeLastRuneInString(before)
-	a, m := utf8.DecodeRuneInString(after)
-	return joins(b) && mainEndsInDigit(before[:len(before)-n]) || joins(a) && len(after) > m && mainIsDigit(after[m])
-}
-
-func mainEndsInDigit(s string) bool { return s != "" && mainIsDigit(s[len(s)-1]) }
-
-func mainBesidePhone(v string, notSecretAll *regexp.Regexp) bool {
-	// dashed is a phone number or ZIP+4 code written with dashes alone: groups split by spaces
-	// ("123 456 7890 1234", "923 015 907-9634") could as well be an account number.
-	dashed := func(v string) bool {
-		return mainAllDigits(strings.ReplaceAll(v, "-", "")) && strings.Contains(v, "-") && notSecretAll.MatchString(v)
-	}
-	short := func(v string) bool { return len(v) <= 3 && mainAllDigits(v) }
-	for i, c := range v {
-		if c == '-' || unicode.IsDigit(c) {
-			continue // not a space, of the kind the rule reads
-		}
-		before, after := v[:i], v[i+utf8.RuneLen(c):]
-		if dashed(before) && short(after) || short(before) && dashed(after) && strings.Count(after, "-") >= 2 {
-			return true
-		}
-	}
-	return false
-}
-
-func mainAllDigits(v string) bool { return strings.Trim(v, "0123456789") == "" }
-
-func mainCard(digits string) bool { return len(digits) >= 13 && len(digits) <= 19 && mainLuhn(digits) }
-
-func mainDigitsOf(v string) string {
-	return strings.Map(func(r rune) rune {
-		if unicode.IsDigit(r) {
-			return r
-		}
-		return -1
-	}, v)
 }
 
 // redactNumber masks a long number: a card number when it passes the Luhn check, otherwise any

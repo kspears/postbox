@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode"
 )
 
 func TestRedact(t *testing.T) {
@@ -175,6 +176,24 @@ func TestRedact(t *testing.T) {
 		{"Paid 1.606834907 560-24-8272", "Paid 1.[number ••4907] [ssn]"},
 		{"Fee (-$0.123451206), paid", "Fee (-$0.123451206), paid"},
 		{"Up 0.123451206%!", "Up 0.123451206%!"},
+		{"Ref 0.123456789  1234", "Ref 0.[number ••6789]  1234"},
+		{"Ref 0.123456789....1", "Ref 0.[number ••6789]....1"},
+		{"Item 4.111111111111111 left", "Item 4.[number ••1111] left"},
+		{"Account 555-123-4567 24,567", "Account [number ••6724],567"},
+		{"Acct 12345-6789 12.3456", "Acct [number ••8912].3456"},
+		{"Order 555-123-4567 24/5678", "Order [number ••6724]/5678"},
+		{"Acct 0098.555-123-4567 24", "Acct 0098.[number ••6724]"},
+		{"Call 555-123-4567 24.", "Call 555-123-4567 24."},
+		// An exempt number changes nothing about the numbers near it.
+		{"Code for sending 0.12345678901234567890 BTC: 482913", "Code for sending 0.12345678901234567890 BTC: [code]"},
+		{"482913 is yours. Call 555-123-4567\u00a024 hours a day. Code", "[code] is yours. Call 555-123-4567\u00a024 hours a day. Code"},
+		{"Card 4111\u00a01111\u00a01111\u00a01111 paid 0.123451206 SOL. Enter the code", "Card [card ••1111] paid 0.123451206 SOL. Enter the code"},
+		{"Login help Call 555-972-9979\u00a024 hours. Enter 5635.", "Login help Call 555-972-9979\u00a024 hours. Enter [code]."},
+		{"Acct 1234567890\u00a0555-123-4567\u00a024 hours", "Acct [number ••7890]\u00a0[number] hours"},
+		{"Acct 1.123456789 $1234", "Acct 1.[number ••6789] $1234"},
+		{"Acct 1.123456789 (560-24-8272)", "Acct 1.[number ••6789] ([ssn])"},
+		{"Fee 0.123451206 SOL, \xff", "Fee 0.[number ••1206] SOL, \xff"},
+		{`https://a.test/x"?t=555-123-4567 24&token=S3CRETxyz now`, `https://a.test/x"?[…] now`},
 		// A phone number at the end of a run too long for one match is part of that run.
 		{"1234 5678 9012 3456 7890 123 555-123-4567 24", "[number ••0123] [number ••6724]"},
 		// The second step keeps the same two shapes, with any Unicode space, and still masks
@@ -445,13 +464,73 @@ func redactShapes(t testing.TB) []string {
 	return shapes
 }
 
-// checkAgainstMain fails when redact shows a run of letters and digits more often than
-// origin/main's redact does.
+// noneExempt, put before a text, has redact exempt no number in it: it holds a byte exempt
+// marks use (see numberRules.exemptEnd).
+const noneExempt = "\xff"
+
+// reExempt matches a number redact may show though origin/main masks it, whole: a dashed phone
+// number or ZIP+4 code and a number of at most 3 digits, a phone number after one, or the
+// digits of a fraction. It is written apart from the code it checks.
+var reExempt = regexp.MustCompile(`^(?:(?:(?:1-)?\d{3}-\d{3}-\d{4}|\d{5}-\d{4})\p{Zs}\d{1,3}|\d{1,3}\p{Zs}(?:1-)?\d{3}-\d{3}-\d{4}|\d{9,23})$`)
+
+// reFraction matches text that ends in the start of a number standing on its own, to its point.
+var reFraction = regexp.MustCompile(`(?:^|[\s\p{Zs}])\(*[-+~≈]*[$€£¥]*[-+~≈]*\d{1,3}\.$`)
+
+var reNumberMark = regexp.MustCompile(`\[(?:number|card)(?: ••\d{4})?\]`)
+
+// shownWrongly is what got, redact's output, shows beyond masked, its output with nothing
+// exempt, other than an exempt number in place of its mark; "" when they agree.
+func shownWrongly(got, masked string) string {
+	at := 0 // how far got is matched
+	last := 0
+	for _, m := range append(reNumberMark.FindAllStringIndex(masked, -1), []int{len(masked), len(masked)}) {
+		text := masked[last:m[0]]
+		if !strings.HasPrefix(got[at:], text) {
+			return got[at:]
+		}
+		at += len(text)
+		mark := masked[m[0]:m[1]]
+		last = m[1]
+		if strings.HasPrefix(got[at:], mark) {
+			at += len(mark)
+			continue
+		}
+		// The number goes on to the text after the mark, up to the next mark.
+		n := strings.IndexFunc(got[at:], func(r rune) bool { return !unicode.IsDigit(r) && r != '-' && !unicode.Is(unicode.Zs, r) })
+		if n < 0 {
+			n = len(got) - at
+		}
+		next := masked[last:]
+		if i := reNumberMark.FindStringIndex(next); i != nil {
+			next = next[:i[0]]
+		}
+		ok := false
+		for ; n > 0 && !ok; n-- {
+			v := got[at : at+n]
+			if ok = reExempt.MatchString(v) && strings.HasPrefix(got[at+n:], next) &&
+				(strings.ContainsFunc(v, func(r rune) bool { return !unicode.IsDigit(r) }) || reFraction.MatchString(got[:at])); ok {
+				at += n
+			}
+		}
+		if !ok {
+			return got[at:]
+		}
+	}
+	return got[at:]
+}
+
+// checkAgainstMain fails when redact, with nothing exempt, shows a run of letters and digits
+// more often than origin/main's redact does, or when it shows anything more than that but an
+// exempt number.
 func checkAgainstMain(t *testing.T, in string) {
 	t.Helper()
-	got, ref := redact(in), mainRedact(in)
-	if more := shownMore(got, ref); len(more) > 0 {
-		t.Errorf("%q:\n got  %q\n main %q\n shows %v", in, got, ref, more)
+	masked, ref := redact(noneExempt + in)[len(noneExempt):], mainRedact(in)
+	if more := shownMore(masked, ref); len(more) > 0 {
+		t.Errorf("%q:\n got  %q\n main %q\n shows %v", in, masked, ref, more)
+	}
+	got := redact(in)
+	if wrong := shownWrongly(got, masked); wrong != "" {
+		t.Errorf("%q:\n got    %q\n masked %q\n differs from %q", in, got, masked, wrong)
 	}
 }
 
@@ -540,7 +619,9 @@ func TestRedactAssembled(t *testing.T) {
 		"4111111111111111", "11-12-2026", "2026-12-11 07:15", "123456789", "1234 5678 9", "(555) 123-4567",
 		"555-123-4567", "12345-6789", "$1,234.56", "1,234", "12.34", "[code]", "[token]", "[number ••1234]",
 		"[card ••1111]", "?[…]", "[…]@", "[ssn]", "•", "••", "aB3xY9zQ7wK2mN5pL8rT4", "x", "1", "9", "0", "%20",
-		"\uE000", "pass", "word", "\xff", "\xe3\x80"}
+		"\uE000", "pass", "word", "\xff", "\xe3\x80",
+		// What exempt reads.
+		"555-123-4567 24", "0.123451206", " 0.123451206 ", "$", "24", "7"}
 	r := rand.New(rand.NewPCG(7, 8))
 	for range 100_000 {
 		var b strings.Builder
@@ -548,12 +629,12 @@ func TestRedactAssembled(t *testing.T) {
 			b.WriteString(pieces[r.IntN(len(pieces))])
 		}
 		in := b.String()
-		got, ref := redact(in), mainRedact(in)
-		if first := redactNumbers(reURL.ReplaceAllStringFunc(in, redactURL), mainRules); first != ref {
+		first, _ := redactNumbers(reURL.ReplaceAllStringFunc(in, redactURL), mainRules, false)
+		if ref := mainRedact(in); first != ref {
 			t.Fatalf("%q: step 1 gives %q, origin/main %q", in, first, ref)
 		}
-		if more := shownMore(got, ref); len(more) > 0 {
-			t.Fatalf("%q:\n got  %q\n main %q\n shows %v", in, got, ref, more)
+		if checkAgainstMain(t, in); t.Failed() {
+			return
 		}
 	}
 }
