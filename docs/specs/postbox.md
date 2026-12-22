@@ -710,10 +710,11 @@ performance panel, median of five tries.
    cost, measured on a laptop: a 4 MiB body whose style element is one rule with a 4 MiB selector
    list or value (`a,a,a…`), 500 to 680 MB and 0.3 s to show, so well over 1 GB for two at once;
    attributes merged into `<html>` or `<body>`, 0.9 s for 4 MiB; a body nested 99 levels deep,
-   read through one reader per level, about 0.6 s per 25 MB to reply to or forward, so 2 to 3 s
-   at Postfix's 100 MB limit; and a message of very many tiny parts, 0.1 s and about 70 MB of
-   memory for each MB of it to reply to or forward, so by that rate about 10 s and several GB at
-   100 MB. The number of parts has no limit.
+   read through one reader per level, about 0.6 s per 25 MB to reply to or forward, or 0.9 s from
+   100 levels, whose boundaries are checked too, so up to about 4 s at Postfix's 100 MB limit;
+   and a message of very many tiny parts, 0.1 s and about 70 MB of memory for each MB of it to
+   reply to or forward, so by that rate about 10 s and several GB at 100 MB. The number of parts
+   has no limit.
 6. A conversation drops a reply from Sent whose `Message-ID` a message of the open folder
    already has, so a copy the user filed there is not shown twice. A sender who received the
    user's reply knows its `Message-ID` and can send a message carrying it: the real reply then
