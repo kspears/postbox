@@ -447,6 +447,9 @@ func readAlloc(t *testing.T, body string) uint64 {
 // whose text is just under 8 MiB, allocates at most 256 KiB more than reading a body of the
 // same size whose text is one word. On origin/main it allocated about 70 MiB more.
 func TestReadHoldsOnlyThePage(t *testing.T) {
+	if slow > 1 {
+		t.Skip("the race detector's helper cannot convert this body in time, and its allocations are not the server's")
+	}
 	crafted := craftedBody()
 	plain := "<p>q" + strings.Repeat(" ", len(crafted)-4)
 	extra := int64(readAlloc(t, crafted)) - int64(readAlloc(t, plain))

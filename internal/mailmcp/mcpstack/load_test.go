@@ -61,7 +61,7 @@ type readOut struct {
 
 // A conversation whose headers a sender filled to every cap is read up to 1 MiB of headers,
 // newest first; the older messages are counted in messages_omitted and each is still read
-// alone by uid, however large its own headers.
+// alone by uid, however large its own headers. A conversation in a missing folder says so.
 func TestHeaderBudget(t *testing.T) {
 	fillThread(t, "mcpread@example.test", "Budget", "caps", 100)
 	cs := connect(t, "mcpread@example.test", env(t, "MCP_READ_PW"), "198.51.100.15")
@@ -82,6 +82,10 @@ func TestHeaderBudget(t *testing.T) {
 	n := len(out.Messages)
 	if n == 0 || n >= 100 || out.Omitted != 100-n || out.Messages[n-1].UID != 100 || len(text) > 1<<20+64<<10 {
 		t.Errorf("%d messages, %d omitted, newest %d, %d bytes", n, out.Omitted, out.Messages[n-1].UID, len(text))
+	}
+	// A folder that is not there is named as such, not taken for a conversation that is not.
+	if text, isErr := callText(t, cs, "read_conversation", map[string]any{"folder": "No such folder", "id": 1}); !isErr || text != "No folder named No such folder." {
+		t.Errorf("a missing folder: %q", text)
 	}
 	var one readOut
 	call(t, cs, "read_conversation", map[string]any{"folder": "Budget", "uid": 1}, &one)
