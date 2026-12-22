@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"io"
 	"mime"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -39,15 +40,18 @@ func Parse(raw []byte, folder string, uid uint32) (*Original, error) {
 		return nil, err
 	}
 	o := fromHeader(gomail.Header{Header: entity.Header})
-	// Each attachment's whole size, for a message with a part at the last level (see AtLastLevel).
-	var whole []int64
+	var seen boundaries
 	deep := false
 	err = walk(entity, func(path []int, part *message.Entity, err error) error {
 		if err != nil && !message.IsUnknownCharset(err) && !message.IsUnknownEncoding(err) {
 			return nil // a broken part is skipped, not fatal
 		}
 		mediaType, params, _ := mime.ParseMediaType(part.Header.Get("Content-Type"))
-		cut := strings.HasPrefix(mediaType, "multipart/") && len(path) == maxNesting-1
+		cut := false
+		if strings.HasPrefix(mediaType, "multipart/") {
+			seen.add(part.Header, params["boundary"])
+			cut = len(path) == maxNesting-1
+		}
 		if cut {
 			deep = true
 			mediaType = "application/octet-stream" // as Dovecot has it: one part, not taken apart
@@ -82,17 +86,15 @@ func Parse(raw []byte, folder string, uid uint32) (*Original, error) {
 				a.Inline, a.ContentID = true, id
 			}
 			o.Attachments = append(o.Attachments, a)
-			rest, _ := io.Copy(io.Discard, part.Body)
-			whole = append(whole, a.Size+rest)
 		}
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	if deep {
+	if deep && !seen.plain(raw) {
 		for i := range o.Attachments {
-			o.Attachments[i].Size = whole[i]
+			o.Attachments[i].Part = ""
 		}
 	}
 	if o.Text == "" && o.HTML != "" {
@@ -110,11 +112,75 @@ func Parse(raw []byte, folder string, uid uint32) (*Original, error) {
 // level, so 16,000 levels took 42 seconds.
 const maxNesting = 100
 
-// AtLastLevel reports whether a is a part as deep as Parse goes. In a message that has one,
-// Dovecot and Parse can disagree on what a part holds, since a malformed message may use a
-// boundary that another starts with, so there Parse gives every attachment its whole size,
-// to be compared with what Dovecot serves. Elsewhere Size stops at the 8 MiB Parse reads.
-func AtLastLevel(a Attachment) bool { return strings.Count(a.Part, ".") >= maxNesting-2 }
+// boundaries are those of a message's multiparts. In a message with a part at the last level,
+// Parse asks whether Dovecot splits it at the same lines, for the parts to hold what Parse read
+// under the same numbers. If that is not certain, its attachments get no part number, and a draft
+// that has one of them is not saved or sent: the copy could lose a file, or hold another in its
+// place, and would replace the one that has it. Before Parse stopped at the last level, no
+// message with an attachment below it could be saved or sent either.
+type boundaries struct {
+	all map[string]bool
+	odd bool // a multipart that programs can read in more than one way
+}
+
+// maxBoundary is the longest boundary RFC 2046 allows, and maxBoundaries how many a message can
+// have before it counts as odd.
+const (
+	maxBoundary   = 70
+	maxBoundaries = 100_000
+)
+
+var (
+	plainBoundary = regexp.MustCompile(`^[0-9A-Za-z'()+_,./:=?-]+$`)
+	boundaryParam = regexp.MustCompile(`(?i)boundary(\*?)[^=\s"]*\s*=\s*"?([^\s";]*)`)
+)
+
+// add adds the boundary of a multipart with header h. Two multiparts with one boundary, a header
+// written twice and an encoded multipart, which is not allowed, are odd.
+func (s *boundaries) add(h message.Header, boundary string) {
+	if s.all == nil {
+		s.all = map[string]bool{}
+	}
+	encoding := strings.ToLower(strings.TrimSpace(h.Get("Content-Transfer-Encoding")))
+	s.odd = s.odd || s.all[boundary] || len(boundary) > maxBoundary || !plainBoundary.MatchString(boundary) ||
+		len(h.Values("Content-Type")) != 1 || len(h.Values("Content-Transfer-Encoding")) > 1 ||
+		!slices.Contains([]string{"", "7bit", "8bit", "binary"}, encoding)
+	s.all[boundary] = true
+}
+
+// plain reports whether every line of raw that starts with a boundary is that boundary's
+// delimiter and no other's. Dovecot takes any line that starts with one for its delimiter, and
+// go-message only one that holds nothing else. Dovecot also splits an attached message, which
+// Parse does not, so anything in raw written as a boundary counts as one.
+func (s *boundaries) plain(raw []byte) bool {
+	for line := range bytes.Lines(raw) {
+		if m := boundaryParam.FindSubmatch(line); m != nil {
+			s.odd = s.odd || len(m[1]) > 0 // written in pieces or encoded (RFC 2231)
+			s.all[string(m[2])] = true
+		}
+		if s.odd || len(s.all) > maxBoundaries {
+			return false
+		}
+	}
+	for line := range bytes.Lines(raw) {
+		line, ok := bytes.CutPrefix(line, []byte("--"))
+		if !ok {
+			continue
+		}
+		line = bytes.TrimRight(line, " \t\r\n")
+		found := 0
+		for n := 1; n <= min(len(line), maxBoundary); n++ {
+			if !s.all[string(line[:n])] {
+				continue
+			}
+			found++
+			if rest := string(line[n:]); found > 1 || rest != "" && rest != "--" {
+				return false
+			}
+		}
+	}
+	return true
+}
 
 // walk is message.Entity.Walk, but for the multipart at the last of maxNesting levels, which
 // fn is given as one part, without the parts inside it.

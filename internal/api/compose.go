@@ -154,21 +154,11 @@ func (a *apiHandler) readDraft(w http.ResponseWriter, r *http.Request, s *sessio
 
 // saveDraft builds d and stores it in Drafts in place of its previous copy, answering the
 // request itself when that fails. It returns where the draft is now; d's attachments then
-// point into that copy, as the one they came from may be gone. An attachment that would
-// lose content stops it, before the previous copy goes. The server can hold less of a part than
-// was read when the draft was opened, if it reads a malformed message's boundaries differently.
-// With a part at the last level read, any that comes back shorter counts; elsewhere only one
-// that comes back empty does. A text's size is of its UTF-8 form, so one in another charset may
-// stop a draft with a part at that level, as every such draft was stopped before.
+// point into that copy, as the one they came from may be gone.
 func (a *apiHandler) saveDraft(w http.ResponseWriter, r *http.Request, s *session.Session, d *compose.Draft) (folder string, uid imap.UID, ok bool) {
-	deep := slices.ContainsFunc(d.Attachments, compose.AtLastLevel)
 	ok = a.withMail(w, r, s, func(c *mail.Conn) error {
 		raw, err := compose.Build(d, time.Now(), func(at compose.Attachment) ([]byte, error) {
-			data, err := c.Part(at.Folder, imap.UID(at.UID), at.Part)
-			if err == nil && int64(len(data)) < at.Size && (deep || len(data) == 0) {
-				return nil, mail.ErrNotFound
-			}
-			return data, err
+			return c.Part(at.Folder, imap.UID(at.UID), at.Part)
 		})
 		if err != nil {
 			return err

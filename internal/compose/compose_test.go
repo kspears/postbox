@@ -7,6 +7,7 @@ import (
 	"io"
 	"mime"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -204,26 +205,60 @@ func TestParseReadsNestingAsDovecot(t *testing.T) {
 	}
 }
 
-// In a message with a multipart at the last level, that part is a file and never an image of the
-// body, which the composer drops when the body does not show it, and every size is whole.
-func TestParseLastLevelPart(t *testing.T) {
+// A message with a part at the last level gives its attachments part numbers only when Dovecot is
+// certain to split it at the same lines. Mail not that deep keeps them, however it is written.
+func TestParseLastLevelBoundaries(t *testing.T) {
+	const last, inside = "b00098", "b00100" // the boundary around the part at the last level, and one in it
+	header := "Content-Type: multipart/mixed; boundary="
+	rename := func(from, to string) func(string) string {
+		return func(raw string) string { return strings.ReplaceAll(raw, from, to) }
+	}
+	head := func(b, with string) func(string) string {
+		return func(raw string) string { return strings.Replace(raw, header+b, with, 1) }
+	}
+	for _, c := range []struct {
+		name   string
+		change func(string) string
+		plain  bool
+	}{
+		{"as written", func(raw string) string { return raw }, true},
+		{"a signature and a line of dashes", rename("SGVsbG8=", "-- \r\nme\r\n-----Original Message-----"), true},
+		{"one inside starts with one outside", rename(inside, last+"x"), false},
+		{"one outside starts with one further out", rename(last, "b00097x"), false},
+		{"a line of text starts with one", rename("SGVsbG8=", "--"+last+" and more"), false},
+		{"one is another's end", rename(inside, last+"--"), false},
+		{"one used twice", rename(last, "b00097"), false},
+		{"in pieces", head(last, "Content-Type: multipart/mixed; boundary*0=b000; boundary*1=98"), false},
+		{"an odd character", rename(last, `"b 98"`), false},
+		{"too long", rename(last, strings.Repeat("b", maxBoundary+1)), false},
+		{"an encoded multipart", head("b00099", "Content-Transfer-Encoding: base64\r\n"+header+"b00099"), false},
+		{"a second type", head("b00099", header+"b00099\r\nContent-Type: text/plain"), false},
+		{"an attached message starts one", rename("--b00000--", "--b00000\r\nContent-Type: message/rfc822\r\n\r\n"+header+"b0009\r\n\r\n--b00000--"), false},
+	} {
+		for _, depth := range []int{maxNesting - 2, maxNesting + 5} {
+			o, err := Parse([]byte(c.change(nested(depth))), "INBOX", 9)
+			if err != nil {
+				t.Logf("%s, %d levels: not read: %v", c.name, depth, err)
+				continue
+			}
+			numbered := !slices.ContainsFunc(o.Attachments, func(a Attachment) bool { return a.Part == "" })
+			if want := c.plain || depth < maxNesting; numbered != want {
+				t.Errorf("%s, %d levels: numbered %v, want %v: %+v", c.name, depth, numbered, want, o.Attachments)
+			}
+		}
+	}
+}
+
+// The part at the last level is a file and never an image of the body, which the composer drops
+// when the body does not show it.
+func TestParseLastLevelPartIsAFile(t *testing.T) {
 	raw := strings.Replace(nested(maxNesting), "boundary=b00099\r\n", "boundary=b00099\r\nContent-ID: <x@example.test>\r\n", 1)
-	big := strings.Repeat(strings.Repeat("x", 78)+"\r\n", 9<<20/80)
-	raw = strings.Replace(raw, "SGVsbG8=", big, 1)
-	raw = strings.TrimSuffix(raw, "--b00000--\r\n") + "--b00000\r\nContent-Type: application/octet-stream; name=big\r\n\r\n" + big + "\r\n--b00000--\r\n"
 	o, err := Parse([]byte(raw), "INBOX", 9)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(o.Attachments) != 2 {
-		t.Fatalf("%d attachments, want 2", len(o.Attachments))
-	}
-	deep, beside := o.Attachments[0], o.Attachments[1]
-	if !AtLastLevel(deep) || deep.Inline || deep.ContentID != "" || deep.Size <= int64(len(big)) {
-		t.Errorf("last level: %+v", deep)
-	}
-	if AtLastLevel(beside) || beside.Size != int64(len(big)) {
-		t.Errorf("beside it: %d bytes, want %d", beside.Size, len(big))
+	if len(o.Attachments) != 1 || o.Attachments[0].Inline || o.Attachments[0].ContentID != "" {
+		t.Errorf("%+v", o.Attachments)
 	}
 }
 
