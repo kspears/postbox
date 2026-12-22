@@ -25,7 +25,7 @@ func (a *apiHandler) withMail(w http.ResponseWriter, r *http.Request, s *session
 
 // Limits on turning messages into what webmail shows: a body rendered for the reading pane, or
 // a message read for a reply, a forward or an opened draft. A crafted message can make that
-// cost hundreds of megabytes or about a second (docs/specs/postbox.md).
+// cost hundreds of megabytes or a few seconds (docs/specs/postbox.md).
 const (
 	// maxProcessing is how many messages are rendered or read at once.
 	maxProcessing = 2
