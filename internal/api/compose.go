@@ -154,11 +154,17 @@ func (a *apiHandler) readDraft(w http.ResponseWriter, r *http.Request, s *sessio
 
 // saveDraft builds d and stores it in Drafts in place of its previous copy, answering the
 // request itself when that fails. It returns where the draft is now; d's attachments then
-// point into that copy, as the one they came from may be gone.
+// point into that copy, as the one they came from may be gone. An attachment that had content
+// when the draft was opened and has none on the server stops it, before the previous copy goes:
+// Dovecot serves a part empty when it reads a malformed message's boundaries differently.
 func (a *apiHandler) saveDraft(w http.ResponseWriter, r *http.Request, s *session.Session, d *compose.Draft) (folder string, uid imap.UID, ok bool) {
 	ok = a.withMail(w, r, s, func(c *mail.Conn) error {
 		raw, err := compose.Build(d, time.Now(), func(at compose.Attachment) ([]byte, error) {
-			return c.Part(at.Folder, imap.UID(at.UID), at.Part)
+			data, err := c.Part(at.Folder, imap.UID(at.UID), at.Part)
+			if err == nil && len(data) == 0 && at.Size > 0 {
+				return nil, mail.ErrNotFound
+			}
+			return data, err
 		})
 		if err != nil {
 			return err
