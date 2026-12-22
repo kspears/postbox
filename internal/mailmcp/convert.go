@@ -9,8 +9,9 @@ import (
 	"os/exec"
 	"runtime/debug"
 	"runtime/metrics"
-	"sync"
 	"time"
+
+	"github.com/kspears/postbox/internal/slots"
 )
 
 // Turning a body into text runs in a short-lived child process: the server's own binary,
@@ -136,7 +137,7 @@ func (r *result) page(j job) {
 	r.Text, r.Truncated = cut(r.Text, j.Offset, j.Chars)
 }
 
-var conversions = slots{size: maxConversions}
+var conversions = slots.Slots{Size: maxConversions}
 
 // convert turns j into text in a helper once mailbox has no conversion running and fewer than
 // maxConversions are. It waits as long as ctx allows; ctx ending stops the helper too. Only
@@ -145,7 +146,7 @@ func convert(ctx context.Context, mailbox string, j job) (result, error) {
 	if err := ctx.Err(); err != nil {
 		return result{}, err
 	}
-	done, err := conversions.acquire(ctx, mailbox)
+	done, err := conversions.Acquire(ctx, mailbox)
 	if err != nil {
 		return result{}, err
 	}
@@ -247,59 +248,4 @@ func watchHeap(limit uint64) {
 		}
 		time.Sleep(2 * time.Millisecond)
 	}
-}
-
-// slots holds the calls doing one costly thing: at most size at once, one per mailbox.
-type slots struct {
-	size      int
-	all       chan struct{}
-	mu        sync.Mutex
-	mailboxes map[string]*mailboxSlot
-}
-
-// mailboxSlot is one mailbox's slot, and the calls holding or waiting for it.
-type mailboxSlot struct {
-	held  chan struct{}
-	users int
-}
-
-// acquire waits for a slot for mailbox, as long as ctx allows, and returns its release.
-func (s *slots) acquire(ctx context.Context, mailbox string) (func(), error) {
-	s.mu.Lock()
-	if s.mailboxes == nil {
-		s.mailboxes = map[string]*mailboxSlot{}
-		s.all = make(chan struct{}, s.size)
-	}
-	m := s.mailboxes[mailbox]
-	if m == nil {
-		m = &mailboxSlot{held: make(chan struct{}, 1)}
-		s.mailboxes[mailbox] = m
-	}
-	m.users++
-	s.mu.Unlock()
-	leave := func() {
-		s.mu.Lock()
-		if m.users--; m.users == 0 {
-			delete(s.mailboxes, mailbox)
-		}
-		s.mu.Unlock()
-	}
-	select {
-	case m.held <- struct{}{}:
-	case <-ctx.Done():
-		leave()
-		return nil, ctx.Err()
-	}
-	select {
-	case s.all <- struct{}{}:
-	case <-ctx.Done():
-		<-m.held
-		leave()
-		return nil, ctx.Err()
-	}
-	return func() {
-		<-s.all
-		<-m.held
-		leave()
-	}, nil
 }
