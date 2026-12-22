@@ -511,8 +511,8 @@ func TestConversationLoadSlot(t *testing.T) {
 	s := &session{mailbox: "a@example.test", password: goodPW}
 	in := readArgs{Folder: "INBOX", ID: 7}
 	var held []func()
-	for _, mailbox := range []string{"x@example.test", "y@example.test"} {
-		done, err := loads.acquire(t.Context(), mailbox)
+	for i := range maxLoads {
+		done, err := loads.acquire(t.Context(), fmt.Sprintf("other%d@example.test", i))
 		if err != nil {
 			t.Fatal(err)
 		}

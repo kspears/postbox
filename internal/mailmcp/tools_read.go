@@ -526,9 +526,11 @@ const maxConversationMessages = 100
 
 // maxLoads is how many conversations are read at once across the process, one of them at most
 // for any mailbox. Reading a sender-built conversation's headers holds tens of MiB before they
-// are cut to maxAnswerHeaders (the mail package reads all of them first): one read peaked the
-// container at 92 MiB, four at once at 221 MiB, and eight at once got it killed.
-const maxLoads = 2
+// are cut to maxAnswerHeaders (the mail package reads all of them first): eight reads at once
+// across two mailboxes got the container killed for memory, peaked it at 219 and 235 MiB with
+// two places, and at 112 and 124 MiB with one, where an ordinary read in a third mailbox took
+// about 5 s, as with two.
+const maxLoads = 1
 
 var loads = slots{size: maxLoads}
 
