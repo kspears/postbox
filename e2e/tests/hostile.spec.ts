@@ -108,4 +108,12 @@ test('a message nested 16,000 parts deep opens at once, and its attachments are 
   await expect(composer.getByText('Draft saved')).toBeVisible();
   await expect(composer.getByRole('alert')).toHaveCount(0);
   await composer.getByRole('button', { name: 'Discard' }).click();
+  await expect(composer).toHaveCount(0);
+
+  // Another composer opening in its place saves it first; the refusal then shows as a notice.
+  await page.getByRole('region', { name: 'Reading pane' }).getByRole('button', { name: 'Forward' }).click();
+  await composer.getByLabel('To', { exact: true }).fill(account);
+  await page.getByRole('button', { name: 'Compose', exact: true }).click();
+  await expect(page.getByRole('region', { name: 'New message' })).toBeVisible();
+  await expect(page.getByRole('status').filter({ hasText: refusal })).toBeVisible();
 });

@@ -177,9 +177,11 @@
     return result;
   }
 
-  // Says why a save or send failed: here when the person can only change the draft, else as a notice.
+  // Says why a save or send failed: here when only changing the draft helps, else, or once this
+  // composer is closed, as a notice.
+  let closed = false;
   function notDone(error: ErrorCode): void {
-    if (error === 'nested_too_deep') problem = strings.compose.nestedTooDeep;
+    if (error === 'nested_too_deep' && !closed) problem = strings.compose.nestedTooDeep;
     else onError(error);
   }
 
@@ -193,6 +195,7 @@
     return () => {
       removeEventListener('beforeunload', warn);
       clearTimeout(timer);
+      closed = true;
       if (dirty && !busy) void persist();
     };
   });
