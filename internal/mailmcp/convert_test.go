@@ -13,7 +13,6 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
-	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -86,54 +85,6 @@ func TestConvertFailures(t *testing.T) {
 	}
 }
 
-// At most maxConversions run at once, at most one of them for any mailbox, and a call
-// waiting for its turn gives up when its context ends.
-func TestConversionSlots(t *testing.T) {
-	s := slots{size: maxConversions}
-	var mu sync.Mutex
-	running, most := map[string]int{}, 0
-	total := 0
-	release := make(chan struct{})
-	var wg sync.WaitGroup
-	for _, mailbox := range []string{"a", "a", "a", "b", "b", "c"} {
-		wg.Go(func() {
-			done, err := s.acquire(t.Context(), mailbox)
-			if err != nil {
-				t.Error(err)
-				return
-			}
-			mu.Lock()
-			running[mailbox]++
-			total++
-			most = max(most, total)
-			if running[mailbox] > 1 {
-				t.Errorf("%s holds two slots", mailbox)
-			}
-			mu.Unlock()
-			<-release
-			mu.Lock()
-			running[mailbox]--
-			total--
-			mu.Unlock()
-			done()
-		})
-	}
-	time.Sleep(50 * time.Millisecond)
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Millisecond)
-	defer cancel()
-	if _, err := s.acquire(ctx, "d"); err == nil {
-		t.Error("a waiting call did not give up with its context")
-	}
-	close(release)
-	wg.Wait()
-	if most != maxConversions {
-		t.Errorf("%d ran at once, want %d", most, maxConversions)
-	}
-	if len(s.mailboxes) != 0 {
-		t.Errorf("%d mailboxes left behind", len(s.mailboxes))
-	}
-}
-
 // A body the helper cannot convert is a line saying so, marked cut, in the result.
 func TestConvertFailureBody(t *testing.T) {
 	timeout := convertTimeout
@@ -202,10 +153,10 @@ func TestRequestEndStopsConversion(t *testing.T) {
 	idle := func() bool {
 		h.inFlight.mu.Lock()
 		defer h.inFlight.mu.Unlock()
-		return !alive(pid) && h.inFlight.n["a@example.test"] == 0 && len(conversions.all) == 0
+		return !alive(pid) && h.inFlight.n["a@example.test"] == 0 && conversions.Held() == 0
 	}
 	if !eventually(1500*time.Millisecond, idle) {
-		t.Errorf("after the caller left: helper alive %v, in flight %v, conversions %d", alive(pid), h.inFlight.n, len(conversions.all))
+		t.Errorf("after the caller left: helper alive %v, in flight %v, conversions %d", alive(pid), h.inFlight.n, conversions.Held())
 	}
 }
 
@@ -515,7 +466,7 @@ func TestConversationLoadSlot(t *testing.T) {
 	in := readArgs{Folder: "INBOX", ID: 7}
 	var held []func()
 	for i := range maxLoads {
-		done, err := loads.acquire(t.Context(), fmt.Sprintf("other%d@example.test", i))
+		done, err := loads.Acquire(t.Context(), fmt.Sprintf("other%d@example.test", i))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -532,7 +483,7 @@ func TestConversationLoadSlot(t *testing.T) {
 	if _, err := h.readConversation(t.Context(), s, in); err == nil || !strings.Contains(err.Error(), "Nothing with that id") {
 		t.Errorf("got %v", err)
 	}
-	if n := len(loads.all); n != 0 {
+	if n := loads.Held(); n != 0 {
 		t.Errorf("%d places held after the read", n)
 	}
 }

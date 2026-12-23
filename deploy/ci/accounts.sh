@@ -9,14 +9,15 @@
 # postfix does not know them; nor collector, which has only a Sent folder written by seed.sh;
 # nor signer, which only sends (identities). Of the accounts for the App passwords and Change
 # password sections of Settings (appkeeper, applimit, appconfirm, pwchanger, pwrevoker and
-# pwforms), only pwchanger receives mail. The mail MCP server's accounts (mcp*) receive none
-# either: the stack tests write their mail straight into dovecot.
+# pwforms), only pwchanger receives mail. deep receives one message, nested 16,000 parts deep.
+# The mail MCP server's accounts (mcp*) receive none either: the stack tests write their mail
+# straight into dovecot.
 set -euo pipefail
 
 cd "$(dirname "$0")"
 : "${SEED_PASSWORD:?the password of the seeded accounts; deploy/ci/test.sh and dev.sh set it}"
 
-accounts="alice bob reader organiser writer bench paging changer hostile collector signer searcher keys keyholder plainkey halfprf badprf remover rotator guarded lasting confirmer appkeeper applimit appconfirm pwchanger pwrevoker pwforms mcpform mcpwrong mcpthrottle mcpshared mcpfolders mcpread mcppaging mcpmove mcprestore mcpkept mcpforge mcplimit mcpdraft mcpsummary mcpunsub mcpjunk mcpheavy"
+accounts="alice bob reader organiser writer bench paging changer hostile collector signer searcher keys keyholder plainkey halfprf badprf remover rotator guarded lasting confirmer appkeeper applimit appconfirm pwchanger pwrevoker pwforms mcpform mcpwrong mcpthrottle mcpshared mcpfolders mcpread mcppaging mcpmove mcprestore mcpkept mcpforge mcplimit mcpdraft mcpsummary mcpunsub mcpjunk mcpheavy deep"
 
 mailctl() { docker compose exec -T admin mailctl "$@"; }
 

@@ -32,6 +32,35 @@ func TestBodyTextDropsHiddenText(t *testing.T) {
 	}
 }
 
+// The hidden attribute hides whatever the length of the element's own style: display:none is
+// written in front of it, and must not take it past the length the sanitiser drops whole.
+func TestHiddenAttributeWithLongStyle(t *testing.T) {
+	const limit = 64 << 10
+	for _, n := range []int{100, limit - 14, limit - 13, limit - 12, limit - 1, limit, limit + 1, limit + 13} {
+		// The rest of the style still counts beside the attribute, whatever its length: a rule that
+		// overrides display does not show what opacity hides.
+		style := "opacity:0;"
+		if n > limit {
+			style = "display:none;" + style // which the limit does not count
+		}
+		style += strings.Repeat(" ", n-len(style))
+		got, _, _, _ := bodyText("<style>p{display:block!important}</style><p>Visible words</p><p hidden style=\""+style+"\">transparent</p>", true)
+		if !strings.Contains(got, "Visible words") || strings.Contains(got, "transparent") {
+			t.Errorf("transparent, with a style of %d bytes: %q", n, got)
+		}
+	}
+	for _, n := range []int{100, limit - 14, limit - 13, limit - 12, limit - 1, limit, limit + 1, 4 * limit} {
+		style := "color:red;" + strings.Repeat(" ", n-len("color:red;"))
+		for _, tag := range []string{"p", "label"} {
+			html := "<body><p>Visible words</p><" + tag + ` hidden style="` + style + `">attribute hidden</` + tag + "></body>"
+			got, _, _, _ := bodyText(html, true)
+			if !strings.Contains(got, "Visible words") || strings.Contains(got, "attribute hidden") {
+				t.Errorf("<%s> with a style of %d bytes: %q", tag, n, got)
+			}
+		}
+	}
+}
+
 func TestCutCountsCharacters(t *testing.T) {
 	text := strings.Repeat("é", 10)
 	got, more := cut(text, 2, 5)

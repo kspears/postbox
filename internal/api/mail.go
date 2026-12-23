@@ -10,6 +10,7 @@ import (
 
 	"github.com/kspears/postbox/internal/mail"
 	"github.com/kspears/postbox/internal/session"
+	"github.com/kspears/postbox/internal/slots"
 )
 
 // withMail runs fn on one of the account's IMAP connections and answers the request itself when
@@ -20,6 +21,45 @@ import (
 // other failure to reach the server leaves the session alone.
 func (a *apiHandler) withMail(w http.ResponseWriter, r *http.Request, s *session.Session, fn func(*mail.Conn) error) bool {
 	return a.answerMailError(w, r, s, a.Mail.Do(r.Context(), a.account(r, s), fn))
+}
+
+// Limits on turning messages into what webmail shows: a body rendered for the reading pane, or
+// a message read for a reply, a forward or an opened draft. A crafted message can make that
+// cost hundreds of megabytes or a few seconds (docs/specs/postbox.md).
+const (
+	// maxProcessing is how many messages are rendered or read at once.
+	maxProcessing = 2
+	// maxOpening is how many are fetched, waiting to be, or being rendered or read: each is
+	// held in memory.
+	maxOpening = 16
+)
+
+// One account has one message at most in each, so it can fill neither. A request waits for its
+// turn as long as it lasts.
+var (
+	opening    = slots.Slots{Size: maxOpening}
+	processing = slots.Slots{Size: maxProcessing}
+)
+
+// withMessage fetches a message with fetch, on one of the session's mail connections, and then
+// runs show, the work on what was fetched, under the limits above. The connection is free while
+// show waits its turn and runs, and neither waits on another account's connections. It reports
+// whether both succeeded, answering the request itself when not.
+func (a *apiHandler) withMessage(w http.ResponseWriter, r *http.Request, s *session.Session, fetch func(*mail.Conn) error, show func() error) bool {
+	leave, err := opening.Acquire(r.Context(), s.Account)
+	if err != nil {
+		return false // the browser went away
+	}
+	defer leave()
+	if !a.withMail(w, r, s, fetch) {
+		return false
+	}
+	done, err := processing.Acquire(r.Context(), s.Account)
+	if err != nil {
+		return false
+	}
+	defer done()
+	return a.answerMailError(w, r, s, show())
 }
 
 // account is what the mail server is told about the person behind the request.

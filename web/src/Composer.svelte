@@ -158,7 +158,7 @@
       saving = false;
       if (!result.ok) {
         dirty = true;
-        onError(result.error);
+        notDone(result.error);
         return false;
       }
       uid = result.value.uid;
@@ -177,6 +177,14 @@
     return result;
   }
 
+  // Says why a save or send failed: here when only changing the draft helps, else, or once this
+  // composer is closed, as a notice.
+  let closed = false;
+  function notDone(error: ErrorCode): void {
+    if (error === 'nested_too_deep' && !closed) problem = strings.compose.nestedTooDeep;
+    else onError(error);
+  }
+
   // Leaving the page with unsaved changes asks first; closing the composer some other way (a new
   // one opening in its place) saves them.
   $effect(() => {
@@ -187,6 +195,7 @@
     return () => {
       removeEventListener('beforeunload', warn);
       clearTimeout(timer);
+      closed = true;
       if (dirty && !busy) void persist();
     };
   });
@@ -204,6 +213,7 @@
     clearTimeout(timer);
     dirty = false;
     await running;
+    dirty = false; // a save that failed meanwhile is not to be tried again
     if (uid) await discardDraft(uid);
     onClose();
   }
@@ -225,7 +235,7 @@
     busy = false;
     if (!result.ok) {
       changed();
-      onError(result.error);
+      notDone(result.error);
       return;
     }
     // Sent: anything typed since is not saved over the draft the outbox is about to send.
@@ -419,7 +429,7 @@
 
     {#if shown.length > 0}
       <ul class="attachments" aria-label={strings.reading.attachments}>
-        {#each shown as a, i (a.contentId ?? a.part ?? a.name + i)}
+        {#each shown as a, i (a.contentId ?? a.part ?? `${i} ${a.name}`)}
           <li>
             <span>{a.name}</span>
             <span class="size">{fileSize(a.size)}</span>

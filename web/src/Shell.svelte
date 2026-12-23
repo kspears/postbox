@@ -554,7 +554,7 @@
 
   function failed(error: ErrorCode): void {
     if (handle(error) === null) return;
-    notice = { text: strings.actions.failed };
+    notice = { text: error === 'nested_too_deep' ? strings.compose.nestedTooDeep : strings.actions.failed };
     refreshList();
     loadFolders(true);
   }

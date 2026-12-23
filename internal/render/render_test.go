@@ -2,6 +2,7 @@ package render
 
 import (
 	"regexp"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -125,6 +126,43 @@ func TestViewportUnitsAreDropped(t *testing.T) {
 	got := FilterInlineStyle(`min-height: 100vh; height: 50dvh; width: 10vmax; margin: 4px; padding: 2em`)
 	if got != "margin:4px;padding:2em;" {
 		t.Errorf("got %q", got)
+	}
+}
+
+// Hiding an element changes nothing about the rest of its style, whatever its length and start.
+func TestHideKeepsTheRest(t *testing.T) {
+	for _, start := range []string{"", "color:red;", "display:none;", "display:none;display:none;", "DISPLAY:none;", "display:none", " display:none;"} {
+		for n := MaxInlineStyle - 30; n <= MaxInlineStyle+30; n++ {
+			style := start + "opacity:0;" + strings.Repeat(" ", n-len(start)-len("opacity:0;"))
+			rest := func(s string) string { return strings.ReplaceAll(s, "display:none;", "") }
+			got, want := FilterInlineStyle(Hide(style)), rest(FilterInlineStyle(style))
+			if !strings.HasPrefix(got, "display:none;") || rest(got) != want {
+				t.Fatalf("%q, %d bytes: %q, want display:none and %q", start, n, got, want)
+			}
+		}
+	}
+}
+
+// A style attribute longer than MaxInlineStyle is dropped whole, before the CSS parser holds
+// its tokens: a 4 MiB one took 600 MB.
+func TestLongInlineStyleIsDropped(t *testing.T) {
+	style := func(n int) string { return "color:red;x:" + strings.Repeat("y", n-len("color:red;x:")) }
+	if got := FilterInlineStyle(style(MaxInlineStyle)); got != "color:red;" {
+		t.Errorf("a style of %d bytes: %q", MaxInlineStyle, got)
+	}
+	if got := FilterInlineStyle(style(MaxInlineStyle + 1)); got != "" {
+		t.Errorf("a style of %d bytes: %q", MaxInlineStyle+1, got)
+	}
+	doc := `<p style="font-size:` + strings.Repeat("1 ", 2<<20) + `">x</p>`
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	got := HTML(doc, Options{}).HTML
+	runtime.ReadMemStats(&after)
+	if got != "<p>x</p>" {
+		t.Errorf("got %.100q", got)
+	}
+	if n := after.TotalAlloc - before.TotalAlloc; n > 256<<20 {
+		t.Errorf("a 4 MiB style attribute allocated %d MB", n>>20)
 	}
 }
 

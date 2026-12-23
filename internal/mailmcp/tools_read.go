@@ -17,6 +17,7 @@ import (
 	"github.com/emersion/go-imap/v2"
 
 	pbmail "github.com/kspears/postbox/internal/mail"
+	"github.com/kspears/postbox/internal/slots"
 )
 
 // The server's keywords (spec, "Tags").
@@ -460,7 +461,7 @@ func (h *Handler) readConversation(ctx context.Context, s *session, in readArgs)
 	// conversion slot at once.
 	loaded := func() {}
 	if in.ID != 0 {
-		done, err := loads.acquire(ctx, s.mailbox)
+		done, err := loads.Acquire(ctx, s.mailbox)
 		if err != nil {
 			return nil, err
 		}
@@ -547,7 +548,7 @@ const maxConversationMessages = 100
 // about 5 s, as with two.
 const maxLoads = 1
 
-var loads = slots{size: maxLoads}
+var loads = slots.Slots{Size: maxLoads}
 
 // maxAnswerHeaders is the most bytes of message headers, as written in the result, that one
 // read holds (owner's decision, 2026-12-22): every header value is capped, but a sender can

@@ -181,6 +181,7 @@ export const strings = {
       invalid: 'The message has no sender or no recipients.',
     },
     inWindow: 'This message is being sent. Use Undo to change it.',
+    nestedTooDeep: "This draft can't be saved or sent: it has attachments from a message nested too deeply.",
     unsaved: 'This draft has not been saved. Fix the problem above, or use Discard.',
     sending: 'Sending…',
     sent: 'Sent.',

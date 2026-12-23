@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"io"
 	"mime"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -26,7 +27,8 @@ type Original struct {
 	References                 []string
 	Text                       string // the readable text, from the plain part or the HTML one
 	HTML                       string
-	// Attachments are the parts a forward carries, by part number.
+	// Attachments are the parts a forward carries, by part number. In a message nested to
+	// maxNesting they have none, and cannot be saved or sent.
 	Attachments []Attachment
 }
 
@@ -38,11 +40,16 @@ func Parse(raw []byte, folder string, uid uint32) (*Original, error) {
 		return nil, err
 	}
 	o := fromHeader(gomail.Header{Header: entity.Header})
-	err = entity.Walk(func(path []int, part *message.Entity, err error) error {
+	deep := false
+	err = walk(entity, func(path []int, part *message.Entity, err error) error {
 		if err != nil && !message.IsUnknownCharset(err) && !message.IsUnknownEncoding(err) {
 			return nil // a broken part is skipped, not fatal
 		}
 		mediaType, params, _ := mime.ParseMediaType(part.Header.Get("Content-Type"))
+		if lastLevel(path) && part.MultipartReader() != nil {
+			deep = true
+			mediaType = "application/octet-stream" // as Dovecot has it: one part, not taken apart
+		}
 		if strings.HasPrefix(mediaType, "multipart/") {
 			return nil
 		}
@@ -79,10 +86,66 @@ func Parse(raw []byte, folder string, uid uint32) (*Original, error) {
 	if err != nil {
 		return nil, err
 	}
+	if deep {
+		// Files, too, for the composer to list them all: an image of the body is not listed there.
+		for i := range o.Attachments {
+			a := &o.Attachments[i]
+			a.Part, a.Inline, a.ContentID = "", false, ""
+		}
+	}
 	if o.Text == "" && o.HTML != "" {
 		o.Text = HTMLToText(o.HTML)
 	}
 	return o, nil
+}
+
+// maxNesting is how many multipart levels Dovecot takes apart, the message's own included (its
+// default limit on nested MIME parts). To Dovecot the multipart at the last level is one part
+// holding all that is inside it, and Parse goes no further either: go-message reads every byte
+// through one reader per level, so 16,000 levels took up to 42 seconds.
+//
+// Dovecot and go-message can take crafted mail apart at different lines, so a part number can
+// name another part than the one Parse read, or one cut short. A copy made by such numbers can
+// lose a file, and saving a draft again deletes the one that has it. Above the last level that
+// is as it was before this limit; for a message that reaches it, no attachment gets a number, and
+// a draft that has one of them is neither saved nor sent.
+const maxNesting = 100
+
+// lastLevel reports whether a multipart at path is at the last of maxNesting levels.
+func lastLevel(path []int) bool { return len(path) == maxNesting-1 }
+
+// walk is message.Entity.Walk, but for the multipart at the last of maxNesting levels, which
+// fn is given as one part, without the parts inside it.
+func walk(e *message.Entity, fn message.WalkFunc) error {
+	var readers []message.MultipartReader
+	var path []int
+	part := e
+	for {
+		var err error
+		if part == nil {
+			if len(readers) == 0 {
+				return nil
+			}
+			part, err = readers[len(readers)-1].NextPart()
+			if err == io.EOF {
+				readers, path = readers[:len(readers)-1], path[:len(path)-1]
+				continue
+			}
+			if err != nil && !message.IsUnknownEncoding(err) && !message.IsUnknownCharset(err) {
+				return err
+			}
+			path[len(path)-1]++
+		}
+		if err := fn(slices.Clone(path), part, err); err != nil {
+			return err
+		}
+		if !lastLevel(path) {
+			if mr := part.MultipartReader(); mr != nil {
+				readers, path = append(readers, mr), append(path, -1)
+			}
+		}
+		part = nil
+	}
 }
 
 // ParseHeader reads a message's header alone, as a reply needs it: everything Parse gives but

@@ -155,8 +155,30 @@ func FilterStyleSheet(sheet string) string {
 	return escapeForStyleElement(b.String())
 }
 
-// FilterInlineStyle filters a style attribute's declarations the same way.
+// MaxInlineStyle is the longest style attribute kept. The parser holds every token of a
+// declaration at once, well over a hundred times its size: one 4 MiB attribute took 600 MB.
+const MaxInlineStyle = 64 << 10
+
+// hidden is the declaration Hide adds. First in a style attribute, it does not count towards
+// MaxInlineStyle.
+const hidden = "display:none;"
+
+// Hide puts display:none first in a style attribute. FilterInlineStyle keeps or drops the rest
+// exactly as it would have without it.
+func Hide(style string) string {
+	rest := strings.TrimPrefix(style, hidden)
+	if len(rest) > MaxInlineStyle {
+		return hidden
+	}
+	return hidden + rest
+}
+
+// FilterInlineStyle filters a style attribute's declarations the same way. One longer than
+// MaxInlineStyle, not counting a display:none; it starts with, is dropped whole.
 func FilterInlineStyle(style string) string {
+	if len(strings.TrimPrefix(style, hidden)) > MaxInlineStyle {
+		return ""
+	}
 	p := css.NewParser(parse.NewInputString(style), true)
 	var b strings.Builder
 	for {
