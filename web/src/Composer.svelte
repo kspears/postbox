@@ -158,7 +158,7 @@
       saving = false;
       if (!result.ok) {
         dirty = true;
-        notDone(result.error);
+        onError(result.error);
         return false;
       }
       uid = result.value.uid;
@@ -177,14 +177,6 @@
     return result;
   }
 
-  // Says why a save or send failed: here when only changing the draft helps, else, or once this
-  // composer is closed, as a notice.
-  let closed = false;
-  function notDone(error: ErrorCode): void {
-    if (error === 'nested_too_deep' && !closed) problem = strings.compose.nestedTooDeep;
-    else onError(error);
-  }
-
   // Leaving the page with unsaved changes asks first; closing the composer some other way (a new
   // one opening in its place) saves them.
   $effect(() => {
@@ -195,7 +187,6 @@
     return () => {
       removeEventListener('beforeunload', warn);
       clearTimeout(timer);
-      closed = true;
       if (dirty && !busy) void persist();
     };
   });
@@ -235,7 +226,7 @@
     busy = false;
     if (!result.ok) {
       changed();
-      notDone(result.error);
+      onError(result.error);
       return;
     }
     // Sent: anything typed since is not saved over the draft the outbox is about to send.

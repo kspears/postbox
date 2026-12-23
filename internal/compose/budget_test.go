@@ -1,7 +1,9 @@
 package compose
 
 import (
+	"bytes"
 	"fmt"
+	"io"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
@@ -11,8 +13,32 @@ import (
 	"testing"
 	"time"
 
+	"github.com/emersion/go-message"
 	nethtml "golang.org/x/net/html"
 )
+
+// bodies is the first plain text and the first HTML part of a message, empty when it is broken.
+func bodies(raw []byte) (text, html string) {
+	e, err := message.Read(bytes.NewReader(raw))
+	if err != nil && !message.IsUnknownCharset(err) {
+		return "", ""
+	}
+	e.Walk(func(_ []int, p *message.Entity, err error) error {
+		mediaType, _, _ := p.Header.ContentType()
+		if err != nil && !message.IsUnknownCharset(err) || !strings.HasPrefix(mediaType, "text/") {
+			return err
+		}
+		b, _ := io.ReadAll(p.Body)
+		switch s := strings.ReplaceAll(string(b), "\r\n", "\n"); {
+		case mediaType == "text/plain" && text == "":
+			text = s
+		case mediaType == "text/html" && html == "":
+			html = s
+		}
+		return nil
+	})
+	return text, html
+}
 
 // parsedFormatting counts the formatting elements the parser built: those of the source and
 // its copies.
@@ -268,11 +294,9 @@ func TestBudgetLeavesMailAlone(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		o, err := Parse(raw, "INBOX", 1)
-		if err != nil || o.HTML == "" {
-			continue
+		if _, html := bodies(raw); html != "" {
+			docs[filepath.Base(f)] = html
 		}
-		docs[filepath.Base(f)] = o.HTML
 	}
 	if len(docs) < 10 {
 		t.Fatalf("only %d documents", len(docs))
@@ -369,12 +393,12 @@ func TestBudgetKeepsHostileText(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		o, err := Parse(raw, "INBOX", 1)
-		if err != nil {
-			t.Fatal(err)
+		got, html := bodies(raw)
+		if got == "" {
+			got = HTMLToText(html)
 		}
-		if o.Text != string(want) {
-			t.Errorf("%s:\n got %q\nwant %q", filepath.Base(f), o.Text, want)
+		if got != string(want) {
+			t.Errorf("%s:\n got %q\nwant %q", filepath.Base(f), got, want)
 		}
 	}
 }

@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/emersion/go-imap/v2"
-	"github.com/emersion/go-imap/v2/imapclient"
 	"github.com/emersion/go-message/charset"
 
 	"github.com/kspears/postbox/internal/render"
@@ -424,24 +423,11 @@ func (c *Conn) FetchBody(folder string, uid imap.UID, remoteImages bool) (*Unren
 // bodyLayout selects folder and plans what uid's structure says to show. It reports
 // ErrNotFound when the message is gone.
 func (c *Conn) bodyLayout(folder string, uid imap.UID) (layout, error) {
-	if _, err := c.Client.Select(folder, nil).Wait(); err != nil {
-		return layout{}, err
-	}
-	// A structure holds the envelope of every attached message, as much as a batch of
-	// headlines may cost, so it is read under the same weight (see headerReading).
-	release, err := c.weigh(maxStructureCost)
+	bs, err := c.structure(folder, uid)
 	if err != nil {
 		return layout{}, err
 	}
-	defer release()
-	bufs, err := c.Fetch(imap.UIDSetNum(uid), &imap.FetchOptions{UID: true, BodyStructure: &imap.FetchItemBodyStructure{Extended: true}}).Collect()
-	if err != nil {
-		return layout{}, err
-	}
-	if len(bufs) == 0 {
-		return layout{}, ErrNotFound
-	}
-	return plan(bufs[0].BodyStructure), nil
+	return plan(bs), nil
 }
 
 // decodeBody decodes a fetched body part to valid UTF-8.
@@ -500,19 +486,16 @@ func (s *stripSpace) Read(p []byte) (int, error) {
 // Attachment streams one decoded part of a message to w, after calling start with the part's
 // details so the caller can send headers first.
 func (c *Conn) Attachment(folder string, uid imap.UID, part string, start func(Attachment), w io.Writer) error {
-	if _, err := c.Client.Select(folder, nil).Wait(); err != nil {
-		return err
-	}
-	bufs, err := c.Fetch(imap.UIDSetNum(uid), &imap.FetchOptions{UID: true, BodyStructure: &imap.FetchItemBodyStructure{Extended: true}}).Collect()
+	bs, err := c.structure(folder, uid)
 	if err != nil {
 		return err
 	}
-	if len(bufs) == 0 {
+	if bs == nil {
 		return ErrNotFound
 	}
 	var found *partAt
 	var att Attachment
-	bufs[0].BodyStructure.Walk(func(path []int, s imap.BodyStructure) bool {
+	bs.Walk(func(path []int, s imap.BodyStructure) bool {
 		single, ok := s.(*imap.BodyStructureSinglePart)
 		if ok && partName(path) == part {
 			found = &partAt{path: slices.Clone(path), part: single}
@@ -523,26 +506,11 @@ func (c *Conn) Attachment(folder string, uid imap.UID, part string, start func(A
 	if found == nil {
 		return ErrNotFound
 	}
-
-	cmd := c.Fetch(imap.UIDSetNum(uid), &imap.FetchOptions{UID: true, BodySection: []*imap.FetchItemBodySection{{Part: found.path, Peek: true}}})
-	defer cmd.Close()
-	msg := cmd.Next()
-	if msg == nil {
-		return cmp.Or(cmd.Close(), ErrNotFound)
-	}
-	for {
-		item := msg.Next()
-		if item == nil {
-			return ErrNotFound
-		}
-		if data, ok := item.(imapclient.FetchItemDataBodySection); ok {
-			start(att)
-			if _, err := io.Copy(w, decoder(data.Literal, found.part.Encoding)); err != nil {
-				return err
-			}
-			return cmd.Close()
-		}
-	}
+	return c.stream(uid, &imap.FetchItemBodySection{Part: found.path, Peek: true}, func(r io.Reader) error {
+		start(att)
+		_, err := io.Copy(w, decoder(r, found.part.Encoding))
+		return err
+	})
 }
 
 // MarkRead sets \Seen on uids in folder.

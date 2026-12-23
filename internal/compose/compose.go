@@ -37,12 +37,10 @@ func (p Person) address() *gomail.Address { return &gomail.Address{Name: p.Name,
 type Attachment struct {
 	Folder string `json:"folder,omitempty"`
 	UID    uint32 `json:"uid,omitempty"`
-	// Part is empty with a Folder and UID when the message there is nested too deep for its parts
-	// to be fetched with certainty (see maxNesting).
-	Part string `json:"part,omitempty"`
-	Name string `json:"name"`
-	Type string `json:"type"`
-	Size int64  `json:"size"`
+	Part   string `json:"part,omitempty"`
+	Name   string `json:"name"`
+	Type   string `json:"type"`
+	Size   int64  `json:"size"`
 	// Data is the file's content, when it came with the request rather than from the server.
 	Data []byte `json:"data,omitempty"`
 	// Inline marks an image shown in the body, referred to there as cid:<ContentID>.
@@ -280,8 +278,10 @@ func writeText(w *message.Writer, mediaType, content string) error {
 	return pw.Close()
 }
 
+// mediaType is the type an attachment is written with. One of a multipart type, as browsers give
+// a saved web page (.mhtml), would be written as parts, without its content.
 func mediaType(t string) string {
-	if _, _, err := mime.ParseMediaType(t); err != nil || t == "" {
+	if parsed, _, err := mime.ParseMediaType(t); err != nil || strings.HasPrefix(parsed, "multipart/") {
 		return "application/octet-stream"
 	}
 	return t

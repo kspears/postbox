@@ -1,9 +1,11 @@
 package mailmcp
 
 import (
+	"bytes"
 	"crypto/tls"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"regexp"
 	"strings"
@@ -11,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/emersion/go-imap/v2"
+	"github.com/emersion/go-message"
 
 	"github.com/kspears/postbox/internal/clock"
 	"github.com/kspears/postbox/internal/compose"
@@ -244,11 +247,7 @@ func TestBodyTextHeadLeftOpen(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		o, err := compose.Parse(raw, "INBOX", 1)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got, cut, _, _ := bodyText(o.HTML, true); got != tt.want || cut {
+		if got, cut, _, _ := bodyText(htmlPart(t, raw), true); got != tt.want || cut {
 			t.Errorf("%s: %q, cut %v; want %q", tt.file, got, cut, tt.want)
 		}
 	}
@@ -373,4 +372,23 @@ func TestHiddenTextLikeMain(t *testing.T) {
 			t.Errorf("%s:\n got  %q\n main %q", c.html, got, c.main)
 		}
 	}
+}
+
+// htmlPart is the first text/html part of a message.
+func htmlPart(t *testing.T, raw []byte) (html string) {
+	t.Helper()
+	e, err := message.Read(bytes.NewReader(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Walk(func(_ []int, p *message.Entity, err error) error {
+		if mediaType, _, _ := p.Header.ContentType(); err == nil && mediaType == "text/html" && html == "" {
+			b, _ := io.ReadAll(p.Body)
+			html = strings.ReplaceAll(string(b), "\r\n", "\n")
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return html
 }

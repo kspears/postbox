@@ -1,76 +1,161 @@
 package api
 
 import (
+	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/kspears/postbox/internal/compose"
+	"github.com/kspears/postbox/internal/mail"
+	"github.com/kspears/postbox/internal/mail/mailtest"
 	"github.com/kspears/postbox/internal/session"
-	"github.com/kspears/postbox/internal/store"
 )
 
-// A draft with an attachment from a message nested 100 levels deep, however shallow that
-// attachment is, is neither saved nor sent: it is refused, with its own error, before the mail
-// server is asked for anything. Without those attachments, and from a message one level less
-// deep, it goes ahead (here to a mail server that does not answer).
-func TestNestedTooDeepIsRefused(t *testing.T) {
-	const account = "a@example.test"
-	deps := newDeps(t)
-	h := NewHandler(dist, deps)
-	cookie, _, err := deps.Sessions.Create(t.Context(), account, "pw", session.Password, false)
-	if err != nil {
-		t.Fatal(err)
+// serveMessage is a mail server holding one message, uid 7, with what Dovecot answers for its
+// structure and for its first part.
+func serveMessage(t *testing.T, deps *Deps, raw, structure, text string) {
+	t.Helper()
+	header, _, _ := strings.Cut(raw, "\r\n\r\n")
+	header += "\r\n\r\n"
+	addr := mailtest.Listen(t, "* OK ready\r\n", func(tag, verb, line string) (string, bool) {
+		answer := func(items string) (string, bool) {
+			return "* 1 FETCH (UID 7 " + items + ")\r\n" + tag + " OK done\r\n", false
+		}
+		switch {
+		case verb == "LIST":
+			return "* LIST (\\Drafts) \"/\" Drafts\r\n" + tag + " OK done\r\n", false
+		case verb == "SELECT":
+			return "* 1 EXISTS\r\n* OK [UIDVALIDITY 1] ok\r\n" + tag + " OK [READ-WRITE] done\r\n", false
+		case strings.Contains(line, "BODYSTRUCTURE"):
+			return answer("BODYSTRUCTURE " + structure)
+		case strings.Contains(line, "BODY.PEEK[HEADER]"):
+			return answer(fmt.Sprintf("BODY[HEADER] {%d}\r\n%s BODY[1]<0> {%d}\r\n%s", len(header), header, len(text), text))
+		case strings.Contains(line, "BODY.PEEK[]"):
+			return answer(fmt.Sprintf("BODY[] {%d}\r\n%s", len(raw), raw))
+		}
+		return tag + " OK\r\n", false
+	})
+	deps.Mail = mail.NewPool(t.Context(), &mail.Server{IMAPAddr: addr, TLS: &tls.Config{InsecureSkipVerify: true}}, deps.Clock.Now)
+}
+
+// A forward and an opened draft list the files the mail server lists, with its part numbers. When
+// its structure does not account for all of the message, neither opens, and a reply still does.
+func TestComposerListsTheServersParts(t *testing.T) {
+	const (
+		header = "From: Bob <bob@example.test>\r\nTo: a@example.test\r\nSubject: Plans\r\nMIME-Version: 1.0\r\n" +
+			"Content-Type: Multipart/Mixed (note); boundary=b\r\n\r\n"
+		text = "--b\r\nContent-Type: text/plain\r\n\r\nHello\r\n"
+		file = "--b\r\nContent-Type: application/pdf; name=a.pdf\r\nContent-Transfer-Encoding: base64\r\n\r\nSGVsbG8=\r\n"
+		end  = "--b--\r\n"
+	)
+	structure := func(files int) string {
+		return `(("text" "plain" NIL NIL NIL "7bit" 5 0 NIL NIL NIL NIL)` +
+			strings.Repeat(`("application" "pdf" ("name" "a.pdf") NIL NIL "base64" 8 NIL NIL NIL NIL)`, files) + ` "mixed" ("boundary" "b") NIL NIL NIL)`
 	}
-	post := func(path string, body any) (int, string) {
-		b, err := json.Marshal(body)
-		if err != nil {
-			t.Fatal(err)
-		}
-		r := httptest.NewRequest("POST", path, strings.NewReader(string(b)))
-		r.Header.Set("Origin", origin)
-		r.AddCookie(cookie)
-		w := httptest.NewRecorder()
-		h.ServeHTTP(w, r)
-		return w.Code, errorCode(t, w)
-	}
-	for _, depth := range []int{99, 100} {
-		var raw strings.Builder
-		raw.WriteString("From: b@example.test\r\nTo: b@example.test\r\nMIME-Version: 1.0\r\n")
-		for i := range depth {
-			fmt.Fprintf(&raw, "Content-Type: multipart/mixed; boundary=b%03d\r\n\r\n--b%03d\r\n", i, i)
-			if i == 0 {
-				raw.WriteString("Content-Type: application/pdf; name=shallow.pdf\r\n\r\nx\r\n--b000\r\n")
-			}
-		}
-		raw.WriteString("Content-Type: application/pdf; name=deep.pdf\r\n\r\nx\r\n")
-		for i := depth - 1; i >= 0; i-- {
-			fmt.Fprintf(&raw, "--b%03d--\r\n", i)
-		}
-		for _, mode := range []string{"forward", "draft"} {
-			d, err := opened([]byte(raw.String()), mode, "INBOX", 7, []store.Identity{{Email: account}})
+	for name, tt := range map[string]struct {
+		raw   string
+		files int // that the server lists
+		clear bool
+	}{
+		"every file listed":         {header + text + file + file + end, 2, true},
+		"a file after the last":     {header + text + file + end + file + end, 1, false},
+		"a file before the first":   {header + strings.Replace(file, "--b", "--x", 1) + text + file + end, 1, false},
+		"a file the server emptied": {header + text + strings.Replace(file, "\r\n\r\n", "\r\n", 1) + end, 1, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			deps := newDeps(t)
+			serveMessage(t, &deps, tt.raw, structure(tt.files), "Hello")
+			cookie, _, err := deps.Sessions.Create(t.Context(), "a@example.test", sessionPassword, session.Password, false)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(d.Attachments) != 2 {
-				t.Fatalf("%d levels, %s: %+v", depth, mode, d.Attachments)
-			}
-			d.To = people([]store.Identity{{Email: "c@example.test"}})
-			files := d.Attachments
-			for _, path := range []string{"/api/drafts", "/api/send"} {
-				for n, kept := range map[string]int{"both": 2, "the shallow one": 1, "neither": 0} {
-					d.Attachments = files[:kept]
-					status, code := post(path, d)
-					wantStatus, wantCode := 503, errUnreachable
-					if depth >= 100 && kept > 0 {
-						wantStatus, wantCode = 422, errNestedTooDeep
+			h := NewHandler(dist, deps)
+			for _, mode := range []string{"reply", "replyAll", "forward", "draft"} {
+				r := httptest.NewRequest("GET", "/api/compose?mode="+mode+"&folder=INBOX&uid=7", nil)
+				r.AddCookie(cookie)
+				w := httptest.NewRecorder()
+				h.ServeHTTP(w, r)
+				reply := strings.HasPrefix(mode, "reply")
+				if !tt.clear && !reply {
+					if w.Code != 422 || errorCode(t, w) != errPartsUnclear {
+						t.Errorf("%s: %d %s", mode, w.Code, w.Body)
 					}
-					if status != wantStatus || code != wantCode {
-						t.Errorf("%d levels, %s, %s with %s: %d %s, want %d %s", depth, mode, path, n, status, code, wantStatus, wantCode)
+					continue
+				}
+				var view struct{ Draft compose.Draft }
+				if err := json.Unmarshal(w.Body.Bytes(), &view); err != nil || w.Code != 200 {
+					t.Fatalf("%s: %d %s", mode, w.Code, w.Body)
+				}
+				if !strings.Contains(view.Draft.Text, "Hello") {
+					t.Errorf("%s: text %q", mode, view.Draft.Text)
+				}
+				want := 0
+				if !reply {
+					want = tt.files
+				}
+				if len(view.Draft.Attachments) != want {
+					t.Fatalf("%s: %+v", mode, view.Draft.Attachments)
+				}
+				for i, a := range view.Draft.Attachments {
+					if a.Folder != "INBOX" || a.UID != 7 || a.Part != fmt.Sprint(i+2) || a.Name != "a.pdf" || a.Type != "application/pdf" {
+						t.Errorf("%s: %+v", mode, a)
 					}
 				}
 			}
+		})
+	}
+}
+
+// Text the composer shows up to a fault is refused when a file could be in what is left out, and
+// only then: a mailing list's footer after base64 text is no reason to refuse.
+func TestComposerRefusesTextHidingAFile(t *testing.T) {
+	for name, tt := range map[string]struct {
+		after string
+		want  int
+	}{
+		"a footer": {"-- \r\nThe list\r\n", 200},
+		"a file":   {"--B\r\nContent-Type: application/pdf; name=a.pdf\r\nContent-Transfer-Encoding: base64\r\n\r\nSGVsbG8=\r\n", 422},
+	} {
+		t.Run(name, func(t *testing.T) {
+			deps := newDeps(t)
+			text := "SGVsbG8=\r\n" + tt.after
+			raw := "Subject: Plans\r\nMIME-Version: 1.0\r\nContent-Type: text/plain\r\nContent-Transfer-Encoding: base64\r\n\r\n" + text
+			serveMessage(t, &deps, raw, fmt.Sprintf(`("text" "plain" NIL NIL NIL "base64" %d 3 NIL NIL NIL NIL)`, len(text)), text)
+			cookie, _, err := deps.Sessions.Create(t.Context(), "a@example.test", sessionPassword, session.Password, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for mode, want := range map[string]int{"reply": 200, "forward": tt.want, "draft": tt.want} {
+				r := httptest.NewRequest("GET", "/api/compose?mode="+mode+"&folder=INBOX&uid=7", nil)
+				r.AddCookie(cookie)
+				w := httptest.NewRecorder()
+				NewHandler(dist, deps).ServeHTTP(w, r)
+				if w.Code != want || want == 200 && !strings.Contains(w.Body.String(), "Hello") {
+					t.Errorf("%s: %d %s", mode, w.Code, w.Body)
+				}
+			}
+		})
+	}
+}
+
+// An attachment that names no part is not a file that can be saved or sent.
+func TestAttachmentWithoutPartIsRefused(t *testing.T) {
+	deps := newDeps(t)
+	cookie, _, err := deps.Sessions.Create(t.Context(), "a@example.test", sessionPassword, session.Password, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"/api/drafts", "/api/send"} {
+		r := httptest.NewRequest("POST", path, strings.NewReader(`{"to":[{"email":"c@example.test"}],"attachments":[{"folder":"INBOX","uid":7,"name":"a.pdf"}]}`))
+		r.Header.Set("Origin", origin)
+		r.AddCookie(cookie)
+		w := httptest.NewRecorder()
+		NewHandler(dist, deps).ServeHTTP(w, r)
+		if w.Code != 400 {
+			t.Errorf("%s: %d %s", path, w.Code, w.Body)
 		}
 	}
 }
