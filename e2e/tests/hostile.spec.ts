@@ -42,8 +42,8 @@ test('criterion 13: the hostile corpus runs no script and makes no outside reque
 });
 
 // A message nested 16,000 multiparts deep (1.1 MB), delivered as mail from outside is. Opening
-// it to reply or forward read it for over half a minute; Postbox now goes 100 levels down, as
-// Dovecot does, so both open at once. The forward lists the part the reading pane lists, but a
+// it to reply or forward used to read every level, for 6 s or more each time; Postbox now goes 100
+// levels down, as Dovecot does, so both open at once. The forward lists the part the reading pane lists, but a
 // message that deep cannot be taken apart with certainty, so a forward or draft with its
 // attachments is refused, saying why, and the draft it came from stays.
 test('a message nested 16,000 parts deep opens at once, and its attachments are refused', async ({ page, baseURL }) => {

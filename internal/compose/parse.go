@@ -102,7 +102,7 @@ func Parse(raw []byte, folder string, uid uint32) (*Original, error) {
 // maxNesting is how many multipart levels Dovecot takes apart, the message's own included (its
 // default limit on nested MIME parts). To Dovecot the multipart at the last level is one part
 // holding all that is inside it, and Parse goes no further either: go-message reads every byte
-// through one reader per level, so 16,000 levels took 42 seconds.
+// through one reader per level, so 16,000 levels took up to 42 seconds.
 //
 // Dovecot and go-message can take crafted mail apart at different lines, so a part number can
 // name another part than the one Parse read, or one cut short. A copy made by such numbers can

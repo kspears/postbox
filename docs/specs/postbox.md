@@ -632,7 +632,8 @@ performance panel, median of five tries.
 | Identity chosen for a reply | The one in the original's To, then Cc, then the login address | The address the mail was sent to is the one to answer from | agent default |
 | A paragraph in the plain-text part of rich mail | One line | The editor makes a paragraph per press of Enter | agent default |
 | Plain-text part of rich mail past the work budget | Made under the same budget as any HTML read as text: past it the part ends in "[The rest of this message is too complex to show as text.]", and the HTML part goes whole | A forward carries a stranger's HTML, and making text from it unbounded costs memory and time without limit | agent default |
-| Nested multiparts in a reply, forward or opened draft | Taken apart 100 levels down, the message's own included, as Dovecot does: the multipart at the last level is one attachment holding all that is inside it | It is the part the reading pane lists, and the parts inside it have no number to fetch them by, so a forward that named them could not be saved or sent; reading every level took 42 s and 1.1 GB for a message nested 16,000 deep. Text below the last level is in the attachment, not in the quote or the draft's text. Attachments of a message that deep have part numbers only when Dovecot is certain to split it at the same lines as Postbox: one with malformed boundaries can be read two ways, and a forward or draft of it with its attachments cannot be saved or sent, so the previous copy stays | user, 2026-12-22 |
+| Nested multiparts in a reply, forward or opened draft | Read 100 levels down, the message's own included, where Dovecot stops too: the multipart at the last level is listed as one attachment holding all that is inside it. Text below it is not in the quote or the draft's text | Reading every level took up to 42 s and 1.1 GB for a message nested 16,000 deep (6 s when no boundary starts with another); mail people write is a few levels deep | user, 2026-12-22 |
+| Attachments of a message nested 100 or more levels deep | Neither saved nor sent, whatever each one's own depth: the composer says "This draft can't be saved or sent: it has attachments from a message nested too deeply." until they are removed, and the previous copy stays. A reply, which carries none, works | Dovecot and Postbox can take crafted mail apart at different lines, so a copy could lose a file or hold another in its place, and saving a draft deletes the one that has it. Three checks that tried to tell when the two agree each missed some. Before the limit, a message with an attachment that deep could not be saved or sent either | user, 2026-12-23 (the wording: agent default) |
 | Long style attributes | A style attribute over 64 KiB is dropped whole wherever HTML is sanitised, the reading pane included | The CSS parser holds every token of a declaration at once: one 4 MiB attribute took about 600 MB to show, now 62 MB | user, 2026-12-22 |
 | Messages processed at once | Two across the server, one per account: a body rendered for the reading pane, or a message read for a reply, forward or opened draft. At most 16 across the server, one per account, are fetched, waiting for that or being processed. A request waits as long as it lasts, holding no mail connection, and gives up its place when the browser goes away | Ordinary mail takes under a millisecond (a 400 KB newsletter 23 ms), and the costliest crafted body known takes about 0.9 s or 700 MB to show; replying to crafted mail can cost more (open question 5); two at once bound what crafted mail costs together, and one per account leaves the other to everyone else. The second number is there because a waiting request would otherwise hold its message, up to 100 MB (the limit: user; the numbers: agent default) | user, 2026-12-22 |
 | Where Settings lives | A dialog from the account menu | Settings are few; no page of their own is needed | agent default |
@@ -705,13 +706,13 @@ performance panel, median of five tries.
    take webmail's memory and time. The mail MCP server converts in a child process with its
    own limits; webmail has no such process. Kevin chose on 2026-12-18 to give webmail its own
    conversion process in a follow-up change, then on 2026-12-22 small fixes in its own process
-   instead: nested multiparts read as Dovecot does, style attributes over 64 KiB dropped, and two
+   instead: nested multiparts read 100 levels down, style attributes over 64 KiB dropped, and two
    messages processed at once, one per account (see the decisions). What crafted mail can still
    cost, measured on a laptop: a 4 MiB body whose style element is one rule with a 4 MiB selector
    list or value (`a,a,a…`), 500 to 680 MB and 0.3 s to show, so well over 1 GB for two at once;
-   attributes merged into `<html>` or `<body>`, 0.9 s for 4 MiB; a body nested 99 levels deep,
-   read through one reader per level, about 0.6 s per 25 MB to reply to or forward, or 0.9 s from
-   100 levels, whose boundaries are checked too, so up to about 4 s at Postfix's 100 MB limit;
+   attributes merged into `<html>` or `<body>`, 0.9 s for 4 MiB; a body nested 99 or more levels
+   deep, read through one reader per level, 0.6 to 1.2 s per 25 MB to reply to or forward, by what
+   its lines are, so up to about 5 s at Postfix's 100 MB limit;
    and a message of very many tiny parts, 0.1 s and about 70 MB of memory for each MB of it to
    reply to or forward, so by that rate about 10 s and several GB at 100 MB. The number of parts
    has no limit.

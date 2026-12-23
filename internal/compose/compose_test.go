@@ -176,7 +176,8 @@ func nested(depth int) string {
 }
 
 // Parse goes 100 multipart levels down, the message's own included, as Dovecot 2.4 does, and takes
-// the multipart at the last of them for one file. 16,000 levels took 42 s.
+// the multipart at the last of them for one file. 16,000 levels took 6 s, or 42 s when boundaries
+// start alike.
 func TestParseStopsAtLastLevel(t *testing.T) {
 	deepest := strings.TrimSuffix(strings.Repeat("1.", maxNesting-1), ".")
 	for _, depth := range []int{maxNesting - 1, maxNesting, 16_000} {
