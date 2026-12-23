@@ -194,6 +194,7 @@ test('mail whose files cannot be told apart is not forwarded or opened as a draf
     'Line starting as the boundary': `--b\r\n${text.replace('Hello', 'Hello\r\n--bee\r\nthere')}--b\r\n${a}--b--`,
     'No empty line after a header': `--b\r\n${text}--b\r\n${a.replace('\r\n\r\n', '\r\n')}--b\r\n${b}--b--`,
     'Another boundary': `--c\r\n${text}--c\r\n${a}--c--`,
+    'Damaged file': `--b\r\n${text}--b\r\n${a.replace(/=*\r\n$/, '!\r\n')}--b--`,
     'No parts, then one': `--b--\r\n--b\r\n${a}`,
   };
   await signIn(page, account, seedPassword());

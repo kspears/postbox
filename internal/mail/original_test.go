@@ -25,6 +25,8 @@ func TestOriginalParts(t *testing.T) {
 	rfc822.MessageRFC822 = &imap.BodyStructureMessageRFC822{BodyStructure: multi("mixed", single("text", "html", sized(5)), named("application", "pdf", "inner.pdf", 5))}
 	namedText := single("text", "plain", sized(4))
 	namedText.Params["name"] = "note.txt"
+	namedHTML := single("text", "html", sized(4), disposition("inline", "page.html"))
+	emptyNamed := single("text", "plain", disposition("inline", "empty.txt"))
 	csv := single("text", "csv", sized(4))
 	csv.Params["name"] = "t.csv"
 	for name, tt := range map[string]struct {
@@ -41,6 +43,15 @@ func TestOriginalParts(t *testing.T) {
 		"a second text":              {multi("mixed", text, single("text", "plain", sized(3))), "1", "", "2 attachment text/plain"},
 		"an empty text comes first":  {multi("mixed", single("text", "plain"), text), "2", "", ""},
 		"a named text is the body":   {multi("mixed", namedText, csv), "1", "", "2 t.csv text/csv"},
+		"a named text beside HTML":   {multi("mixed", html, namedText), "", "1", "2 note.txt text/plain"},
+		"a named text before HTML":   {multi("mixed", namedText, html), "", "2", "1 note.txt text/plain"},
+		"named HTML beside text":     {multi("mixed", text, namedHTML), "1", "", "2 page.html text/html"},
+		"HTML with a text footer":    {multi("mixed", html, text), "", "1", "2 attachment text/plain"},
+		"text, then HTML":            {multi("mixed", text, html), "1", "", "2 attachment text/html"},
+		"versions with an image":     {multi("alternative", text, multi("related", html, single("image", "png", withID("x"), sized(3)))), "1", "2.1", "2.2 attachment image/png ~x"},
+		"versions with named texts":  {multi("mixed", multi("alternative", text, multi("mixed", namedHTML, html)), namedText), "1.1", "1.2.2", "1.2.1 page.html text/html, 2 note.txt text/plain"},
+		"versions apart":             {multi("mixed", multi("alternative", text), multi("alternative", html)), "1.1", "", "2.1 attachment text/html"},
+		"an empty named text":        {multi("mixed", text, emptyNamed), "1", "", "2 empty.txt text/plain"},
 		"a calendar":                 {multi("alternative", text, single("text", "calendar", sized(3))), "1", "", "2 attachment text/calendar"},
 		"one file is all":            {named("application", "pdf", "a.pdf", 1), "", "", "1 a.pdf application/pdf"},
 		"a text longer than is read": {multi("mixed", single("text", "plain", sized(maxOriginalText+1))), "1", "", "1 attachment text/plain"},
@@ -98,10 +109,15 @@ const (
 )
 
 func bytesLong(n uint32) *imap.BodyStructureSinglePart { return single("text", "plain", sized(n)) }
+func pdfLong(n uint32) *imap.BodyStructureSinglePart   { return single("application", "pdf", sized(n)) }
+
+func withEncoding(e string) func(*imap.BodyStructureSinglePart) {
+	return func(p *imap.BodyStructureSinglePart) { p.Encoding = e }
+}
 
 // Each structure is what Dovecot 2.4.5 answers for the message.
 func TestFits(t *testing.T) {
-	two := boundary("b", bytesLong(2), bytesLong(3))
+	two := boundary("b", bytesLong(2), pdfLong(3))
 	for name, tt := range map[string]struct {
 		raw string
 		bs  imap.BodyStructure
@@ -113,14 +129,18 @@ func TestFits(t *testing.T) {
 		"white space after the lines":    {top + mixed + "--b \r\n\r\nHi\r\n--b\t\r\n" + pdf + "--b-- \r\n", two},
 		"no last line":                   {top + mixed + "--b\r\n\r\nHi\r\n--b\r\n" + pdf[:len(pdf)-2], two},
 		"the last line twice":            {top + mixed + "--b\r\n\r\nHi\r\n--b\r\n" + pdf + "--b--\r\n--b--\r\n", two},
-		"an empty part":                  {top + mixed + "--b\r\n\r\n--b\r\n" + pdf + "--b--", boundary("b", bytesLong(0), bytesLong(3))},
-		"dashes in a part":               {top + mixed + "--b\r\n\r\n--c\r\nContent-Type: a/b\r\n--b\r\n" + pdf + "--b--\r\n", boundary("b", bytesLong(22), bytesLong(3))},
-		"a boundary that starts another": {top + mixed + "--b\r\nContent-Type: multipart/mixed; boundary=bb\r\n\r\n--bb\r\n\r\nHi\r\n--bb--\r\n--b\r\n" + pdf + "--b--\r\n", boundary("b", boundary("bb", bytesLong(2)), bytesLong(3))},
-		"another that starts with it":    {top + "Content-Type: multipart/mixed; boundary=bb\r\n\r\n--bb\r\n" + mixed + "--b\r\n\r\nHi\r\n--b--\r\n\r\n--bb\r\n" + pdf + "--bb--\r\n", boundary("bb", boundary("b", bytesLong(2)), bytesLong(3))},
+		"an empty part":                  {top + mixed + "--b\r\n\r\n--b\r\n" + pdf + "--b--", boundary("b", bytesLong(0), pdfLong(3))},
+		"dashes in a part":               {top + mixed + "--b\r\n\r\n--c\r\nContent-Type: a/b\r\n--b\r\n" + pdf + "--b--\r\n", boundary("b", bytesLong(22), pdfLong(3))},
+		"a boundary that starts another": {top + mixed + "--b\r\nContent-Type: multipart/mixed; boundary=bb\r\n\r\n--bb\r\n\r\nHi\r\n--bb--\r\n--b\r\n" + pdf + "--b--\r\n", boundary("b", boundary("bb", bytesLong(2)), pdfLong(3))},
+		"another that starts with it":    {top + "Content-Type: multipart/mixed; boundary=bb\r\n\r\n--bb\r\n" + mixed + "--b\r\n\r\nHi\r\n--b--\r\n\r\n--bb\r\n" + pdf + "--bb--\r\n", boundary("bb", boundary("b", bytesLong(2)), pdfLong(3))},
 		"a comment in the type":          {top + "Content-Type: Multipart/Mixed (note);\r\n boundary=b\r\n\r\n--b\r\n\r\nHi\r\n--b\r\n" + pdf + "--b--\r\n", two},
 		"the word boundary in one":       {top + "Content-Type: multipart/mixed; boundary=\"_boundary_1\"\r\n\r\n--_boundary_1\r\n\r\nHi\r\n--_boundary_1--\r\n", boundary("_boundary_1", bytesLong(2))},
 		"an mbox line":                   {"From a@example.test Mon\r\n" + top + "\r\nHi", bytesLong(2)},
 		"a folded empty line":            {"Subject: a\r\n \r\n b\r\n" + mixed + "--b\r\n\r\nHi\r\n--b--", boundary("b", bytesLong(2))},
+		"a disposition":                  {top + "Content-Type: text/html\r\nContent-Disposition: attachment; filename=a.html\r\n\r\nHi", single("text", "html", sized(2), disposition("attachment", "a.html"))},
+		"an encoding":                    {top + "Content-Type: application/pdf\r\nContent-Transfer-Encoding: Base64\r\n\r\nSGVs\r\nbG8=\r\n", single("application", "pdf", sized(12), withEncoding("base64"))},
+		"a type that is none":            {top + "Content-Type: text\r\n\r\nHi", bytesLong(2)},
+		"the last level's multipart":     {top + mixed + "--b\r\nContent-Type: multipart/mixed; boundary=q\r\n\r\n--q--\r\n--b--\r\n", boundary("b", single("application", "octet-stream", sized(5)))},
 		"a long line":                    {top + mixed + "--b\r\n\r\n" + strings.Repeat("x", 100_000) + "\r\n--b--", boundary("b", bytesLong(100_000))},
 	} {
 		if err := fits(strings.NewReader(tt.raw), tt.bs); err != nil {
@@ -132,19 +152,19 @@ func TestFits(t *testing.T) {
 		raw string
 		bs  imap.BodyStructure
 	}{
-		"a line that starts as the boundary":         {top + mixed + "--b\r\n\r\nHi\r\n--bee\r\nx\r\n--b\r\n" + pdf + "--b--\r\n", boundary("b", bytesLong(2), bytesLong(0), bytesLong(3))},
+		"a line that starts as the boundary":         {top + mixed + "--b\r\n\r\nHi\r\n--bee\r\nx\r\n--b\r\n" + pdf + "--b--\r\n", boundary("b", bytesLong(2), bytesLong(0), pdfLong(3))},
 		"more after the boundary":                    {top + mixed + "--b\r\n\r\nHi\r\n--b x\r\n" + pdf + "--b--\r\n", two},
 		"a file after the last line":                 {top + mixed + "--b\r\n\r\nHi\r\n--b--\r\n--b\r\n" + pdf + "--b--\r\n", boundary("b", bytesLong(2))},
 		"a file after it, by another":                {top + mixed + "--b\r\n\r\nHi\r\n--b--\r\n--x\r\n" + pdf, boundary("b", bytesLong(2))},
 		"a file before the first":                    {top + mixed + "--x\r\n" + pdf + "--b\r\n\r\nHi\r\n--b--\r\n", boundary("b", bytesLong(2))},
 		"a file after a carriage return":             {top + mixed + "x\r--b\r" + strings.ReplaceAll(pdf, "\r\n", "\r") + "\r\n--b\r\n\r\nHi\r\n--b--\r\n", boundary("b", bytesLong(2))},
 		"the same inside a part":                     {top + mixed + "--b\r\n\r\nHi\r--b\r\r\n--b--\r\n", boundary("b", bytesLong(7))},
-		"no empty line after a part's header":        {top + mixed + "--b\r\nContent-Type: application/pdf\r\nUERG\r\n--b\r\n" + pdf + "--b--\r\n", boundary("b", bytesLong(0), bytesLong(3))},
-		"a space on it":                              {top + mixed + "--b\r\nContent-Type: application/pdf\r\n \r\nUERG\r\n--b--\r\n", boundary("b", bytesLong(0))},
+		"no empty line after a part's header":        {top + mixed + "--b\r\nContent-Type: application/pdf\r\nUERG\r\n--b\r\n" + pdf + "--b--\r\n", boundary("b", pdfLong(0), pdfLong(3))},
+		"a space on it":                              {top + mixed + "--b\r\nContent-Type: application/pdf\r\n \r\nUERG\r\n--b--\r\n", boundary("b", pdfLong(0))},
 		"a line in the header that is no field":      {top + mixed + "--b\r\njunk\r\n\r\nHi\r\n--b--\r\n", boundary("b", bytesLong(2))},
-		"two types":                                  {top + mixed + "--b\r\nContent-Type: text/html\r\nContent-Type: multipart/mixed; boundary=q\r\n\r\nHi\r\n--b--\r\n", boundary("b", bytesLong(2))},
-		"two types of the message":                   {top + "Content-Type: text/html\r\n" + mixed + "--b\r\n" + pdf + "--b--", bytesLong(56)},
-		"a space before the colon":                   {top + mixed + "--b\r\nContent-Type : text/html\r\n\r\nHi\r\n--b--\r\n", boundary("b", bytesLong(2))},
+		"two types":                                  {top + mixed + "--b\r\nContent-Type: text/plain\r\nContent-Type: multipart/mixed; boundary=q\r\n\r\nHi\r\n--b--\r\n", boundary("b", bytesLong(2))},
+		"two types of the message":                   {top + "Content-Type: text/plain\r\n" + mixed + "--b\r\n" + pdf + "--b--", bytesLong(56)},
+		"a space before the colon":                   {top + mixed + "--b\r\nContent-Type : text/plain\r\n\r\nHi\r\n--b--\r\n", boundary("b", bytesLong(2))},
 		"two boundaries":                             {top + "Content-Type: multipart/mixed; boundary=b; boundary=x\r\n\r\n--b\r\n\r\nHi\r\n--b--\r\n", boundary("b", bytesLong(2))},
 		"no boundary":                                {top + "Content-Type: multipart/mixed\r\n\r\n--b\r\n" + pdf + "--b--\r\n", multi("mixed", bytesLong(0))},
 		"another boundary":                           {top + mixed + "--c\r\n" + pdf + "--c--\r\n", boundary("b", bytesLong(0))},
@@ -155,11 +175,30 @@ func TestFits(t *testing.T) {
 		"a size too small":                           {top + "\r\nHi", bytesLong(1)},
 		"a part too few":                             {top + mixed + "--b\r\n\r\nHi\r\n--b\r\n" + pdf + "--b--\r\n", boundary("b", bytesLong(2))},
 		"a part too many":                            {top + mixed + "--b\r\n\r\nHi\r\n--b--\r\n", two},
+		"a carriage return after the boundary":       {top + mixed + "--b\rContent-Type: multipart/mixed; boundary=q\r\n\r\nHi\r\n--b--\r\n", boundary("b", bytesLong(2))},
+		"one after the last":                         {top + mixed + "--b\r\n\r\nHi\r\n--b--\rContent-Type: application/pdf\r\n\r\nPDF", boundary("b", bytesLong(2))},
+		"a type the server left out":                 {top + mixed + "--b\r\nContent-Type: multipart/mixed; boundary=q\r\n\r\nHi\r\n--b--\r\n", boundary("b", bytesLong(2))},
+		"a disposition it left out":                  {top + "Content-Type: text/html\r\nContent-Disposition: attachment\r\n\r\nHi", single("text", "html", sized(2))},
+		"an encoding it left out":                    {top + "Content-Transfer-Encoding: base64\r\n\r\nSGk=", bytesLong(4)},
+		"an encoding it does not know":               {top + "Content-Transfer-Encoding: base64;\r\n\r\nSGk=", single("text", "plain", sized(4), withEncoding("base64;"))},
+		"a long header":                              {top + mixed + "--b\r\n" + strings.Repeat("X-A: b\r\n", 200_000) + "\r\nHi\r\n--b--\r\n", boundary("b", bytesLong(2))},
+		"a long line in a header":                    {top + mixed + "--b\r\nX-A: " + strings.Repeat("b", 2<<20) + "\r\n\r\nHi\r\n--b--\r\n", boundary("b", bytesLong(2))},
+		"base64 cut short":                           {top + "Content-Transfer-Encoding: base64\r\n\r\nSGk", single("text", "plain", sized(3), withEncoding("base64"))},
+		"base64 with other text in it":               {top + "Content-Transfer-Encoding: base64\r\n\r\nSGk=\r\n-- \r\n", single("text", "plain", sized(11), withEncoding("base64"))},
+		"base64 that goes on":                        {top + "Content-Transfer-Encoding: base64\r\n\r\nSGk=\r\nSGk=", single("text", "plain", sized(10), withEncoding("base64"))},
 		"no structure":                               {top + "\r\nHi", nil},
 	} {
 		if err := fits(strings.NewReader(tt.raw), tt.bs); !errors.Is(err, ErrUnclear) {
 			t.Errorf("%s: %v, want ErrUnclear", name, err)
 		}
+	}
+}
+
+// Text is shown up to a fault, so its encoding may have one: a mailing list's footer, say.
+func TestFitsAllowsFaultsInText(t *testing.T) {
+	text := single("text", "plain", sized(11), withEncoding("base64"))
+	if err := fits(strings.NewReader(top+"Content-Transfer-Encoding: base64\r\n\r\nSGk=\r\n-- \r\n"), text, text); err != nil {
+		t.Error(err)
 	}
 }
 

@@ -80,7 +80,14 @@ func (c *Conn) Original(folder string, uid imap.UID, whole bool) (*Original, err
 	}
 
 	if whole {
-		err := c.stream(uid, &imap.FetchItemBodySection{Peek: true}, func(r io.Reader) error { return fits(r, bs) })
+		// The text is shown up to a fault in its encoding, so only a file has to be free of them.
+		var texts []*imap.BodyStructureSinglePart
+		for _, p := range []*partAt{text, html} {
+			if p != nil && int64(p.part.Size) <= maxOriginalText {
+				texts = append(texts, p.part)
+			}
+		}
+		err := c.stream(uid, &imap.FetchItemBodySection{Peek: true}, func(r io.Reader) error { return fits(r, bs, texts...) })
 		if err != nil {
 			return nil, err
 		}
@@ -88,45 +95,84 @@ func (c *Conn) Original(folder string, uid imap.UID, whole bool) (*Original, err
 	return o, nil
 }
 
-// originalParts lists the files of a message and picks its text and HTML parts.
+// originalParts lists the files of a message and picks its text and HTML parts. The first text of
+// either kind is the message itself, one without a name before one with, and a text of the other
+// kind is another version of it only within one multipart/alternative. Any other text is a file:
+// it says something the message does not.
 func originalParts(bs imap.BodyStructure) (o *Original, text, html *partAt) {
 	o = &Original{}
 	if bs == nil {
 		return o, nil, nil
 	}
+	var parts, texts []*partAt
 	bs.Walk(func(path []int, s imap.BodyStructure) bool {
 		single, ok := s.(*imap.BodyStructureSinglePart)
 		if !ok {
 			return true
 		}
 		p := &partAt{path: slices.Clone(path), part: single}
-		a := attachmentOf(*p, "attachment")
-		var body **partAt
+		if isText(p.part) && !isAttachment(single) && single.Size == 0 && single.Filename() == "" {
+			return true // nothing to show or to carry
+		}
+		parts = append(parts, p)
+		if isText(p.part) && !isAttachment(single) && single.Size > 0 {
+			texts = append(texts, p)
+		}
+		return false // the parts of an attached message belong to it
+	})
+	slices.SortStableFunc(texts, func(a, b *partAt) int { return cmp.Compare(hasName(a), hasName(b)) })
+	var body, other *partAt
+	for _, p := range texts {
 		switch {
-		case isAttachment(single):
-		case a.Type == "text/plain":
-			body = &text
-		case a.Type == "text/html":
-			body = &html
+		case body == nil:
+			body = p
+		case other == nil && !strings.EqualFold(p.part.Subtype, body.part.Subtype) && inAlternative(bs, body.path, p.path):
+			other = p
 		}
-		if body != nil && *body == nil {
-			if single.Size == 0 {
-				return true // a later one may hold the text
-			}
-			*body = p
-			if int64(single.Size) <= maxOriginalText {
-				return true
-			}
-			// Longer than is read, so it is a file, too: nothing of it is lost.
+	}
+	text, html = body, other
+	if body != nil && strings.EqualFold(body.part.Subtype, "html") {
+		text, html = other, body
+	}
+
+	for _, p := range parts {
+		// A text longer than is read is a file, too: nothing of it is lost.
+		if (p == text || p == html) && int64(p.part.Size) <= maxOriginalText {
+			continue
 		}
-		f := OriginalFile{Part: a.Part, Name: a.Name, Type: a.Type, Size: decodedSize(single)}
-		if id := strings.Trim(single.ID, "<> "); id != "" && !isAttachment(single) {
+		a := attachmentOf(*p, "attachment")
+		f := OriginalFile{Part: a.Part, Name: a.Name, Type: a.Type, Size: decodedSize(p.part)}
+		if id := strings.Trim(p.part.ID, "<> "); id != "" && !isAttachment(p.part) {
 			f.Inline, f.ContentID = true, id
 		}
 		o.Files = append(o.Files, f)
-		return false // the parts of an attached message belong to it
-	})
+	}
 	return o, text, html
+}
+
+func isText(p *imap.BodyStructureSinglePart) bool {
+	return strings.EqualFold(p.MediaType(), "text/plain") || strings.EqualFold(p.MediaType(), "text/html")
+}
+
+// hasName is 1 for a part with a file name, else 0.
+func hasName(p *partAt) int { return min(1, len(p.part.Filename())) }
+
+// inAlternative reports whether the parts at two paths are within one multipart/alternative.
+func inAlternative(bs imap.BodyStructure, a, b []int) bool {
+	for i := range min(len(a), len(b)) {
+		m, ok := bs.(*imap.BodyStructureMultiPart)
+		if !ok {
+			return false
+		}
+		if strings.EqualFold(m.Subtype, "alternative") {
+			return true
+		}
+		if a[i] != b[i] {
+			return false
+		}
+		bs = m.Children[a[i]-1]
+	}
+	return false
 }
 
 // decodedSize is how large a part is once decoded, as far as its encoded size tells: exact to two

@@ -465,17 +465,33 @@ func textDecoder(r io.Reader, part *imap.BodyStructureSinglePart) io.Reader {
 	return r
 }
 
-// stripSpace drops the line breaks and spaces base64 bodies are wrapped with.
-type stripSpace struct{ r io.Reader }
+// encoded reports whether decoder undoes an encoding, and so may find a fault.
+func encoded(encoding string) bool {
+	return strings.EqualFold(encoding, "base64") || strings.EqualFold(encoding, "quoted-printable")
+}
+
+// stripSpace drops the line breaks and spaces base64 bodies are wrapped with. It fails on what
+// follows the padding, which base64.NewDecoder reads or refuses by how the data was cut up.
+type stripSpace struct {
+	r      io.Reader
+	padded bool
+}
+
+var errAfterPadding = errors.New("base64 goes on after its end")
 
 func (s *stripSpace) Read(p []byte) (int, error) {
 	for {
 		n, err := s.r.Read(p)
 		kept := p[:0]
 		for _, c := range p[:n] {
-			if c != '\r' && c != '\n' && c != ' ' && c != '\t' {
-				kept = append(kept, c)
+			if c == '\r' || c == '\n' || c == ' ' || c == '\t' {
+				continue
 			}
+			if s.padded && c != '=' {
+				return len(kept), errAfterPadding
+			}
+			s.padded = c == '='
+			kept = append(kept, c)
 		}
 		if len(kept) > 0 || err != nil {
 			return len(kept), err
