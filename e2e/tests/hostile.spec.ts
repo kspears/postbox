@@ -84,7 +84,7 @@ test('a message nested 16,000 parts deep is forwarded whole', async ({ page, bas
 });
 
 type Part = { folder?: string; uid?: number; part?: string; name: string };
-type Draft = { uid?: number; messageId?: string; subject: string; to: { name: string; email: string }[]; attachments: Part[] };
+type Draft = { uid?: number; messageId?: string; subject: string; text: string; to: { name: string; email: string }[]; attachments: Part[] };
 
 const names = (parts: Part[]) => parts.map((p) => p.name);
 
@@ -252,4 +252,31 @@ test('a file the body of a draft does not show is listed and kept', async ({ pag
   await expect(async () => expect(await arrived(account, 'Drafts', subject)).not.toBe(before)).toPass({ timeout: 20_000 });
   const saved = await open(page, 'draft', 'Drafts', await arrived(account, 'Drafts', subject));
   expect(names(saved.attachments).sort()).toEqual(['a.pdf', 'dot.png']);
+});
+
+// Text beside the message was lost: a saved draft kept one of the two, a forward quoted the other.
+test('text that is not the message travels as a file', async ({ page, baseURL }) => {
+  const account = 'writer@example.test';
+  const subject = `Text beside HTML ${Date.now()}`;
+  const body =
+    '--b\r\nContent-Type: text/html\r\n\r\n<p>The message</p>\r\n' +
+    '--b\r\nContent-Type: text/plain; charset=iso-8859-1; name="my notes.txt"\r\nContent-Disposition: inline; filename=my notes.txt\r\n\r\nThe notes\r\n' +
+    '--b\r\nContent-Type: text/plain; charset=iso-8859-1\r\n\r\nThe footer\r\n--b--';
+  await signIn(page, account, seedPassword());
+  await expectInbox(page);
+  await deliver(account, subject, body, ['MIME-Version: 1.0', 'Content-Type: multipart/mixed; boundary=b']);
+  const uid = await arrived(account, 'INBOX', subject);
+  await imap(account, ['SELECT INBOX', `UID COPY ${uid} Drafts`]);
+  for (const [mode, folder, original] of [
+    ['draft', 'Drafts', await arrived(account, 'Drafts', subject)],
+    ['forward', 'INBOX', uid],
+  ] as const) {
+    const draft = await open(page, mode, folder, original);
+    expect(draft.text, mode).toContain('The message');
+    const saved = await save(page, baseURL!, { ...draft, subject: `${mode}: ${subject}` });
+    expect(await contents(page, saved.attachments), mode).toEqual([
+      ['my notes.txt', 'The notes'],
+      ['attachment', 'The footer'],
+    ]);
+  }
 });
