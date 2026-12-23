@@ -129,6 +129,20 @@ func TestViewportUnitsAreDropped(t *testing.T) {
 	}
 }
 
+// Hiding an element changes nothing about the rest of its style, whatever its length and start.
+func TestHideKeepsTheRest(t *testing.T) {
+	for _, start := range []string{"", "color:red;", "display:none;", "display:none;display:none;", "DISPLAY:none;", "display:none", " display:none;"} {
+		for n := MaxInlineStyle - 30; n <= MaxInlineStyle+30; n++ {
+			style := start + "opacity:0;" + strings.Repeat(" ", n-len(start)-len("opacity:0;"))
+			rest := func(s string) string { return strings.ReplaceAll(s, "display:none;", "") }
+			got, want := FilterInlineStyle(Hide(style)), rest(FilterInlineStyle(style))
+			if !strings.HasPrefix(got, "display:none;") || rest(got) != want {
+				t.Fatalf("%q, %d bytes: %q, want display:none and %q", start, n, got, want)
+			}
+		}
+	}
+}
+
 // A style attribute longer than MaxInlineStyle is dropped whole, before the CSS parser holds
 // its tokens: a 4 MiB one took 600 MB.
 func TestLongInlineStyleIsDropped(t *testing.T) {

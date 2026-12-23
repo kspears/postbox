@@ -157,19 +157,15 @@ func unhideAttribute(doc string) (string, bool) {
 	return b.String(), true
 }
 
-// setStyle puts display:none first in n's style, or alone when the sanitiser would drop the style
-// for its length, and display:none with it.
+// setStyle puts display:none first in n's style.
 func setStyle(n *nethtml.Node) {
 	for i, a := range n.Attr {
 		if strings.EqualFold(a.Key, "style") {
-			if len(a.Val) > render.MaxInlineStyle {
-				a.Val = ""
-			}
-			n.Attr[i].Val = render.Hidden + a.Val
+			n.Attr[i].Val = render.Hide(a.Val)
 			return
 		}
 	}
-	n.Attr = append(n.Attr, nethtml.Attribute{Key: "style", Val: render.Hidden})
+	n.Attr = append(n.Attr, nethtml.Attribute{Key: "style", Val: render.Hide("")})
 }
 
 // cut returns text from character offset on, at most limit characters, and whether more
