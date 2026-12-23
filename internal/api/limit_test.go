@@ -78,9 +78,14 @@ func TestReadsWaitingForTheirTurn(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		// Given back when the test fails early, too: requests waiting for one would keep the server
+		// from closing.
+		done = sync.OnceFunc(done)
+		defer done()
 		busy = append(busy, done)
 	}
 	ctx, leave := context.WithCancel(t.Context())
+	defer leave()
 	var wg sync.WaitGroup
 	for range 6 {
 		wg.Go(func() {
