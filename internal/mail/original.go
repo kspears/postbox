@@ -129,7 +129,8 @@ func (f *FetchedOriginal) Read() (*Original, error) {
 		}
 		a := attachmentOf(*p, "attachment")
 		file := OriginalFile{Part: a.Part, Name: cmp.Or(names[p.part], a.Name), Type: a.Type, Size: decodedSize(p.part)}
-		if charset := p.part.Params["charset"]; charset != "" && strings.HasPrefix(a.Type, "text/") {
+		// The server says us-ascii of a text that gives no charset.
+		if charset := p.part.Params["charset"]; charset != "" && !strings.EqualFold(charset, "us-ascii") && strings.HasPrefix(a.Type, "text/") {
 			file.Type = cmp.Or(mime.FormatMediaType(a.Type, map[string]string{"charset": charset}), a.Type)
 		}
 		if id := strings.Trim(p.part.ID, "<> "); id != "" && !isAttachment(p.part) {
