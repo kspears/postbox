@@ -36,6 +36,15 @@ func TestBodyTextDropsHiddenText(t *testing.T) {
 // written in front of it, and must not take it past the length the sanitiser drops whole.
 func TestHiddenAttributeWithLongStyle(t *testing.T) {
 	const limit = 64 << 10
+	for _, n := range []int{100, limit - 14, limit - 13, limit - 12, limit - 1, limit} {
+		// The rest of the style still counts beside the attribute, whatever its length: a rule that
+		// overrides display does not show what opacity hides.
+		style := "opacity:0;" + strings.Repeat(" ", n-len("opacity:0;"))
+		got, _, _, _ := bodyText("<style>p{display:block!important}</style><p>Visible words</p><p hidden style=\""+style+"\">transparent</p>", true)
+		if !strings.Contains(got, "Visible words") || strings.Contains(got, "transparent") {
+			t.Errorf("transparent, with a style of %d bytes: %q", n, got)
+		}
+	}
 	for _, n := range []int{100, limit - 14, limit - 13, limit - 12, limit - 1, limit, limit + 1, 4 * limit} {
 		style := "color:red;" + strings.Repeat(" ", n-len("color:red;"))
 		for _, tag := range []string{"p", "label"} {
