@@ -337,6 +337,13 @@ func TestRichDraft(t *testing.T) {
 	}
 }
 
+func TestReadKeepsBccAfterAnMboxLine(t *testing.T) {
+	o, err := Read([]byte("From alice Mon Jan  1 00:00:00 2026\r\nBcc : carol@example.test\r\nSubject: x\r\n\r\n"), "", "", nil)
+	if err != nil || len(o.Bcc) != 1 {
+		t.Errorf("%+v, %v", o, err)
+	}
+}
+
 // The composer hides an image the body shows, and drops it once the body does not: every other
 // file with a Content-ID is listed.
 func TestDraftListsFilesTheBodyDoesNotShow(t *testing.T) {

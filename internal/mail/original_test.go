@@ -3,11 +3,10 @@ package mail
 import (
 	"bytes"
 	"errors"
-	"io"
 	"runtime"
 	"strings"
 	"testing"
-	"testing/iotest"
+	"time"
 	"unicode/utf8"
 
 	"github.com/emersion/go-imap/v2"
@@ -159,12 +158,14 @@ func TestFits(t *testing.T) {
 		"a folded empty line":            {"Subject: a\r\n \r\n b\r\n" + mixed + "--b\r\n\r\nHi\r\n--b--", boundary("b", bytesLong(2))},
 		"a disposition":                  {top + "Content-Type: text/html\r\nContent-Disposition: attachment; filename=a.html\r\n\r\nHi", single("text", "html", sized(2), disposition("attachment", "a.html"))},
 		"an encoding":                    {top + "Content-Type: application/pdf\r\nContent-Transfer-Encoding: Base64\r\n\r\nSGVs\r\nbG8=\r\n", single("application", "pdf", sized(12), withEncoding("base64"))},
-		"a type that is none":            {top + "Content-Type: text\r\n\r\nHi", bytesLong(2)},
+		"a type that is none":            {top + "Content-Type: text\r\n\r\nHi", single("text", "", sized(2))},
 		"the last level's multipart":     {top + mixed + "--b\r\nContent-Type: multipart/mixed; boundary=q\r\n\r\n--q--\r\n--b--\r\n", boundary("b", single("application", "octet-stream", sized(5)))},
+		"a boundary in sections":         {top + "Content-Type: multipart/mixed; boundary*0=b; boundary*1=cd\r\n\r\n--bcd\r\n\r\nHi\r\n--bcd--\r\n", boundary("bcd", bytesLong(2))},
+		"a description twice":            {top + "Content-Description: a\r\nContent-Description: b\r\n\r\nHi", bytesLong(2)},
 		"boundary= in the boundary":      {top + "Content-Type: multipart/mixed; boundary=\"boundary=1\"\r\n\r\n--boundary=1\r\n\r\nHi\r\n--boundary=1--\r\n", boundary("boundary=1", bytesLong(2))},
 		"a long line":                    {top + mixed + "--b\r\n\r\n" + strings.Repeat("x", 100_000) + "\r\n--b--", boundary("b", bytesLong(100_000))},
 	} {
-		if err := fits(strings.NewReader(tt.raw), tt.bs); err != nil {
+		if _, err := fits([]byte(tt.raw), tt.bs); err != nil {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
@@ -173,6 +174,9 @@ func TestFits(t *testing.T) {
 		raw string
 		bs  imap.BodyStructure
 	}{
+		"a boundary twice":                           {top + "Content-Type: multipart/mixed; boundary=b; boundary=c\r\n\r\n--b\r\n\r\nHi\r\n--b--\r\n", boundary("b", bytesLong(2))},
+		"a section of one twice":                     {top + "Content-Type: multipart/mixed; boundary*0=b; boundary*0=c\r\n\r\n--b\r\n\r\nHi\r\n--b--\r\n", boundary("b", bytesLong(2))},
+		"an encoding no one undoes":                  {top + "Content-Transfer-Encoding: x-uuencode\r\n\r\nHi", single("application", "octet-stream", sized(2), withEncoding("x-uuencode"))},
 		"a line that starts as the boundary":         {top + mixed + "--b\r\n\r\nHi\r\n--bee\r\nx\r\n--b\r\n" + pdf + "--b--\r\n", boundary("b", bytesLong(2), bytesLong(0), pdfLong(3))},
 		"more after the boundary":                    {top + mixed + "--b\r\n\r\nHi\r\n--b x\r\n" + pdf + "--b--\r\n", two},
 		"a file after the last line":                 {top + mixed + "--b\r\n\r\nHi\r\n--b--\r\n--b\r\n" + pdf + "--b--\r\n", boundary("b", bytesLong(2))},
@@ -209,7 +213,7 @@ func TestFits(t *testing.T) {
 		"base64 that goes on":                        {top + "Content-Transfer-Encoding: base64\r\n\r\nSGk=\r\nSGk=", single("text", "plain", sized(10), withEncoding("base64"))},
 		"no structure":                               {top + "\r\nHi", nil},
 	} {
-		if err := fits(strings.NewReader(tt.raw), tt.bs); !errors.Is(err, ErrUnclear) {
+		if _, err := fits([]byte(tt.raw), tt.bs); !errors.Is(err, ErrUnclear) {
 			t.Errorf("%s: %v, want ErrUnclear", name, err)
 		}
 	}
@@ -218,46 +222,53 @@ func TestFits(t *testing.T) {
 // Text is shown up to a fault, so its encoding may have one: a mailing list's footer, say.
 func TestFitsAllowsFaultsInText(t *testing.T) {
 	text := single("text", "plain", sized(11), withEncoding("base64"))
-	if err := fits(strings.NewReader(top+"Content-Transfer-Encoding: base64\r\n\r\nSGk=\r\n-- \r\n"), text, text); err != nil {
+	if _, err := fits([]byte(top+"Content-Transfer-Encoding: base64\r\n\r\nSGk=\r\n-- \r\n"), text, text); err != nil {
 		t.Error(err)
 	}
 }
 
-// A connection that fails is not a message that does not fit.
-func TestFitsReportsReadErrors(t *testing.T) {
-	broken := errors.New("broken")
-	raw := top + mixed + "--b\r\n\r\nHi\r\n--b--\r\n"
-	for n := range len(raw) {
-		r := io.MultiReader(strings.NewReader(raw[:n]), iotest.ErrReader(broken))
-		if err := fits(r, boundary("b", bytesLong(2))); !errors.Is(err, broken) {
-			t.Fatalf("cut after %q: %v", raw[:n], err)
-		}
+// The names of files are read from their own headers, as mail in the wild needs it; a text keeps
+// its charset.
+func TestReadNamesFiles(t *testing.T) {
+	header := func(fields string) string { return "--b\r\n" + fields + "\r\n\r\nHi\r\n" }
+	raw := top + mixed +
+		header("Content-Type: application/pdf; name=\"my file.pdf\"\r\nContent-Disposition: attachment; filename=my file.pdf") +
+		header("Content-Type: pdf; name=a.pdf") +
+		header("Content-Type: application/pdf\r\nContent-Disposition: attachment;\r\n filename=\"resume.pdf\"; filename*=UTF-8''r%C3%A9sum%C3%A9.pdf") +
+		header("Content-Type: text/plain; charset=iso-8859-1; name=n.txt\r\nContent-Disposition: attachment") + "--b--\r\n"
+	note := single("text", "plain", sized(2), disposition("attachment", ""))
+	note.Params = map[string]string{"charset": "iso-8859-1", "name": "n.txt"}
+	bs := boundary("b", single("application", "pdf", sized(2), disposition("attachment", "my")), single("", "", sized(2)),
+		single("application", "pdf", sized(2), disposition("attachment", "resume.pdf")), note)
+	o, err := (&FetchedOriginal{structure: bs, message: []byte(raw)}).Read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, f := range o.Files {
+		got = append(got, f.Name+" "+f.Type)
+	}
+	want := []string{"my file.pdf application/pdf", "a.pdf", "résumé.pdf application/pdf", "n.txt text/plain; charset=iso-8859-1"}
+	if len(got) != 4 || got[0] != want[0] || !strings.HasPrefix(got[1], want[1]) || got[2] != want[2] || got[3] != want[3] {
+		t.Errorf("files %q", got)
 	}
 }
 
-// A message is not held in memory, however large, long its lines or many its parts.
-func TestFitsMemory(t *testing.T) {
+// However many its lines, a message is checked in a moment and without a copy of it.
+func TestFitsCost(t *testing.T) {
 	const size = 30_000_000
-	for name, line := range map[string]string{"one line": "x", "empty lines": "\n", "starts of a line": "--\n"} {
-		r := io.MultiReader(strings.NewReader(top+mixed+"--b\r\n\r\n"), io.LimitReader(repeat(line), size), strings.NewReader("\r\n--b--\r\n"))
+	for name, line := range map[string]string{"one line": "x", "empty lines": "\n", "dashes": "-", "starts of a line": "--\n"} {
+		raw := []byte(top + mixed + "--b\r\n\r\n" + strings.Repeat(line, size/len(line)) + "\r\n--b--\r\n")
 		var before, after runtime.MemStats
 		runtime.ReadMemStats(&before)
-		if err := fits(r, boundary("b", bytesLong(size))); err != nil {
+		started := time.Now()
+		if _, err := fits(raw, boundary("b", bytesLong(uint32(size/len(line)*len(line))))); err != nil {
 			t.Errorf("%s: %v", name, err)
 		}
+		t.Log(name, time.Since(started))
 		runtime.ReadMemStats(&after)
 		if got := after.TotalAlloc - before.TotalAlloc; got > 1<<20 {
 			t.Errorf("%s: %d bytes allocated", name, got)
 		}
 	}
-}
-
-type repeat string
-
-func (s repeat) Read(p []byte) (int, error) {
-	n := 0
-	for n+len(s) <= len(p) {
-		n += copy(p[n:], s)
-	}
-	return n, nil
 }

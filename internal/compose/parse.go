@@ -45,7 +45,7 @@ func Read(header []byte, text, html string, attachments []Attachment) (*Original
 	return o, nil
 }
 
-var headerField = regexp.MustCompile(`^[!-9;-~]+:`)
+var headerField = regexp.MustCompile(`^[!-9;-~]+[ \t]*:`)
 
 // fieldsOnly is header without the lines that are neither a field nor the rest of one.
 func fieldsOnly(header []byte) []byte {

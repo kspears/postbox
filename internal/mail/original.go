@@ -3,6 +3,7 @@ package mail
 import (
 	"bytes"
 	"cmp"
+	"mime"
 	"slices"
 	"strings"
 
@@ -113,23 +114,28 @@ func (f *FetchedOriginal) Read() (*Original, error) {
 		*t.to = strings.ReplaceAll(s, "\r\n", "\n")
 	}
 
+	var names map[*imap.BodyStructureSinglePart]string
+	if whole {
+		// A text is shown up to a fault in its encoding, so only a file has to be free of them.
+		var err error
+		if names, err = fits(f.message, f.structure, shown...); err != nil {
+			return nil, err
+		}
+	}
 	for _, p := range parts {
 		// A text longer than is shown is a file, too: nothing of it is lost.
 		if slices.Contains(shown, p.part) {
 			continue
 		}
 		a := attachmentOf(*p, "attachment")
-		file := OriginalFile{Part: a.Part, Name: a.Name, Type: a.Type, Size: decodedSize(p.part)}
+		file := OriginalFile{Part: a.Part, Name: cmp.Or(names[p.part], a.Name), Type: a.Type, Size: decodedSize(p.part)}
+		if charset := p.part.Params["charset"]; charset != "" && strings.HasPrefix(a.Type, "text/") {
+			file.Type = cmp.Or(mime.FormatMediaType(a.Type, map[string]string{"charset": charset}), a.Type)
+		}
 		if id := strings.Trim(p.part.ID, "<> "); id != "" && !isAttachment(p.part) {
 			file.Inline, file.ContentID = true, id
 		}
 		o.Files = append(o.Files, file)
-	}
-	// A text is shown up to a fault in its encoding, so only a file has to be free of them.
-	if whole {
-		if err := fits(bytes.NewReader(f.message), f.structure, shown...); err != nil {
-			return nil, err
-		}
 	}
 	return o, nil
 }
