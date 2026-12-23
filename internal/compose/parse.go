@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"io"
 	"mime"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -28,7 +27,8 @@ type Original struct {
 	References                 []string
 	Text                       string // the readable text, from the plain part or the HTML one
 	HTML                       string
-	// Attachments are the parts a forward carries, by part number.
+	// Attachments are the parts a forward carries, by part number. In a message nested to
+	// maxNesting they have none, and cannot be saved or sent.
 	Attachments []Attachment
 }
 
@@ -40,19 +40,13 @@ func Parse(raw []byte, folder string, uid uint32) (*Original, error) {
 		return nil, err
 	}
 	o := fromHeader(gomail.Header{Header: entity.Header})
-	var seen boundaries
 	deep := false
 	err = walk(entity, func(path []int, part *message.Entity, err error) error {
 		if err != nil && !message.IsUnknownCharset(err) && !message.IsUnknownEncoding(err) {
 			return nil // a broken part is skipped, not fatal
 		}
 		mediaType, params, _ := mime.ParseMediaType(part.Header.Get("Content-Type"))
-		cut := false
-		if strings.HasPrefix(mediaType, "multipart/") {
-			seen.add(part.Header, params["boundary"])
-			cut = len(path) == maxNesting-1
-		}
-		if cut {
+		if lastLevel(path) && part.MultipartReader() != nil {
 			deep = true
 			mediaType = "application/octet-stream" // as Dovecot has it: one part, not taken apart
 		}
@@ -82,7 +76,7 @@ func Parse(raw []byte, folder string, uid uint32) (*Original, error) {
 				name = "attachment"
 			}
 			a := Attachment{Folder: folder, UID: uid, Part: partName(path), Name: name, Type: mediaType, Size: int64(len(body))}
-			if id := strings.Trim(part.Header.Get("Content-ID"), "<> "); id != "" && disposition != "attachment" && !cut {
+			if id := strings.Trim(part.Header.Get("Content-ID"), "<> "); id != "" && disposition != "attachment" {
 				a.Inline, a.ContentID = true, id
 			}
 			o.Attachments = append(o.Attachments, a)
@@ -92,9 +86,11 @@ func Parse(raw []byte, folder string, uid uint32) (*Original, error) {
 	if err != nil {
 		return nil, err
 	}
-	if deep && !seen.plain(raw) {
+	if deep {
+		// Files, too, for the composer to list them all: an image of the body is not listed there.
 		for i := range o.Attachments {
-			o.Attachments[i].Part = ""
+			a := &o.Attachments[i]
+			a.Part, a.Inline, a.ContentID = "", false, ""
 		}
 	}
 	if o.Text == "" && o.HTML != "" {
@@ -105,82 +101,18 @@ func Parse(raw []byte, folder string, uid uint32) (*Original, error) {
 
 // maxNesting is how many multipart levels Dovecot takes apart, the message's own included (its
 // default limit on nested MIME parts). To Dovecot the multipart at the last level is one part
-// of type application/octet-stream holding all that is inside it, and the parts in there have
-// no part number: the reading pane lists that one part, and it is what a forward or a draft
-// saved again fetches. Parse reads the message the same way, so they carry everything the
-// message holds. That also bounds its work: go-message reads every byte through one reader per
-// level, so 16,000 levels took 42 seconds.
+// holding all that is inside it, and Parse goes no further either: go-message reads every byte
+// through one reader per level, so 16,000 levels took 42 seconds.
+//
+// Dovecot and go-message can take crafted mail apart at different lines, so a part number can
+// name another part than the one Parse read, or one cut short. A copy made by such numbers can
+// lose a file, and saving a draft again deletes the one that has it. Above the last level that
+// is as it was before this limit; for a message that reaches it, no attachment gets a number, and
+// a draft that has one of them is neither saved nor sent.
 const maxNesting = 100
 
-// boundaries are those of a message's multiparts. In a message with a part at the last level,
-// Parse asks whether Dovecot splits it at the same lines, for the parts to hold what Parse read
-// under the same numbers. If that is not certain, its attachments get no part number, and a draft
-// that has one of them is not saved or sent: the copy could lose a file, or hold another in its
-// place, and would replace the one that has it. Before Parse stopped at the last level, no
-// message with an attachment below it could be saved or sent either.
-type boundaries struct {
-	all map[string]bool
-	odd bool // a multipart that programs can read in more than one way
-}
-
-// maxBoundary is the longest boundary RFC 2046 allows, and maxBoundaries how many a message can
-// have before it counts as odd.
-const (
-	maxBoundary   = 70
-	maxBoundaries = 100_000
-)
-
-var (
-	plainBoundary = regexp.MustCompile(`^[0-9A-Za-z'()+_,./:=?-]+$`)
-	boundaryParam = regexp.MustCompile(`(?i)boundary(\*?)[^=\s"]*\s*=\s*"?([^\s";]*)`)
-)
-
-// add adds the boundary of a multipart with header h. Two multiparts with one boundary, a header
-// written twice and an encoded multipart, which is not allowed, are odd.
-func (s *boundaries) add(h message.Header, boundary string) {
-	if s.all == nil {
-		s.all = map[string]bool{}
-	}
-	encoding := strings.ToLower(strings.TrimSpace(h.Get("Content-Transfer-Encoding")))
-	s.odd = s.odd || s.all[boundary] || len(boundary) > maxBoundary || !plainBoundary.MatchString(boundary) ||
-		len(h.Values("Content-Type")) != 1 || len(h.Values("Content-Transfer-Encoding")) > 1 ||
-		!slices.Contains([]string{"", "7bit", "8bit", "binary"}, encoding)
-	s.all[boundary] = true
-}
-
-// plain reports whether every line of raw that starts with a boundary is that boundary's
-// delimiter and no other's. Dovecot takes any line that starts with one for its delimiter, and
-// go-message only one that holds nothing else. Dovecot also splits an attached message, which
-// Parse does not, so anything in raw written as a boundary counts as one.
-func (s *boundaries) plain(raw []byte) bool {
-	for line := range bytes.Lines(raw) {
-		if m := boundaryParam.FindSubmatch(line); m != nil {
-			s.odd = s.odd || len(m[1]) > 0 // written in pieces or encoded (RFC 2231)
-			s.all[string(m[2])] = true
-		}
-		if s.odd || len(s.all) > maxBoundaries {
-			return false
-		}
-	}
-	for line := range bytes.Lines(raw) {
-		line, ok := bytes.CutPrefix(line, []byte("--"))
-		if !ok {
-			continue
-		}
-		line = bytes.TrimRight(line, " \t\r\n")
-		found := 0
-		for n := 1; n <= min(len(line), maxBoundary); n++ {
-			if !s.all[string(line[:n])] {
-				continue
-			}
-			found++
-			if rest := string(line[n:]); found > 1 || rest != "" && rest != "--" {
-				return false
-			}
-		}
-	}
-	return true
-}
+// lastLevel reports whether a multipart at path is at the last of maxNesting levels.
+func lastLevel(path []int) bool { return len(path) == maxNesting-1 }
 
 // walk is message.Entity.Walk, but for the multipart at the last of maxNesting levels, which
 // fn is given as one part, without the parts inside it.
@@ -207,7 +139,7 @@ func walk(e *message.Entity, fn message.WalkFunc) error {
 		if err := fn(slices.Clone(path), part, err); err != nil {
 			return err
 		}
-		if len(path) < maxNesting-1 {
+		if !lastLevel(path) {
 			if mr := part.MultipartReader(); mr != nil {
 				readers, path = append(readers, mr), append(path, -1)
 			}

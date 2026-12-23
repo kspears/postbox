@@ -158,7 +158,7 @@
       saving = false;
       if (!result.ok) {
         dirty = true;
-        onError(result.error);
+        notDone(result.error);
         return false;
       }
       uid = result.value.uid;
@@ -175,6 +175,12 @@
     });
     running = result.then(() => undefined);
     return result;
+  }
+
+  // Says why a save or send failed: here when the person can only change the draft, else as a notice.
+  function notDone(error: ErrorCode): void {
+    if (error === 'nested_too_deep') problem = strings.compose.nestedTooDeep;
+    else onError(error);
   }
 
   // Leaving the page with unsaved changes asks first; closing the composer some other way (a new
@@ -225,7 +231,7 @@
     busy = false;
     if (!result.ok) {
       changed();
-      onError(result.error);
+      notDone(result.error);
       return;
     }
     // Sent: anything typed since is not saved over the draft the outbox is about to send.
@@ -419,7 +425,7 @@
 
     {#if shown.length > 0}
       <ul class="attachments" aria-label={strings.reading.attachments}>
-        {#each shown as a, i (a.contentId ?? a.part ?? a.name + i)}
+        {#each shown as a, i (a.contentId ?? a.part ?? `${i} ${a.name}`)}
           <li>
             <span>{a.name}</span>
             <span class="size">{fileSize(a.size)}</span>

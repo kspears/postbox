@@ -22,6 +22,9 @@ const (
 	errTooLate = "too_late"
 	// errSending: the draft is in its undo window; "Undo" is the way back to it.
 	errSending = "sending"
+	// errNestedTooDeep: an attachment comes from a message nested so deep that compose.Parse gave
+	// its parts no number.
+	errNestedTooDeep = "nested_too_deep"
 )
 
 // What a composer opens with.
@@ -142,11 +145,20 @@ func (a *apiHandler) readDraft(w http.ResponseWriter, r *http.Request, s *sessio
 		parsed, err := netmail.ParseAddress(p.Email)
 		ok = ok && err == nil && parsed.Address == p.Email && parsed.Name == ""
 	}
+	deep := false
 	for _, at := range d.Attachments {
+		if at.Data == nil && at.Folder != "" && at.UID != 0 && at.Part == "" {
+			deep = true
+			continue
+		}
 		ok = ok && (at.Data != nil || (at.Folder != "" && at.UID != 0 && validPart(at.Part)))
 	}
 	if !ok {
 		writeError(w, http.StatusBadRequest, errBadRequest)
+		return nil, false
+	}
+	if deep {
+		writeError(w, http.StatusUnprocessableEntity, errNestedTooDeep)
 		return nil, false
 	}
 	return &d, true

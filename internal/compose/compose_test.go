@@ -7,7 +7,6 @@ import (
 	"io"
 	"mime"
 	"reflect"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -176,10 +175,9 @@ func nested(depth int) string {
 	return b.String()
 }
 
-// Parse reads nested multiparts as Dovecot 2.4 does: 100 levels, the message's own included,
-// and the multipart at the last of them one attachment holding all that is inside it. That is
-// the part the reading pane lists and a forward fetches. 16,000 levels took 42 s.
-func TestParseReadsNestingAsDovecot(t *testing.T) {
+// Parse goes 100 multipart levels down, the message's own included, as Dovecot 2.4 does, and takes
+// the multipart at the last of them for one file. 16,000 levels took 42 s.
+func TestParseStopsAtLastLevel(t *testing.T) {
 	deepest := strings.TrimSuffix(strings.Repeat("1.", maxNesting-1), ".")
 	for _, depth := range []int{maxNesting - 1, maxNesting, 16_000} {
 		raw := nested(depth)
@@ -188,7 +186,7 @@ func TestParseReadsNestingAsDovecot(t *testing.T) {
 			// From the last level's first delimiter to its closing one.
 			_, inside, _ := strings.Cut(raw, "boundary=b00099\r\n\r\n")
 			inside, _, _ = strings.Cut(inside, "\r\n--b00098--")
-			want.Name, want.Type, want.Size = "attachment", "application/octet-stream", int64(len(inside))
+			want.Part, want.Name, want.Type, want.Size = "", "attachment", "application/octet-stream", int64(len(inside))
 		}
 		start := time.Now()
 		o, err := Parse([]byte(raw), "INBOX", 9)
@@ -205,60 +203,67 @@ func TestParseReadsNestingAsDovecot(t *testing.T) {
 	}
 }
 
-// A message with a part at the last level gives its attachments part numbers only when Dovecot is
-// certain to split it at the same lines. Mail not that deep keeps them, however it is written.
-func TestParseLastLevelBoundaries(t *testing.T) {
-	const last, inside = "b00098", "b00100" // the boundary around the part at the last level, and one in it
-	header := "Content-Type: multipart/mixed; boundary="
-	rename := func(from, to string) func(string) string {
-		return func(raw string) string { return strings.ReplaceAll(raw, from, to) }
-	}
-	head := func(b, with string) func(string) string {
-		return func(raw string) string { return strings.Replace(raw, header+b, with, 1) }
-	}
-	for _, c := range []struct {
-		name   string
-		change func(string) string
-		plain  bool
-	}{
-		{"as written", func(raw string) string { return raw }, true},
-		{"a signature and a line of dashes", rename("SGVsbG8=", "-- \r\nme\r\n-----Original Message-----"), true},
-		{"one inside starts with one outside", rename(inside, last+"x"), false},
-		{"one outside starts with one further out", rename(last, "b00097x"), false},
-		{"a line of text starts with one", rename("SGVsbG8=", "--"+last+" and more"), false},
-		{"one is another's end", rename(inside, last+"--"), false},
-		{"one used twice", rename(last, "b00097"), false},
-		{"in pieces", head(last, "Content-Type: multipart/mixed; boundary*0=b000; boundary*1=98"), false},
-		{"an odd character", rename(last, `"b 98"`), false},
-		{"too long", rename(last, strings.Repeat("b", maxBoundary+1)), false},
-		{"an encoded multipart", head("b00099", "Content-Transfer-Encoding: base64\r\n"+header+"b00099"), false},
-		{"a second type", head("b00099", header+"b00099\r\nContent-Type: text/plain"), false},
-		{"an attached message starts one", rename("--b00000--", "--b00000\r\nContent-Type: message/rfc822\r\n\r\n"+header+"b0009\r\n\r\n--b00000--"), false},
+// Once a message reaches the last level, none of its attachments has a part number, whatever its
+// own depth and however the multipart there is written, and all of them are files, which the
+// composer lists. Before that, all keep their numbers.
+func TestParseLastLevelGivesNoPartNumbers(t *testing.T) {
+	const last = "Content-Type: multipart/mixed; boundary=b00099\r\n" // the multipart at the last level
+	image := "--b00000\r\nContent-Type: image/png\r\nContent-ID: <i@example.test>\r\n\r\nx\r\n--b00000\r\n"
+	for name, header := range map[string]string{
+		"as written":         last,
+		"with a comment":     "Content-Type: multipart/mixed (note); boundary=b00099\r\n",
+		"a malformed type":   "Content-Type: multipart/mixed; x=1; x=2; boundary=b00099\r\n",
+		"with a Content-ID":  last + "Content-ID: <x@example.test>\r\n",
+		"declared as base64": last + "Content-Transfer-Encoding: base64\r\n",
 	} {
-		for _, depth := range []int{maxNesting - 2, maxNesting + 5} {
-			o, err := Parse([]byte(c.change(nested(depth))), "INBOX", 9)
+		for _, depth := range []int{maxNesting - 1, maxNesting, maxNesting + 5} {
+			raw := strings.Replace(nested(depth), "--b00000\r\n", image, 1)
+			o, err := Parse([]byte(strings.Replace(raw, last, header, 1)), "INBOX", 9)
 			if err != nil {
-				t.Logf("%s, %d levels: not read: %v", c.name, depth, err)
-				continue
+				t.Fatalf("%s, %d levels: %v", name, depth, err)
 			}
-			numbered := !slices.ContainsFunc(o.Attachments, func(a Attachment) bool { return a.Part == "" })
-			if want := c.plain || depth < maxNesting; numbered != want {
-				t.Errorf("%s, %d levels: numbered %v, want %v: %+v", c.name, depth, numbered, want, o.Attachments)
+			if len(o.Attachments) != 2 {
+				t.Fatalf("%s, %d levels: %+v", name, depth, o.Attachments)
+			}
+			for _, a := range o.Attachments {
+				if deep := depth >= maxNesting; (a.Part == "") != deep || deep && (a.Inline || a.ContentID != "") {
+					t.Errorf("%s, %d levels: %+v", name, depth, a)
+				}
 			}
 		}
 	}
 }
 
-// The part at the last level is a file and never an image of the body, which the composer drops
-// when the body does not show it.
-func TestParseLastLevelPartIsAFile(t *testing.T) {
-	raw := strings.Replace(nested(maxNesting), "boundary=b00099\r\n", "boundary=b00099\r\nContent-ID: <x@example.test>\r\n", 1)
-	o, err := Parse([]byte(raw), "INBOX", 9)
-	if err != nil {
-		t.Fatal(err)
+// A message that does not reach the last level is read exactly as message.Entity.Walk reads it.
+func TestWalkIsEntityWalk(t *testing.T) {
+	type visit struct {
+		path []int
+		kind string
+		body string
 	}
-	if len(o.Attachments) != 1 || o.Attachments[0].Inline || o.Attachments[0].ContentID != "" {
-		t.Errorf("%+v", o.Attachments)
+	for _, raw := range []string{
+		nested(1), nested(maxNesting - 1), "Subject: x\r\n\r\nplain",
+		strings.ReplaceAll(nested(4), "--b00002--\r\n", "--b00002\r\n\r\ntext\r\n--b00002\r\nContent-Type: text/plain; charset=nope\r\n\r\nx\r\n--b00002--\r\n"),
+		strings.ReplaceAll(nested(4), "--b00001--", ""),
+	} {
+		visits := func(walk func(*message.Entity, message.WalkFunc) error) (all []visit, err error) {
+			e, _ := message.Read(strings.NewReader(raw))
+			err = walk(e, func(path []int, part *message.Entity, err error) error {
+				v := visit{append([]int{}, path...), part.Header.Get("Content-Type"), fmt.Sprint(err)}
+				if part.MultipartReader() == nil {
+					b, _ := io.ReadAll(part.Body)
+					v.body += string(b)
+				}
+				all = append(all, v)
+				return nil
+			})
+			return all, err
+		}
+		got, err := visits(walk)
+		want, wantErr := visits((*message.Entity).Walk)
+		if !reflect.DeepEqual(got, want) || fmt.Sprint(err) != fmt.Sprint(wantErr) {
+			t.Errorf("%.80q: visited %+v (%v), want %+v (%v)", raw, got, err, want, wantErr)
+		}
 	}
 }
 

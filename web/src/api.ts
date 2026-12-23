@@ -11,6 +11,7 @@ const knownErrors = [
   'folder_exists',
   'too_late',
   'sending',
+  'nested_too_deep',
   'passkey_unsupported',
   'passkey_no_key',
   'passkey_failed',
