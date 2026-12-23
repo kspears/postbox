@@ -170,6 +170,7 @@ var (
 	headerField  = regexp.MustCompile(`^[!-9;-~]+[ \t]*:`)
 	contentField = regexp.MustCompile(`(?i)^content-[!-9;-~]*[ \t]*:`)
 	mediaTypeIs  = regexp.MustCompile(`^[^\s/;()"]+/[^\s/;()"]+`)
+	quotedIs     = regexp.MustCompile(`"(?:[^"\\]|\\.)*"|\([^()]*\)`) // or a comment
 	boundaryIs   = regexp.MustCompile(`(?i)boundary[ \t]*[*0-9]*[ \t]*=`)
 )
 
@@ -256,7 +257,7 @@ func saysWhat(fields map[string][]byte, bs imap.BodyStructure) bool {
 	case *imap.BodyStructureMultiPart:
 		// A boundary given twice could be read either way.
 		return written == strings.ToLower(p.MediaType()) && len(contentType) < maxContentValue &&
-			len(boundaryIs.FindAllStringIndex(contentType, 2)) == 1
+			len(boundaryIs.FindAllStringIndex(quotedIs.ReplaceAllString(contentType, `""`), 2)) == 1
 	case *imap.BodyStructureSinglePart:
 		listed := strings.ToLower(p.MediaType())
 		// The multipart at the last level the server goes down is listed as one file.

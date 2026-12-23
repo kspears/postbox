@@ -33,9 +33,13 @@ func serveMessage(t *testing.T, deps *Deps, raw, structure, text string) {
 		case strings.Contains(line, "BODYSTRUCTURE"):
 			return answer("BODYSTRUCTURE " + structure)
 		case strings.Contains(line, "BODY.PEEK[HEADER]"):
-			return answer(fmt.Sprintf("BODY[HEADER]<0> {%d}\r\n%s BODY[1]<0> {%d}\r\n%s", len(header), header, len(text), text))
-		case strings.Contains(line, "BODY.PEEK[]"):
-			return answer(fmt.Sprintf("BODY[] {%d}\r\n%s", len(raw), raw))
+			items := fmt.Sprintf("BODY[HEADER]<0> {%d}\r\n%s BODY[1]<0> {%d}\r\n%s", len(header), header, len(text), text)
+			if strings.Contains(line, "BODY.PEEK[]") {
+				items += fmt.Sprintf(" BODY[] {%d}\r\n%s", len(raw), raw)
+			}
+			return answer(items)
+		case strings.Contains(line, "BODY.PEEK[1]"):
+			return answer("BODY[1] NIL")
 		}
 		return tag + " OK\r\n", false
 	})
@@ -164,6 +168,24 @@ func TestComposerRefusesTextHidingAFile(t *testing.T) {
 }
 
 // An attachment that names no part is not a file that can be saved or sent.
+// A part the server gives no content for is not saved as an empty file.
+func TestMissingPartIsNotSaved(t *testing.T) {
+	deps := newDeps(t)
+	serveMessage(t, &deps, "Subject: x\r\n\r\n", `("application" "pdf" ("name" "a.pdf") NIL NIL "base64" 8 NIL NIL NIL NIL)`, "")
+	cookie, _, err := deps.Sessions.Create(t.Context(), "a@example.test", sessionPassword, session.Password, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequest("POST", "/api/drafts", strings.NewReader(`{"attachments":[{"folder":"INBOX","uid":7,"part":"1","name":"a.pdf"}]}`))
+	r.Header.Set("Origin", origin)
+	r.AddCookie(cookie)
+	w := httptest.NewRecorder()
+	NewHandler(dist, deps).ServeHTTP(w, r)
+	if w.Code != 404 {
+		t.Errorf("%d %s", w.Code, w.Body)
+	}
+}
+
 func TestAttachmentWithoutPartIsRefused(t *testing.T) {
 	deps := newDeps(t)
 	cookie, _, err := deps.Sessions.Create(t.Context(), "a@example.test", sessionPassword, session.Password, false)

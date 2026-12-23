@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"mime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -333,6 +334,27 @@ func TestRichDraft(t *testing.T) {
 	}
 	if strings.TrimSpace(got.Text) != "Hi Bob\nAlice" {
 		t.Errorf("text %q", got.Text)
+	}
+}
+
+// The composer hides an image the body shows, and drops it once the body does not: every other
+// file with a Content-ID is listed.
+func TestDraftListsFilesTheBodyDoesNotShow(t *testing.T) {
+	file := func(part, id string) Attachment { return Attachment{Part: part, Inline: true, ContentID: id} }
+	o, err := Read([]byte("From: alice@example.test\r\n\r\n"), "",
+		`<p>cid:text</p><img src="cid:shown"><img src="cid:a&amp;b">`,
+		[]Attachment{file("2", "shown"), file("3", "show"), file("4", "text"), file("5", "shown"), file("6", "a&b")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var inline []string
+	for _, a := range FromDraft(o, 1).Attachments {
+		if a.Inline {
+			inline = append(inline, a.Part)
+		}
+	}
+	if !slices.Equal(inline, []string{"2", "6"}) {
+		t.Errorf("inline parts %v", inline)
 	}
 }
 

@@ -114,7 +114,8 @@
     // Until the editor has loaded, the body is still what it started as.
     const html = mode === 'rich' ? (editor ? editor.html() : richStart) : '';
     // Images taken out of the body are not sent.
-    const kept = attachments.filter((a) => !(mode === 'rich' && a.inline && a.contentId && !html.includes(`cid:${a.contentId}`)));
+    const shown = mode === 'rich' ? editor?.shownImages() : undefined;
+    const kept = attachments.filter((a) => !(shown && a.inline && a.contentId && !shown.has(a.contentId)));
     const from = identity(fromId);
     return {
       ...start,
@@ -257,6 +258,11 @@
     // The line before a quote says who wrote it.
     const at = Math.max(0, quote - 1);
     return [lines.slice(0, at).join('\n').trimEnd(), sig, '', ...lines.slice(at)].join('\n');
+  }
+
+  // A file the body does not show once it has loaded is listed: it was not taken out by the person.
+  function listHidden(shown: Set<string>): void {
+    attachments = attachments.map((a) => (a.inline && !(a.contentId && shown.has(a.contentId)) ? { ...a, inline: false } : a));
   }
 
   function switchMode(): void {
@@ -408,6 +414,7 @@
             content={richStart}
             label={strings.compose.body}
             {images}
+            onReady={listHidden}
             onChange={changed}
             onImages={(files) => attach(files, true)}
             onFiles={(files) => void attach(files)}

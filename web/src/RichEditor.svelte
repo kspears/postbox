@@ -42,13 +42,15 @@
     label: string;
     // Where each image part shows from, by Content-ID.
     images: Map<string, string>;
+    // The body has loaded, showing the images with these Content-IDs.
+    onReady?: (shown: Set<string>) => void;
     onChange: () => void;
     // Images dropped or pasted into the body; the answer is those accepted, to place inline.
     onImages: (files: File[]) => Promise<{ contentId: string; url: string }[]>;
     // Other files dropped into the body, to attach.
     onFiles: (files: File[]) => void;
   }
-  const { content, label, images, onChange, onImages, onFiles }: Props = $props();
+  const { content, label, images, onReady, onChange, onImages, onFiles }: Props = $props();
 
   let element = $state<HTMLDivElement>();
   let editor = $state<Editor>();
@@ -78,6 +80,16 @@
       img.removeAttribute('data-cid');
     }
     return t.innerHTML;
+  }
+
+  /** The Content-IDs of the images the body shows, or nothing until it has loaded. */
+  export function shownImages(): Set<string> | undefined {
+    if (!editor) return undefined;
+    const ids = new Set<string>();
+    editor.state.doc.descendants((node) => {
+      if (node.attrs.cid) ids.add(node.attrs.cid);
+    });
+    return ids;
   }
 
   /** Replaces the signature with signature (HTML), or adds it below the person's own words
@@ -154,6 +166,7 @@
       onTransaction: () => tick++,
     }));
     editor = e;
+    untrack(() => onReady?.(shownImages()!));
     return () => e.destroy();
   });
 

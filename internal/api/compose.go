@@ -72,7 +72,7 @@ func (a *apiHandler) composer(w http.ResponseWriter, r *http.Request, s *session
 	if mode == "new" {
 		view.Draft = compose.NewDraft(people(ids)[0])
 	} else {
-		var src *mail.Original
+		var src *mail.FetchedOriginal
 		if !a.withMessage(w, r, s, func(c *mail.Conn) error {
 			if mode == "draft" && folder == "" {
 				var err error
@@ -91,7 +91,7 @@ func (a *apiHandler) composer(w http.ResponseWriter, r *http.Request, s *session
 				}
 			}
 			var err error
-			src, err = c.Original(folder, uid, mode == "draft" || compose.CarriesFiles(mode))
+			src, err = c.FetchOriginal(folder, uid, mode == "draft" || compose.CarriesFiles(mode))
 			return err
 		}, func() error {
 			var err error
@@ -107,8 +107,12 @@ func (a *apiHandler) composer(w http.ResponseWriter, r *http.Request, s *session
 
 var errDraftSending = errors.New("the draft is being sent")
 
-// opened is the draft a composer opens with for src, a saved draft or the message answered.
-func opened(src *mail.Original, mode, folder string, uid uint32, ids []store.Identity) (*compose.Draft, error) {
+// opened is the draft a composer opens with for fetched, a saved draft or the message answered.
+func opened(fetched *mail.FetchedOriginal, mode, folder string, uid uint32, ids []store.Identity) (*compose.Draft, error) {
+	src, err := fetched.Read()
+	if err != nil {
+		return nil, err
+	}
 	var files []compose.Attachment
 	for _, f := range src.Files {
 		files = append(files, compose.Attachment{

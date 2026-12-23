@@ -10,6 +10,8 @@ import (
 	_ "github.com/emersion/go-message/charset"
 	gomail "github.com/emersion/go-message/mail"
 	"github.com/emersion/go-message/textproto"
+	nethtml "golang.org/x/net/html"
+	"golang.org/x/net/html/atom"
 
 	"github.com/kspears/postbox/internal/render"
 )
@@ -113,7 +115,33 @@ func FromDraft(o *Original, uid uint32) *Draft {
 	if body := innerBody(o.HTML); body != "" && body != TextToHTML(o.Text) {
 		d.HTML = render.Composed(body)
 	}
+	// The composer does not list an image the body shows, and leaves it out once the body does not
+	// show it. Any other file with a Content-ID has to be listed, or it would be lost unseen.
+	shown := imageIDs(d.HTML)
+	for i := range d.Attachments {
+		a := &d.Attachments[i]
+		if a.Inline && !shown[a.ContentID] {
+			a.Inline, a.ContentID = false, ""
+		}
+		delete(shown, a.ContentID) // a second file with the same one is not what the body shows
+	}
 	return d
+}
+
+// imageIDs are the Content-IDs of the images doc shows.
+func imageIDs(doc string) map[string]bool {
+	ids := map[string]bool{}
+	z := nethtml.NewTokenizer(strings.NewReader(doc))
+	for z.Next() != nethtml.ErrorToken {
+		if t := z.Token(); t.DataAtom == atom.Img {
+			for _, a := range t.Attr {
+				if id, ok := strings.CutPrefix(a.Val, "cid:"); ok && a.Key == "src" {
+					ids[id] = true
+				}
+			}
+		}
+	}
+	return ids
 }
 
 // innerBody is what is between <body> and </body>, or the whole when there is no body element.

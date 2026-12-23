@@ -12,8 +12,10 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/emersion/go-imap/v2"
+	"github.com/emersion/go-imap/v2/imapclient"
 	"github.com/emersion/go-message/charset"
 
 	"github.com/kspears/postbox/internal/render"
@@ -443,6 +445,18 @@ func decodeText(raw []byte, part *imap.BodyStructureSinglePart) (string, bool) {
 	return strings.ToValidUTF8(string(text), "�"), err != nil
 }
 
+// cutText is the start of s, limit bytes at most and ending with a whole character, and whether
+// anything was cut.
+func cutText(s string, limit int) (string, bool) {
+	if len(s) <= limit {
+		return s, false
+	}
+	for limit > 0 && !utf8.RuneStart(s[limit]) {
+		limit--
+	}
+	return s[:limit], true
+}
+
 // decoder undoes a part's Content-Transfer-Encoding.
 func decoder(r io.Reader, encoding string) io.Reader {
 	switch strings.ToLower(encoding) {
@@ -522,11 +536,25 @@ func (c *Conn) Attachment(folder string, uid imap.UID, part string, start func(A
 	if found == nil {
 		return ErrNotFound
 	}
-	return c.stream(uid, &imap.FetchItemBodySection{Part: found.path, Peek: true}, func(r io.Reader) error {
-		start(att)
-		_, err := io.Copy(w, decoder(r, found.part.Encoding))
-		return err
-	})
+
+	section := &imap.FetchItemBodySection{Part: found.path, Peek: true}
+	cmd := c.Fetch(imap.UIDSetNum(uid), &imap.FetchOptions{UID: true, BodySection: []*imap.FetchItemBodySection{section}})
+	defer cmd.Close()
+	msg := cmd.Next()
+	if msg == nil {
+		return cmp.Or(cmd.Close(), ErrNotFound)
+	}
+	for item := msg.Next(); item != nil; item = msg.Next() {
+		// Without content the server has no such part, which is not an empty file.
+		if data, ok := item.(imapclient.FetchItemDataBodySection); ok && data.Literal != nil {
+			start(att)
+			if _, err := io.Copy(w, decoder(data.Literal, found.part.Encoding)); err != nil {
+				return err
+			}
+			return cmd.Close()
+		}
+	}
+	return ErrNotFound
 }
 
 // MarkRead sets \Seen on uids in folder.

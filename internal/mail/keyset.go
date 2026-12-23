@@ -9,7 +9,6 @@ import (
 	"net/textproto"
 	"slices"
 	"time"
-	"unicode/utf8"
 
 	"github.com/emersion/go-imap/v2"
 )
@@ -387,13 +386,8 @@ func (c *Conn) BodySource(folder string, uid imap.UID, limit int, header ...stri
 	var damaged bool
 	src.Text, damaged = decodeText(raw, l.bodyPart)
 	src.Damaged = damaged && !src.Truncated
-	if len(src.Text) > limit { // a charset can grow when decoded to UTF-8
-		cut := limit
-		for cut > 0 && !utf8.RuneStart(src.Text[cut]) {
-			cut--
-		}
-		src.Text, src.Truncated = src.Text[:cut], true
-	}
+	text, cut := cutText(src.Text, limit) // a charset can grow when decoded to UTF-8
+	src.Text, src.Truncated = text, src.Truncated || cut
 	src.HTML = isHTML(l.bodyPart, src.Text)
 	return src, nil
 }

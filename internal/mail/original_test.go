@@ -1,12 +1,14 @@
 package mail
 
 import (
+	"bytes"
 	"errors"
 	"io"
 	"runtime"
 	"strings"
 	"testing"
 	"testing/iotest"
+	"unicode/utf8"
 
 	"github.com/emersion/go-imap/v2"
 )
@@ -50,6 +52,7 @@ func TestOriginalParts(t *testing.T) {
 		"text, then HTML":            {multi("mixed", text, html), "1", "", "2 attachment text/html"},
 		"versions with an image":     {multi("alternative", text, multi("related", html, single("image", "png", withID("x"), sized(3)))), "1", "2.1", "2.2 attachment image/png ~x"},
 		"versions with named texts":  {multi("mixed", multi("alternative", text, multi("mixed", namedHTML, html)), namedText), "1.1", "1.2.2", "1.2.1 page.html text/html, 2 note.txt text/plain"},
+		"a version with a footer":    {multi("alternative", namedText, multi("mixed", html, text)), "1", "2.1", "2.2 attachment text/plain"},
 		"versions apart":             {multi("mixed", multi("alternative", text), multi("alternative", html)), "1.1", "", "2.1 attachment text/html"},
 		"an empty named text":        {multi("mixed", text, emptyNamed), "1", "", "2 empty.txt text/plain"},
 		"a calendar":                 {multi("alternative", text, single("text", "calendar", sized(3))), "1", "", "2 attachment text/calendar"},
@@ -58,7 +61,11 @@ func TestOriginalParts(t *testing.T) {
 		"nested":                     {multi("mixed", multi("alternative", text, html), multi("mixed", named("image", "gif", "g.gif", 1))), "1.1", "1.2", "2.1 g.gif image/gif"},
 		"no structure":               {nil, "", "", ""},
 	} {
-		o, gotText, gotHTML := originalParts(tt.bs)
+		_, gotText, gotHTML := originalParts(tt.bs)
+		o, err := (&FetchedOriginal{structure: tt.bs}).Read()
+		if err != nil {
+			t.Fatal(name, err)
+		}
 		number := func(p *partAt) string {
 			if p == nil {
 				return ""
@@ -76,6 +83,19 @@ func TestOriginalParts(t *testing.T) {
 		if number(gotText) != tt.text || number(gotHTML) != tt.html || strings.Join(files, ", ") != tt.files {
 			t.Errorf("%s: text %q, html %q, files %q", name, number(gotText), number(gotHTML), strings.Join(files, ", "))
 		}
+	}
+}
+
+// A text that grows past the limit when its charset is decoded is cut, and is a file as well.
+func TestReadBoundsDecodedText(t *testing.T) {
+	p := single("text", "plain", sized(maxOriginalText))
+	p.Params = map[string]string{"charset": "iso-8859-1"}
+	o, err := (&FetchedOriginal{structure: p, text: bytes.Repeat([]byte{0xe9}, maxOriginalText)}).Read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(o.Text) != maxOriginalText || !utf8.ValidString(o.Text) || len(o.Files) != 1 {
+		t.Errorf("%d bytes of text, files %v", len(o.Text), o.Files)
 	}
 }
 
@@ -141,6 +161,7 @@ func TestFits(t *testing.T) {
 		"an encoding":                    {top + "Content-Type: application/pdf\r\nContent-Transfer-Encoding: Base64\r\n\r\nSGVs\r\nbG8=\r\n", single("application", "pdf", sized(12), withEncoding("base64"))},
 		"a type that is none":            {top + "Content-Type: text\r\n\r\nHi", bytesLong(2)},
 		"the last level's multipart":     {top + mixed + "--b\r\nContent-Type: multipart/mixed; boundary=q\r\n\r\n--q--\r\n--b--\r\n", boundary("b", single("application", "octet-stream", sized(5)))},
+		"boundary= in the boundary":      {top + "Content-Type: multipart/mixed; boundary=\"boundary=1\"\r\n\r\n--boundary=1\r\n\r\nHi\r\n--boundary=1--\r\n", boundary("boundary=1", bytesLong(2))},
 		"a long line":                    {top + mixed + "--b\r\n\r\n" + strings.Repeat("x", 100_000) + "\r\n--b--", boundary("b", bytesLong(100_000))},
 	} {
 		if err := fits(strings.NewReader(tt.raw), tt.bs); err != nil {
