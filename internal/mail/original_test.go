@@ -6,6 +6,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"testing/iotest"
 
 	"github.com/emersion/go-imap/v2"
 )
@@ -167,16 +168,12 @@ func TestFitsReportsReadErrors(t *testing.T) {
 	broken := errors.New("broken")
 	raw := top + mixed + "--b\r\n\r\nHi\r\n--b--\r\n"
 	for n := range len(raw) {
-		r := io.MultiReader(strings.NewReader(raw[:n]), failing{broken})
+		r := io.MultiReader(strings.NewReader(raw[:n]), iotest.ErrReader(broken))
 		if err := fits(r, boundary("b", bytesLong(2))); !errors.Is(err, broken) {
 			t.Fatalf("cut after %q: %v", raw[:n], err)
 		}
 	}
 }
-
-type failing struct{ err error }
-
-func (f failing) Read([]byte) (int, error) { return 0, f.err }
 
 // A message is not held in memory, however large, long its lines or many its parts.
 func TestFitsMemory(t *testing.T) {

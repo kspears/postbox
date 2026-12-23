@@ -60,17 +60,13 @@ func fieldsOnly(header []byte) []byte {
 	return append(out, "\r\n"...)
 }
 
-// ParseHeader reads a message's header alone, as a reply needs it: everything Parse gives but
-// the text and attachments.
+// ParseHeader reads a message's header alone: an Original without text, HTML or attachments.
 func ParseHeader(header []byte) (*Original, error) {
-	h, err := textproto.ReadHeader(bufio.NewReader(bytes.NewReader(header)))
+	fields, err := textproto.ReadHeader(bufio.NewReader(bytes.NewReader(header)))
 	if err != nil {
 		return nil, err
 	}
-	return fromHeader(gomail.Header{Header: message.Header{Header: h}}), nil
-}
-
-func fromHeader(h gomail.Header) *Original {
+	h := gomail.Header{Header: message.Header{Header: fields}}
 	o := &Original{
 		From:    people(h, "From"),
 		ReplyTo: people(h, "Reply-To"),
@@ -88,7 +84,7 @@ func fromHeader(h gomail.Header) *Original {
 	if len(o.References) == 0 && o.InReplyTo != "" {
 		o.References = []string{o.InReplyTo}
 	}
-	return o
+	return o, nil
 }
 
 func people(h gomail.Header, key string) []Person {

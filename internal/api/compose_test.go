@@ -20,6 +20,7 @@ func serveMessage(t *testing.T, deps *Deps, raw, structure, text string) {
 	t.Helper()
 	header, _, _ := strings.Cut(raw, "\r\n\r\n")
 	header += "\r\n\r\n"
+	header = header[:min(len(header), 1<<20)]
 	addr := mailtest.Listen(t, "* OK ready\r\n", func(tag, verb, line string) (string, bool) {
 		answer := func(items string) (string, bool) {
 			return "* 1 FETCH (UID 7 " + items + ")\r\n" + tag + " OK done\r\n", false
@@ -32,7 +33,7 @@ func serveMessage(t *testing.T, deps *Deps, raw, structure, text string) {
 		case strings.Contains(line, "BODYSTRUCTURE"):
 			return answer("BODYSTRUCTURE " + structure)
 		case strings.Contains(line, "BODY.PEEK[HEADER]"):
-			return answer(fmt.Sprintf("BODY[HEADER] {%d}\r\n%s BODY[1]<0> {%d}\r\n%s", len(header), header, len(text), text))
+			return answer(fmt.Sprintf("BODY[HEADER]<0> {%d}\r\n%s BODY[1]<0> {%d}\r\n%s", len(header), header, len(text), text))
 		case strings.Contains(line, "BODY.PEEK[]"):
 			return answer(fmt.Sprintf("BODY[] {%d}\r\n%s", len(raw), raw))
 		}
@@ -106,6 +107,27 @@ func TestComposerListsTheServersParts(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A header of any length costs no more than its first megabyte: a reply works from that, and a
+// forward or a draft, which could lose recipients, is refused.
+func TestComposerBoundsTheHeader(t *testing.T) {
+	deps := newDeps(t)
+	raw := "From: Bob <bob@example.test>\r\nSubject: Plans\r\n" + strings.Repeat("X-A: b\r\n", 200_000) + "\r\nHello"
+	serveMessage(t, &deps, raw, `("text" "plain" NIL NIL NIL "7bit" 5 1 NIL NIL NIL NIL)`, "Hello")
+	cookie, _, err := deps.Sessions.Create(t.Context(), "a@example.test", sessionPassword, session.Password, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for mode, want := range map[string]int{"reply": 200, "forward": 422, "draft": 422} {
+		r := httptest.NewRequest("GET", "/api/compose?mode="+mode+"&folder=INBOX&uid=7", nil)
+		r.AddCookie(cookie)
+		w := httptest.NewRecorder()
+		NewHandler(dist, deps).ServeHTTP(w, r)
+		if w.Code != want || want == 200 && !strings.Contains(w.Body.String(), "Re: Plans") {
+			t.Errorf("%s: %d %.200s", mode, w.Code, w.Body)
+		}
 	}
 }
 

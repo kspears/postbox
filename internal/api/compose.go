@@ -91,8 +91,7 @@ func (a *apiHandler) composer(w http.ResponseWriter, r *http.Request, s *session
 				}
 			}
 			var err error
-			// A reply carries no files.
-			src, err = c.Original(folder, uid, mode == "draft" || mode == compose.ModeForward)
+			src, err = c.Original(folder, uid, mode == "draft" || compose.CarriesFiles(mode))
 			return err
 		}, func() error {
 			var err error

@@ -2,6 +2,7 @@ package mail
 
 import (
 	"bytes"
+	"cmp"
 	"io"
 	"slices"
 	"strings"
@@ -32,7 +33,8 @@ type OriginalFile struct {
 const maxOriginalText = 8 << 20
 
 // Original reads message uid in folder. With whole, for a copy that must hold every file, it
-// reports ErrUnclear when the server's structure does not account for all of the message.
+// reports ErrUnclear when the server's structure does not account for all of the message. Of a
+// header over 1 MiB, a reply gets the start.
 func (c *Conn) Original(folder string, uid imap.UID, whole bool) (*Original, error) {
 	bs, err := c.structure(folder, uid)
 	if err != nil {
@@ -40,7 +42,7 @@ func (c *Conn) Original(folder string, uid imap.UID, whole bool) (*Original, err
 	}
 	o, text, html := originalParts(bs)
 
-	header := &imap.FetchItemBodySection{Specifier: imap.PartSpecifierHeader, Peek: true}
+	header := &imap.FetchItemBodySection{Specifier: imap.PartSpecifierHeader, Peek: true, Partial: &imap.SectionPartial{Size: maxFilteredHeader}}
 	sections := []*imap.FetchItemBodySection{header}
 	for _, p := range []*partAt{text, html} {
 		if p != nil {
@@ -55,13 +57,19 @@ func (c *Conn) Original(folder string, uid imap.UID, whole bool) (*Original, err
 		return nil, ErrNotFound
 	}
 	o.Header = bufs[0].FindBodySection(header)
+	if len(o.Header) == maxFilteredHeader {
+		if whole {
+			return nil, ErrUnclear // the recipients of a draft may be in what is cut off
+		}
+		o.Header = o.Header[:bytes.LastIndexByte(o.Header, '\n')+1]
+	}
 	read := func(p *partAt) string {
 		if p == nil {
 			return ""
 		}
 		raw := bufs[0].FindBodySection(section(p.path, maxOriginalText))
 		s, fault := decodeText(raw, p.part)
-		if fault && whole && anyContentField.Match(raw) {
+		if fault && whole && holdsContentField(raw) {
 			err = ErrUnclear // what the text leaves out from the fault on may be a file
 		}
 		return strings.ReplaceAll(s, "\r\n", "\n")
@@ -92,30 +100,26 @@ func originalParts(bs imap.BodyStructure) (o *Original, text, html *partAt) {
 			return true
 		}
 		p := &partAt{path: slices.Clone(path), part: single}
-		mediaType, name := strings.ToLower(single.MediaType()), single.Filename()
-		if single.MessageRFC822 == nil && !isAttachment(single) && (name == "" || strings.HasPrefix(mediaType, "text/")) {
-			var body **partAt
-			switch mediaType {
-			case "text/plain":
-				body = &text
-			case "text/html":
-				body = &html
-			}
-			if body != nil && *body == nil {
-				if single.Size == 0 {
-					return true // a later one may hold the text
-				}
-				*body = p
-				if int64(single.Size) <= maxOriginalText {
-					return true
-				}
-				// Longer than is read, so it is a file, too: nothing of it is lost.
-			}
+		a := attachmentOf(*p, "attachment")
+		var body **partAt
+		switch {
+		case isAttachment(single):
+		case a.Type == "text/plain":
+			body = &text
+		case a.Type == "text/html":
+			body = &html
 		}
-		if name == "" {
-			name = "attachment"
+		if body != nil && *body == nil {
+			if single.Size == 0 {
+				return true // a later one may hold the text
+			}
+			*body = p
+			if int64(single.Size) <= maxOriginalText {
+				return true
+			}
+			// Longer than is read, so it is a file, too: nothing of it is lost.
 		}
-		f := OriginalFile{Part: partName(path), Name: name, Type: mediaType, Size: decodedSize(single)}
+		f := OriginalFile{Part: a.Part, Name: a.Name, Type: a.Type, Size: decodedSize(single)}
 		if id := strings.Trim(single.ID, "<> "); id != "" && !isAttachment(single) {
 			f.Inline, f.ContentID = true, id
 		}
@@ -164,10 +168,7 @@ func (c *Conn) stream(uid imap.UID, section *imap.FetchItemBodySection, read fun
 	defer cmd.Close()
 	msg := cmd.Next()
 	if msg == nil {
-		if err := cmd.Close(); err != nil {
-			return err
-		}
-		return ErrNotFound
+		return cmp.Or(cmd.Close(), ErrNotFound)
 	}
 	for item := msg.Next(); item != nil; item = msg.Next() {
 		if data, ok := item.(imapclient.FetchItemDataBodySection); ok {

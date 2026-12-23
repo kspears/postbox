@@ -13,12 +13,22 @@ const (
 	ModeForward  = "forward"
 )
 
+// CarriesFiles reports whether an answer takes the original's attachments along.
+func CarriesFiles(mode string) bool { return mode == ModeForward }
+
 // Respond starts a draft answering o: a reply to its sender, a reply to everyone, or a
 // forward, with the quoted text both as plain text and as HTML for the rich-text editor.
 // identities are the person's own addresses, the login address first. The draft is from the
 // one o was sent to, or the login address; a reply to everyone leaves them all out.
 func Respond(o *Original, mode string, identities []Person) *Draft {
 	d := NewDraft(addressedTo(o, identities))
+	if CarriesFiles(mode) {
+		for _, a := range o.Attachments {
+			// The quote is the original's text, so images it showed in its body travel as files.
+			a.Inline, a.ContentID = false, ""
+			d.Attachments = append(d.Attachments, a)
+		}
+	}
 	if mode == ModeForward {
 		d.Subject = prefixed("Fwd:", o.Subject)
 		header := []string{
@@ -33,11 +43,6 @@ func Respond(o *Original, mode string, identities []Person) *Draft {
 		}
 		d.Text = "\n\n" + strings.Join(header, "\n") + "\n\n" + o.Text
 		d.HTML = "<p></p><p>" + strings.Join(escapeAll(header), "<br>") + "</p>" + TextToHTML(o.Text)
-		// The quote is the original's text, so images it showed in its body travel as files.
-		for _, a := range o.Attachments {
-			a.Inline, a.ContentID = false, ""
-			d.Attachments = append(d.Attachments, a)
-		}
 		return d
 	}
 

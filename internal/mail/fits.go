@@ -3,6 +3,7 @@ package mail
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"errors"
 	"io"
 	"regexp"
@@ -26,19 +27,12 @@ var ErrUnclear = errors.New("the message's parts cannot be told apart with certa
 func fits(r io.Reader, bs imap.BodyStructure) error {
 	f := &fitter{lines: lineReader{r: bufio.NewReaderSize(r, 32<<10)}, body: bufio.NewReaderSize(nil, 32<<10)}
 	if !f.header(bs, true) || !f.part(bs) {
-		return cmpErr(f.lines.err, ErrUnclear)
+		return cmp.Or(f.lines.err, ErrUnclear)
 	}
 	if _, ok := f.lines.next(); ok {
 		return ErrUnclear
 	}
 	return f.lines.err
-}
-
-func cmpErr(err, otherwise error) error {
-	if err != nil {
-		return err
-	}
-	return otherwise
 }
 
 type fitter struct {
@@ -109,12 +103,15 @@ func (f *fitter) multi(p *imap.BodyStructureMultiPart) bool {
 		if _, single := child.(*imap.BodyStructureSinglePart); single && !f.lines.lineEnd() {
 			return false
 		}
-		line, ok := f.lines.next()
-		last := i == len(p.Children)-1
-		if !ok && last {
-			return f.lines.err == nil // the message ends without the last line, as one cut short does
+		last, want := i == len(p.Children)-1, own
+		if last {
+			want += "--"
 		}
-		if !ok || last && !line.is(own+"--") || !last && !line.is(own) {
+		line, ok := f.lines.next()
+		if !ok {
+			return last && f.lines.err == nil // the message may end without the last line, as one cut short does
+		}
+		if !line.is(want) {
 			return false
 		}
 	}
@@ -156,10 +153,22 @@ func (f *fitter) parting(text []byte) bool {
 var (
 	headerField  = regexp.MustCompile(`^[!-9;-~]+[ \t]*:`)
 	contentField = regexp.MustCompile(`(?i)^content-[!-9;-~]*[ \t]*:`)
-	// anyContentField is contentField for any line of several.
-	anyContentField = regexp.MustCompile(`(?im)(^|\r)content-[!-9;-~]*[ \t]*:`)
-	boundaryIs      = regexp.MustCompile(`(?i)boundary[ \t]*[*0-9]*[ \t]*=`)
+	boundaryIs   = regexp.MustCompile(`(?i)boundary[ \t]*[*0-9]*[ \t]*=`)
 )
+
+// holdsContentField reports whether a line of text starts as a Content- field.
+func holdsContentField(text []byte) bool {
+	lines := lineReader{r: bufio.NewReader(bytes.NewReader(text))}
+	for {
+		line, ok := lines.next()
+		if !ok || contentField.Match(line.text) {
+			return ok
+		}
+	}
+}
+
+// maxContentFields is the most Content- fields the header of a part may have.
+const maxContentFields = 32
 
 // maxContentType is the longest Content-Type of a multipart that is read.
 const maxContentType = 8 << 10
@@ -169,6 +178,7 @@ const maxContentType = 8 << 10
 // more header and gives it to no one. A Content- field given twice, or a multipart's boundary
 // given twice, could be read either way.
 func (f *fitter) header(bs imap.BodyStructure, top bool) bool {
+	_, multi := bs.(*imap.BodyStructureMultiPart)
 	seen := map[string]bool{}
 	var contentType []byte
 	inType := false
@@ -176,7 +186,6 @@ func (f *fitter) header(bs imap.BodyStructure, top bool) bool {
 		line, ok := f.lines.next()
 		if !ok {
 			// A message may be a header alone.
-			_, multi := bs.(*imap.BodyStructureMultiPart)
 			return top && !multi && f.lines.err == nil
 		}
 		if line.bareCR {
@@ -184,7 +193,6 @@ func (f *fitter) header(bs imap.BodyStructure, top bool) bool {
 		}
 		switch {
 		case len(line.text) == 0:
-			_, multi := bs.(*imap.BodyStructureMultiPart)
 			return !multi || len(contentType) <= maxContentType && len(boundaryIs.FindAllIndex(contentType, 2)) == 1
 		case line.text[0] == ' ' || line.text[0] == '\t':
 			if first {
@@ -201,7 +209,7 @@ func (f *fitter) header(bs imap.BodyStructure, top bool) bool {
 			inType = key == "content-type"
 			if strings.HasPrefix(key, "content-") {
 				// With a space before the colon, some readers end the header there.
-				if seen[key] || strings.ContainsAny(key, " \t") {
+				if seen[key] || len(seen) == maxContentFields || strings.ContainsAny(key, " \t") {
 					return false
 				}
 				seen[key] = true
