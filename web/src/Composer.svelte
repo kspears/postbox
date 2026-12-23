@@ -213,6 +213,7 @@
     clearTimeout(timer);
     dirty = false;
     await running;
+    dirty = false; // a save that failed meanwhile is not to be tried again
     if (uid) await discardDraft(uid);
     onClose();
   }
