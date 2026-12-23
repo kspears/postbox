@@ -161,6 +161,7 @@ func TestFits(t *testing.T) {
 		"a type that is none":            {top + "Content-Type: text\r\n\r\nHi", single("text", "", sized(2))},
 		"the last level's multipart":     {top + mixed + "--b\r\nContent-Type: multipart/mixed; boundary=q\r\n\r\n--q--\r\n--b--\r\n", boundary("b", single("application", "octet-stream", sized(5)))},
 		"a boundary in sections":         {top + "Content-Type: multipart/mixed; boundary*0=b; boundary*1=cd\r\n\r\n--bcd\r\n\r\nHi\r\n--bcd--\r\n", boundary("bcd", bytesLong(2))},
+		"a type the server cannot read":  {top + "Content-Type: application/pdf name=a.pdf\r\n\r\nHi", single("", "", sized(2))},
 		"a description twice":            {top + "Content-Description: a\r\nContent-Description: b\r\n\r\nHi", bytesLong(2)},
 		"boundary= in the boundary":      {top + "Content-Type: multipart/mixed; boundary=\"boundary=1\"\r\n\r\n--boundary=1\r\n\r\nHi\r\n--boundary=1--\r\n", boundary("boundary=1", bytesLong(2))},
 		"a long line":                    {top + mixed + "--b\r\n\r\n" + strings.Repeat("x", 100_000) + "\r\n--b--", boundary("b", bytesLong(100_000))},
@@ -174,6 +175,7 @@ func TestFits(t *testing.T) {
 		raw string
 		bs  imap.BodyStructure
 	}{
+		"parts in a type it cannot":                  {top + "Content-Type: multipart/mixed boundary=b\r\n\r\nHi", single("", "", sized(2))},
 		"a boundary twice":                           {top + "Content-Type: multipart/mixed; boundary=b; boundary=c\r\n\r\n--b\r\n\r\nHi\r\n--b--\r\n", boundary("b", bytesLong(2))},
 		"a section of one twice":                     {top + "Content-Type: multipart/mixed; boundary*0=b; boundary*0=c\r\n\r\n--b\r\n\r\nHi\r\n--b--\r\n", boundary("b", bytesLong(2))},
 		"an encoding no one undoes":                  {top + "Content-Transfer-Encoding: x-uuencode\r\n\r\nHi", single("application", "octet-stream", sized(2), withEncoding("x-uuencode"))},
@@ -227,8 +229,7 @@ func TestFitsAllowsFaultsInText(t *testing.T) {
 	}
 }
 
-// The names of files are read from their own headers, as mail in the wild needs it; a text keeps
-// its charset.
+// The names of files are read from their own headers, as mail in the wild needs it.
 func TestReadNamesFiles(t *testing.T) {
 	header := func(fields string) string { return "--b\r\n" + fields + "\r\n\r\nHi\r\n" }
 	raw := top + mixed +
@@ -248,7 +249,7 @@ func TestReadNamesFiles(t *testing.T) {
 	for _, f := range o.Files {
 		got = append(got, f.Name+" "+f.Type)
 	}
-	want := []string{"my file.pdf application/pdf", "a.pdf", "résumé.pdf application/pdf", "n.txt text/plain; charset=iso-8859-1"}
+	want := []string{"my file.pdf application/pdf", "a.pdf", "résumé.pdf application/pdf", "n.txt text/plain"}
 	if len(got) != 4 || got[0] != want[0] || !strings.HasPrefix(got[1], want[1]) || got[2] != want[2] || got[3] != want[3] {
 		t.Errorf("files %q", got)
 	}

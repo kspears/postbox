@@ -266,7 +266,9 @@ func (f *fitter) saysWhat(fields map[string][]byte, bs imap.BodyStructure) bool 
 		listed := strings.ToLower(p.MediaType())
 		// The multipart at the last level the server goes down is listed as one file.
 		last := strings.HasPrefix(written, "multipart/") && listed == "application/octet-stream"
-		if written != "" && written != listed && !last {
+		// It lists one it cannot read as empty, so it has seen the field.
+		unread := listed == "/" && !strings.HasPrefix(written, "multipart/")
+		if written != "" && written != listed && !last && !unread {
 			return false
 		}
 		if value("content-disposition") != "" && (p.Extended == nil || p.Extended.Disposition == nil) {
