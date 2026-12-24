@@ -333,7 +333,7 @@ func TestReadCarriesASourceBesideHTML(t *testing.T) {
 				t.Errorf("%s, HTML first %v: %v", name, htmlFirst, err)
 				continue
 			}
-			if len(o.Files) != tt.files || o.HTML == "" || o.Text == "" {
+			if len(o.Files) != tt.files || o.HTML == "" || (o.Text == "") != (tt.files == 1) {
 				t.Errorf("%s, HTML first %v: %+v", name, htmlFirst, o)
 			}
 		}

@@ -233,12 +233,12 @@ test('a file the body of a draft does not show is listed and kept', async ({ pag
   const account = 'deep@example.test';
   const subject = `Unseen file ${Date.now()}`;
   const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
-  const image = `Content-Type: image/png; name=dot.png\r\nContent-ID: <dot@x>\r\nContent-Transfer-Encoding: base64\r\n\r\n${png}\r\n`;
-  const html = 'Content-Type: text/html\r\n\r\n<p>Hello cid:unseen@x</p><img src="cid:dot%40x"><p>End</p>\r\n';
+  const image = (name: string, id: string) => `Content-Type: image/png; name=${name}\r\nContent-ID: <${id}>\r\nContent-Transfer-Encoding: base64\r\n\r\n${png}\r\n`;
+  const html = 'Content-Type: text/html\r\n\r\n<p>Hello cid:unseen@x</p><img src="cid:dot%40x"><img src="cid:two%40x"><p>End</p>\r\n';
   const unseen = a.replace('\r\n\r\n', '\r\nContent-ID: <unseen@x>\r\n\r\n').replace(/Content-Disposition: [^\r]*\r\n/, '');
   await signIn(page, account, seedPassword());
   await expectInbox(page);
-  await deliver(account, subject, `--b\r\n${html}--b\r\n${image}--b\r\n${unseen}--b--`, ['MIME-Version: 1.0', 'Content-Type: multipart/related; boundary=b']);
+  await deliver(account, subject, `--b\r\n${html}--b\r\n${image('dot.png', 'dot@x')}--b\r\n${image('two.png', 'two%40x')}--b\r\n${unseen}--b--`, ['MIME-Version: 1.0', 'Content-Type: multipart/related; boundary=b']);
   await imap(account, ['SELECT INBOX', `UID COPY ${await arrived(account, 'INBOX', subject)} Drafts`]);
   const before = await arrived(account, 'Drafts', subject);
 
@@ -246,12 +246,14 @@ test('a file the body of a draft does not show is listed and kept', async ({ pag
   await page.getByRole('link', { name: subject }).click();
   const composer = page.getByRole('region', { name: subject });
   await expect(composer.getByText('a.pdf')).toBeVisible();
-  await expect(composer.getByText('dot.png')).toHaveCount(0);
+  await expect(composer.getByText(/(dot|two)\.png/)).toHaveCount(0);
   await composer.getByRole('textbox', { name: 'Message' }).press('End');
   await page.keyboard.type(' and more');
   await expect(async () => expect(await arrived(account, 'Drafts', subject)).not.toBe(before)).toPass({ timeout: 20_000 });
   const saved = await open(page, 'draft', 'Drafts', await arrived(account, 'Drafts', subject));
-  expect(names(saved.attachments).sort()).toEqual(['a.pdf', 'dot.png']);
+  expect(names(saved.attachments).sort()).toEqual(['a.pdf', 'dot.png', 'two.png']);
+  expect(saved.html).toContain('cid:dot%40x');
+  expect(saved.html).toContain('cid:two%40x');
 
   // The editor waits for the image. Changing to plain text before it has loaded keeps the body.
   let release = () => {};

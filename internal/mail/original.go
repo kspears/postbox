@@ -122,10 +122,11 @@ func (f *FetchedOriginal) Read(draft bool) (*Original, error) {
 		*t.to = strings.ReplaceAll(s, "\r\n", "\n")
 	}
 
-	// Beside HTML the plain version is not shown, and a draft that is saved again gets a new one. One
-	// that names more fields of a part than the HTML may hold a file's source, so it is a file.
+	// A plain version that names more fields of a part than the HTML beside it may hold a file's
+	// source. A draft that is saved again gets a new plain version, so this one is only a file.
 	if html != nil && text != nil && len(partField.FindAllString(o.Text, -1)) > len(partField.FindAllString(o.HTML, -1)) {
 		shown = slices.DeleteFunc(shown, func(p *imap.BodyStructureSinglePart) bool { return p == text.part })
+		o.Text = ""
 	}
 
 	var names map[*imap.BodyStructureSinglePart]string
