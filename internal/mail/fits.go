@@ -227,8 +227,10 @@ func (f *fitter) header(bs imap.BodyStructure, top bool) bool {
 					return false
 				}
 			}
-			// The fields may be below an empty line, where the server takes them for text.
-			if !top && len(fields) == 0 && contentField.Match(bytes.TrimLeft(f.lines.data, " \t\r\n")) {
+			// The fields may be below an empty line, where the server takes them for text. In a
+			// digest they are those of an attached message.
+			text, ok := bs.(*imap.BodyStructureSinglePart)
+			if !top && ok && isText(text) && len(fields) == 0 && contentField.Match(bytes.TrimLeft(f.lines.data, " \t\r\n")) {
 				return false
 			}
 			return f.saysWhat(fields, bs)

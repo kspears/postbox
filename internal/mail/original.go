@@ -112,11 +112,11 @@ func (f *FetchedOriginal) Read(draft bool) (*Original, error) {
 		if fault && whole && holdsContentField(t.raw) {
 			return nil, ErrUnclear // what the text leaves out from the fault on may be a file
 		}
-		if draft && (fault || !readable(t.raw, t.part.part)) {
-			return nil, ErrUnclear
-		}
 		s, cut := cutText(s, maxOriginalText)
 		if !cut && int64(t.part.part.Size) <= maxOriginalText && hasName(t.part) == 0 {
+			if draft && (fault || !readable(t.raw, t.part.part)) {
+				return nil, ErrUnclear
+			}
 			shown = append(shown, t.part.part)
 		}
 		*t.to = strings.ReplaceAll(s, "\r\n", "\n")
@@ -150,10 +150,10 @@ func (f *FetchedOriginal) Read(draft bool) (*Original, error) {
 	return o, nil
 }
 
-// originalParts lists the parts of a message, but for empty text, and picks its text and HTML. The first text of
-// either kind is the message itself, one without a name before one with, and a text of the other
-// kind is another version of it only within one multipart/alternative. Any other text is a file:
-// it says something the message does not.
+// originalParts lists the parts of a message, but for empty text, and picks its text and HTML. The
+// first text of either kind is the message itself, one without a name before one with, and a text
+// of the other kind is another version of it only within one multipart/alternative, and not when it
+// alone has a name. Any other text is a file: it says something the message does not.
 func originalParts(bs imap.BodyStructure) (parts []*partAt, text, html *partAt) {
 	if bs == nil {
 		return nil, nil, nil
@@ -180,7 +180,7 @@ func originalParts(bs imap.BodyStructure) (parts []*partAt, text, html *partAt) 
 		switch {
 		case body == nil:
 			body = p
-		case other == nil && !strings.EqualFold(p.part.Subtype, body.part.Subtype) && inAlternative(bs, body.path, p.path):
+		case other == nil && hasName(p) == hasName(body) && !strings.EqualFold(p.part.Subtype, body.part.Subtype) && inAlternative(bs, body.path, p.path):
 			other = p
 		}
 	}
