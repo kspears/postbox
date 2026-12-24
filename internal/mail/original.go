@@ -123,8 +123,9 @@ func (f *FetchedOriginal) Read(draft bool) (*Original, error) {
 	}
 
 	// A plain version that names more fields of a part than the HTML beside it may hold a file's
-	// source. A draft that is saved again gets a new plain version, so this one is only a file.
-	if html != nil && text != nil && len(partField.FindAllString(o.Text, -1)) > len(partField.FindAllString(o.HTML, -1)) {
+	// source. A draft that is saved again gets a new plain version, so this one is only a file. HTML
+	// that names as many defeats this; no mail reader lists such a source as a file, either.
+	if whole && html != nil && text != nil && len(partField.FindAllString(o.Text, -1)) > len(partField.FindAllString(o.HTML, -1)) {
 		shown = slices.DeleteFunc(shown, func(p *imap.BodyStructureSinglePart) bool { return p == text.part })
 		o.Text = ""
 	}

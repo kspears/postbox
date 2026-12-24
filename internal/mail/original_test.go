@@ -304,7 +304,6 @@ func TestReadTextWithAFault(t *testing.T) {
 	}
 }
 
-// However many its lines, a message is checked in a moment and without a copy of it.
 // The plain version beside HTML is not shown, so it may not hold what the HTML does not say.
 func TestReadCarriesASourceBesideHTML(t *testing.T) {
 	source := "Content-Type: application/pdf; name=a.pdf\r\nContent-Transfer-Encoding: base64\r\n\r\nUERG"
@@ -340,6 +339,7 @@ func TestReadCarriesASourceBesideHTML(t *testing.T) {
 	}
 }
 
+// However many its lines, a message is checked in a moment and without a copy of it.
 func TestFitsCost(t *testing.T) {
 	const size = 30_000_000
 	for name, line := range map[string]string{"one line": "x", "empty lines": "\n", "dashes": "-", "starts of a line": "--\n"} {
