@@ -84,7 +84,7 @@ test('a message nested 16,000 parts deep is forwarded whole', async ({ page, bas
 });
 
 type Part = { folder?: string; uid?: number; part?: string; name: string };
-type Draft = { uid?: number; messageId?: string; subject: string; text: string; to: { name: string; email: string }[]; attachments: Part[] };
+type Draft = { uid?: number; messageId?: string; subject: string; text: string; html?: string; to: { name: string; email: string }[]; attachments: Part[] };
 
 const names = (parts: Part[]) => parts.map((p) => p.name);
 
