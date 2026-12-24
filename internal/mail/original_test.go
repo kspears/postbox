@@ -164,8 +164,10 @@ func TestFits(t *testing.T) {
 		"the last level's multipart":     {top + mixed + "--b\r\nContent-Type: multipart/mixed; boundary=q\r\n\r\n--q--\r\n--b--\r\n", boundary("b", single("application", "octet-stream", sized(5)))},
 		"a boundary in sections":         {top + "Content-Type: multipart/mixed; boundary*0=b; boundary*1=cd\r\n\r\n--bcd\r\n\r\nHi\r\n--bcd--\r\n", boundary("bcd", bytesLong(2))},
 		"a type the server cannot read":  {top + "Content-Type: application/pdf name=a.pdf\r\n\r\nHi", single("", "", sized(2))},
+		"a header below an empty line":   {top + mixed + "--b\r\n\r\n" + pdf + "--b--\r\n", boundary("b", single("text", "plain", sized(uint32(len(pdf)-2))))},
 		"a digest":                       {top + mixed + "--b\r\n\r\nContent-Type: text/plain\r\n\r\nHi\r\n--b--\r\n", boundary("b", single("message", "rfc822", sized(30)))},
 		"a type twice, the same":         {top + "Content-Type: text/plain\r\nContent-Type: text/plain\r\n\r\nHi", single("text", "plain", sized(2))},
+		"a comment before the boundary":  {top + "Content-Type: multipart/mixed;(c)boundary=b\r\n\r\n--b\r\n\r\nHi\r\n--b--\r\n", boundary("b", bytesLong(2))},
 		"another parameter's boundary":   {top + "Content-Type: multipart/mixed; xboundary=c; boundary=b\r\n\r\n--b\r\n\r\nHi\r\n--b--\r\n", boundary("b", bytesLong(2))},
 		"a description twice":            {top + "Content-Description: a\r\nContent-Description: b\r\n\r\nHi", bytesLong(2)},
 		"boundary= in the boundary":      {top + "Content-Type: multipart/mixed; boundary=\"boundary=1\"\r\n\r\n--boundary=1\r\n\r\nHi\r\n--boundary=1--\r\n", boundary("boundary=1", bytesLong(2))},
@@ -181,7 +183,6 @@ func TestFits(t *testing.T) {
 		bs  imap.BodyStructure
 	}{
 		"parts in a type it cannot":                  {top + "Content-Type: multipart/mixed boundary=b\r\n\r\nHi", single("", "", sized(2))},
-		"a header below an empty line":               {top + mixed + "--b\r\n\r\n" + pdf + "--b--\r\n", boundary("b", single("text", "plain", sized(uint32(len(pdf)-2))))},
 		"a type twice":                               {top + "Content-Type: text/plain\r\nContent-Type: text/html\r\n\r\nHi", single("text", "plain", sized(2))},
 		"a boundary twice":                           {top + "Content-Type: multipart/mixed; boundary=b; boundary=c\r\n\r\n--b\r\n\r\nHi\r\n--b--\r\n", boundary("b", bytesLong(2))},
 		"a section of one twice":                     {top + "Content-Type: multipart/mixed; boundary*0=b; boundary*0=c\r\n\r\n--b\r\n\r\nHi\r\n--b--\r\n", boundary("b", bytesLong(2))},
@@ -278,6 +279,7 @@ func TestReadTextWithAFault(t *testing.T) {
 	latin, latinRaw := single("text", "plain", sized(4)), []byte(top+"\r\ncaf\xe9")
 	namedLatin, namedRaw := single("text", "plain", sized(4)), []byte(top+"Content-Type: text/plain; name=n.txt\r\n\r\ncaf\xe9")
 	namedLatin.Params["name"] = "n.txt"
+	plainUTF8, utf8Raw := single("text", "plain", sized(5)), []byte(top+"\r\na\uFFFDb")
 	for name, tt := range map[string]struct {
 		part    *imap.BodyStructureSinglePart
 		text    string
@@ -292,6 +294,7 @@ func TestReadTextWithAFault(t *testing.T) {
 		"a text cut short":    {plain, text[:5], raw, false, ErrUnclear},
 		"a text not received": {plain, "", raw, false, ErrUnclear},
 		"another charset":     {latin, "caf\xe9", latinRaw, true, ErrUnclear},
+		"its own U+FFFD":      {plainUTF8, "a\uFFFDb", utf8Raw, true, nil},
 		"a named one":         {namedLatin, "caf\xe9", namedRaw, true, nil},
 		"it in a forward":     {latin, "caf\xe9", latinRaw, false, nil},
 	} {
@@ -302,6 +305,41 @@ func TestReadTextWithAFault(t *testing.T) {
 }
 
 // However many its lines, a message is checked in a moment and without a copy of it.
+// The plain version beside HTML is not shown, so it may not hold what the HTML does not say.
+func TestReadCarriesASourceBesideHTML(t *testing.T) {
+	source := "Content-Type: application/pdf; name=a.pdf\r\nContent-Transfer-Encoding: base64\r\n\r\nUERG"
+	for name, tt := range map[string]struct {
+		plain, html string
+		files       int
+	}{
+		"another version":     {"Hi", "<p>Hi</p>", 0},
+		"a file's source":     {source, "<p>Hi</p>", 1},
+		"after another field": {"MIME-Version: 1.0\r\n" + source, "<p>Hi</p>", 1},
+		"a quoted one":        {"> " + source, "<p>Hi</p>", 1},
+		"both quote it":       {source, "<pre>" + source + "</pre>", 0},
+	} {
+		for _, htmlFirst := range []bool{false, true} {
+			plain, html := single("text", "plain", sized(uint32(len(tt.plain)))), single("text", "html", sized(uint32(len(tt.html))))
+			children, raws := []imap.BodyStructure{plain, html}, []string{"\r\n" + tt.plain, "Content-Type: text/html\r\n\r\n" + tt.html}
+			if htmlFirst {
+				slices.Reverse(children)
+				slices.Reverse(raws)
+			}
+			bs := boundary("b", children...)
+			bs.Subtype = "alternative"
+			raw := top + "Content-Type: multipart/alternative; boundary=b\r\n\r\n--b\r\n" + raws[0] + "\r\n--b\r\n" + raws[1] + "\r\n--b--\r\n"
+			o, err := (&FetchedOriginal{structure: bs, text: []byte(tt.plain), html: []byte(tt.html), message: []byte(raw)}).Read(true)
+			if err != nil {
+				t.Errorf("%s, HTML first %v: %v", name, htmlFirst, err)
+				continue
+			}
+			if len(o.Files) != tt.files || o.HTML == "" || o.Text == "" {
+				t.Errorf("%s, HTML first %v: %+v", name, htmlFirst, o)
+			}
+		}
+	}
+}
+
 func TestFitsCost(t *testing.T) {
 	const size = 30_000_000
 	for name, line := range map[string]string{"one line": "x", "empty lines": "\n", "dashes": "-", "starts of a line": "--\n"} {

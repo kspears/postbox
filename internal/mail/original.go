@@ -16,8 +16,8 @@ import (
 // from different parts.
 type Original struct {
 	Header []byte
-	Text   string // the first text/plain part that is not a file, or ""
-	HTML   string // the first text/html part that is not a file, or ""
+	Text   string // of the plain part that is the message, or a version of it
+	HTML   string // the same of the HTML part
 	Files  []OriginalFile
 }
 
@@ -122,6 +122,12 @@ func (f *FetchedOriginal) Read(draft bool) (*Original, error) {
 		*t.to = strings.ReplaceAll(s, "\r\n", "\n")
 	}
 
+	// Beside HTML the plain version is not shown, and a draft that is saved again gets a new one. One
+	// that names more fields of a part than the HTML may hold a file's source, so it is a file.
+	if html != nil && text != nil && len(partField.FindAllString(o.Text, -1)) > len(partField.FindAllString(o.HTML, -1)) {
+		shown = slices.DeleteFunc(shown, func(p *imap.BodyStructureSinglePart) bool { return p == text.part })
+	}
+
 	var names map[*imap.BodyStructureSinglePart]string
 	if whole {
 		// A text is shown up to a fault in its encoding, so only a file has to be free of them.
@@ -193,9 +199,10 @@ func originalParts(bs imap.BodyStructure) (parts []*partAt, text, html *partAt) 
 
 // readable reports whether every character of a text can be told in its charset.
 func readable(raw []byte, part *imap.BodyStructureSinglePart) bool {
-	decoded, _ := io.ReadAll(decoder(bytes.NewReader(raw), part.Encoding))
-	if utf8.Valid(decoded) && bytes.Contains(decoded, []byte("\uFFFD")) {
-		return true // it says so itself
+	switch strings.ToLower(part.Params["charset"]) {
+	case "", "us-ascii", "utf-8":
+		decoded, _ := io.ReadAll(decoder(bytes.NewReader(raw), part.Encoding))
+		return utf8.Valid(decoded)
 	}
 	s, _ := decodeText(raw, part)
 	return !strings.Contains(s, "\uFFFD")

@@ -57,12 +57,12 @@
   // Bumped on every change, so the toolbar follows the selection.
   let tick = $state(0);
 
-  /** The Content-ID a cid: address gives, which may be percent-encoded there. */
-  function contentId(address: string): string {
+  /** The Content-IDs a cid: address may mean: it as written, or percent-decoded. */
+  function contentIds(address: string): string[] {
     try {
-      return decodeURIComponent(address);
+      return [address, decodeURIComponent(address)];
     } catch {
-      return address;
+      return [address];
     }
   }
 
@@ -72,9 +72,9 @@
     for (const img of Array.from(t.content.querySelectorAll('img'))) {
       const src = img.getAttribute('src') ?? '';
       if (!src.startsWith('cid:')) continue;
-      const id = contentId(src.slice(4));
+      const id = src.slice(4);
       img.setAttribute('data-cid', id);
-      img.setAttribute('src', images.get(id) ?? '');
+      img.setAttribute('src', contentIds(id).map((i) => images.get(i)).find(Boolean) ?? '');
     }
     return t.innerHTML;
   }
@@ -96,7 +96,7 @@
     if (!editor) return undefined;
     const ids: string[] = [];
     editor.state.doc.descendants((node) => {
-      if (node.attrs.cid) ids.push(node.attrs.cid);
+      if (node.attrs.cid) ids.push(...contentIds(node.attrs.cid));
     });
     return ids;
   }

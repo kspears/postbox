@@ -171,9 +171,10 @@ func (f *fitter) parting(text []byte) bool {
 var (
 	headerField  = regexp.MustCompile(`^[!-9;-~]+[ \t]*:`)
 	contentField = regexp.MustCompile(`(?i)^content-[!-9;-~]*[ \t]*:`)
+	partField    = regexp.MustCompile(`(?i)content-(?:type|disposition|transfer-encoding)[ \t]*:`)
 	mediaTypeIs  = regexp.MustCompile(`^[^\s/;()"]+/[^\s/;()"]+`)
 	quotedIs     = regexp.MustCompile(`"(?:[^"\\]|\\.)*"|\([^()]*\)`) // or a comment
-	boundaryIs   = regexp.MustCompile(`(?i)(?:^|[;\s])boundary[ \t]*(?:\*([0-9]*)\*?)?[ \t]*=`)
+	boundaryIs   = regexp.MustCompile(`(?i)(?:^|[;\s"])boundary[ \t]*(?:\*([0-9]*)\*?)?[ \t]*=`)
 )
 
 // holdsContentField reports whether a line of text starts as a Content- field.
@@ -201,7 +202,7 @@ const (
 // header reads the header of the message or of a part, with the empty line after it. Each line
 // must be a field or the rest of one: with the empty line missing, the server takes the body for
 // more header and gives it to no one. A field that says what the part is could, given twice
-// with different values, be read either way.
+// with different values, be read either way; more than two are not looked into.
 func (f *fitter) header(bs imap.BodyStructure, top bool) bool {
 	fields := map[string][]byte{} // those of partFields
 	again := map[string][]byte{}  // those given a second time
@@ -226,12 +227,6 @@ func (f *fitter) header(bs imap.BodyStructure, top bool) bool {
 				if !bytes.Equal(value, fields[key]) || len(value) == maxContentValue {
 					return false
 				}
-			}
-			// The fields may be below an empty line, where the server takes them for text. In a
-			// digest they are those of an attached message.
-			text, ok := bs.(*imap.BodyStructureSinglePart)
-			if !top && ok && isText(text) && len(fields) == 0 && contentField.Match(bytes.TrimLeft(f.lines.data, " \t\r\n")) {
-				return false
 			}
 			return f.saysWhat(fields, bs)
 		case text[0] == ' ' || text[0] == '\t':
