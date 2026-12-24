@@ -43,7 +43,7 @@
     // Where each image part shows from, by Content-ID.
     images: Map<string, string>;
     // The body has loaded, showing the images with these Content-IDs.
-    onReady?: (shown: Set<string>) => void;
+    onReady?: (shown: string[]) => void;
     onChange: () => void;
     // Images dropped or pasted into the body; the answer is those accepted, to place inline.
     onImages: (files: File[]) => Promise<{ contentId: string; url: string }[]>;
@@ -83,11 +83,11 @@
   }
 
   /** The Content-IDs of the images the body shows, or nothing until it has loaded. */
-  export function shownImages(): Set<string> | undefined {
+  export function shownImages(): string[] | undefined {
     if (!editor) return undefined;
-    const ids = new Set<string>();
+    const ids: string[] = [];
     editor.state.doc.descendants((node) => {
-      if (node.attrs.cid) ids.add(node.attrs.cid);
+      if (node.attrs.cid) ids.push(node.attrs.cid);
     });
     return ids;
   }

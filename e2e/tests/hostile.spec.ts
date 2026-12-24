@@ -252,6 +252,19 @@ test('a file the body of a draft does not show is listed and kept', async ({ pag
   await expect(async () => expect(await arrived(account, 'Drafts', subject)).not.toBe(before)).toPass({ timeout: 20_000 });
   const saved = await open(page, 'draft', 'Drafts', await arrived(account, 'Drafts', subject));
   expect(names(saved.attachments).sort()).toEqual(['a.pdf', 'dot.png']);
+
+  // The editor waits for the image. Changing to plain text before it has loaded keeps the body.
+  let release = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  await page.route('**/api/attachment?**', async (route) => {
+    await held;
+    await route.continue();
+  });
+  await page.reload();
+  await page.getByRole('link', { name: subject }).click();
+  await composer.getByRole('button', { name: 'Plain text' }).click();
+  await expect(composer.getByRole('textbox', { name: 'Message' })).toHaveValue(/Hello cid:unseen@x/);
+  release();
 });
 
 // Text beside the message was lost: a saved draft kept one of the two, a forward quoted the other.

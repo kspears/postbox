@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/emersion/go-imap/v2"
+	"github.com/emersion/go-message/charset"
 )
 
 // ErrUnclear means a message is not put together the way the server's structure of it says, so a
@@ -304,7 +305,12 @@ func oneBoundary(contentType string) bool {
 func writtenName(fields map[string][]byte) string {
 	_, disposition, _ := mime.ParseMediaType(string(fields["content-disposition"]))
 	_, contentType, _ := mime.ParseMediaType(string(fields["content-type"]))
-	return cmp.Or(disposition["filename"], contentType["name"])
+	name := cmp.Or(disposition["filename"], contentType["name"])
+	words := mime.WordDecoder{CharsetReader: charset.Reader}
+	if decoded, err := words.DecodeHeader(name); err == nil {
+		return decoded
+	}
+	return name
 }
 
 // line is one line without its end. A long one is given by its start, maxLine bytes.

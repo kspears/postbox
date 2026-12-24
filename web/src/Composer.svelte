@@ -115,7 +115,7 @@
     const html = mode === 'rich' ? (editor ? editor.html() : richStart) : '';
     // Images taken out of the body are not sent.
     const shown = mode === 'rich' ? editor?.shownImages() : undefined;
-    const kept = attachments.filter((a) => !(shown && a.inline && a.contentId && !shown.has(a.contentId)));
+    const kept = attachments.filter((a) => !(shown && a.inline && a.contentId && !shown.includes(a.contentId)));
     const from = identity(fromId);
     return {
       ...start,
@@ -261,13 +261,14 @@
   }
 
   // A file the body does not show once it has loaded is listed: it was not taken out by the person.
-  function listHidden(shown: Set<string>): void {
-    attachments = attachments.map((a) => (a.inline && !(a.contentId && shown.has(a.contentId)) ? { ...a, inline: false } : a));
+  function listHidden(shown: string[]): void {
+    attachments = attachments.map((a) => (a.inline && !(a.contentId && shown.includes(a.contentId)) ? { ...a, inline: false } : a));
   }
 
   function switchMode(): void {
     if (mode === 'rich') {
-      text = htmlToText(editor?.html() ?? '');
+      // Until the editor has loaded, the body is still what it started as.
+      text = htmlToText(editor ? editor.html() : richStart);
       // Plain text cannot show images; they stay with the message as attachments.
       attachments = attachments.map((a) => (a.inline ? { ...a, inline: false } : a));
       mode = 'plain';

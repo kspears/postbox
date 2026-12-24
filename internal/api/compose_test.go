@@ -135,12 +135,12 @@ func TestComposerBoundsTheHeader(t *testing.T) {
 	}
 }
 
-// Text the composer shows up to a fault is refused when a file could be in what is left out, and
-// only then: a mailing list's footer after base64 text is no reason to refuse.
+// A forward shows text up to a fault, as a mailing list's footer after base64 text, unless a file
+// could be in what is left out. A draft saved again would lose either.
 func TestComposerRefusesTextHidingAFile(t *testing.T) {
 	for name, tt := range map[string]struct {
-		after string
-		want  int
+		after   string
+		forward int
 	}{
 		"a footer": {"-- \r\nThe list\r\n", 200},
 		"a file":   {"--B\r\nContent-Type: application/pdf; name=a.pdf\r\nContent-Transfer-Encoding: base64\r\n\r\nSGVsbG8=\r\n", 422},
@@ -154,7 +154,7 @@ func TestComposerRefusesTextHidingAFile(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			for mode, want := range map[string]int{"reply": 200, "forward": tt.want, "draft": tt.want} {
+			for mode, want := range map[string]int{"reply": 200, "forward": tt.forward, "draft": 422} {
 				r := httptest.NewRequest("GET", "/api/compose?mode="+mode+"&folder=INBOX&uid=7", nil)
 				r.AddCookie(cookie)
 				w := httptest.NewRecorder()
@@ -167,7 +167,6 @@ func TestComposerRefusesTextHidingAFile(t *testing.T) {
 	}
 }
 
-// An attachment that names no part is not a file that can be saved or sent.
 // A part the server gives no content for is not saved as an empty file.
 func TestMissingPartIsNotSaved(t *testing.T) {
 	deps := newDeps(t)
@@ -186,6 +185,7 @@ func TestMissingPartIsNotSaved(t *testing.T) {
 	}
 }
 
+// An attachment that names no part is not a file that can be saved or sent.
 func TestAttachmentWithoutPartIsRefused(t *testing.T) {
 	deps := newDeps(t)
 	cookie, _, err := deps.Sessions.Create(t.Context(), "a@example.test", sessionPassword, session.Password, false)

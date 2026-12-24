@@ -109,7 +109,7 @@ var errDraftSending = errors.New("the draft is being sent")
 
 // opened is the draft a composer opens with for fetched, a saved draft or the message answered.
 func opened(fetched *mail.FetchedOriginal, mode, folder string, uid uint32, ids []store.Identity) (*compose.Draft, error) {
-	src, err := fetched.Read()
+	src, err := fetched.Read(mode == "draft")
 	if err != nil {
 		return nil, err
 	}

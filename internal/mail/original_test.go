@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -61,7 +62,7 @@ func TestOriginalParts(t *testing.T) {
 		"no structure":               {nil, "", "", ""},
 	} {
 		_, gotText, gotHTML := originalParts(tt.bs)
-		o, err := (&FetchedOriginal{structure: tt.bs}).Read()
+		o, err := (&FetchedOriginal{structure: tt.bs}).Read(false)
 		if err != nil {
 			t.Fatal(name, err)
 		}
@@ -89,7 +90,7 @@ func TestOriginalParts(t *testing.T) {
 func TestReadBoundsDecodedText(t *testing.T) {
 	p := single("text", "plain", sized(maxOriginalText))
 	p.Params = map[string]string{"charset": "iso-8859-1"}
-	o, err := (&FetchedOriginal{structure: p, text: bytes.Repeat([]byte{0xe9}, maxOriginalText)}).Read()
+	o, err := (&FetchedOriginal{structure: p, text: bytes.Repeat([]byte{0xe9}, maxOriginalText)}).Read(false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -236,12 +237,16 @@ func TestReadNamesFiles(t *testing.T) {
 		header("Content-Type: application/pdf; name=\"my file.pdf\"\r\nContent-Disposition: attachment; filename=my file.pdf") +
 		header("Content-Type: pdf; name=a.pdf") +
 		header("Content-Type: application/pdf\r\nContent-Disposition: attachment;\r\n filename=\"resume.pdf\"; filename*=UTF-8''r%C3%A9sum%C3%A9.pdf") +
+		header("Content-Type: application/pdf\r\nContent-Disposition: attachment; filename=\"=?utf-8?B?w6kucGRm?=\"") +
+		header("Content-Type: application/pdf\r\nContent-Disposition: attachment; filename*0*=iso-8859-1''r%E9; filename*1=\"sume.pdf\"") +
 		header("Content-Type: text/plain; charset=iso-8859-1; name=n.txt\r\nContent-Disposition: attachment") + "--b--\r\n"
 	note := single("text", "plain", sized(2), disposition("attachment", ""))
 	note.Params = map[string]string{"charset": "iso-8859-1", "name": "n.txt"}
 	bs := boundary("b", single("application", "pdf", sized(2), disposition("attachment", "my")), single("", "", sized(2)),
-		single("application", "pdf", sized(2), disposition("attachment", "resume.pdf")), note)
-	o, err := (&FetchedOriginal{structure: bs, message: []byte(raw)}).Read()
+		single("application", "pdf", sized(2), disposition("attachment", "resume.pdf")),
+		single("application", "pdf", sized(2), disposition("attachment", "é.pdf")),
+		single("application", "pdf", sized(2), disposition("attachment", "résume.pdf")), note)
+	o, err := (&FetchedOriginal{structure: bs, message: []byte(raw)}).Read(true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -249,9 +254,38 @@ func TestReadNamesFiles(t *testing.T) {
 	for _, f := range o.Files {
 		got = append(got, f.Name+" "+f.Type)
 	}
-	want := []string{"my file.pdf application/pdf", "a.pdf", "résumé.pdf application/pdf", "n.txt text/plain"}
-	if len(got) != 4 || got[0] != want[0] || !strings.HasPrefix(got[1], want[1]) || got[2] != want[2] || got[3] != want[3] {
+	want := []string{"my file.pdf application/pdf", "a.pdf", "résumé.pdf application/pdf",
+		"é.pdf application/pdf", "résume.pdf application/pdf", "n.txt text/plain"}
+	if got[1] = got[1][:min(len(got[1]), 5)]; !slices.Equal(got, want) {
 		t.Errorf("files %q", got)
+	}
+}
+
+// A text cut at a fault in its encoding is no loss in a reply or a forward, whose original stays.
+// A draft would lose the rest when saved, and so would a named text, which is a file.
+func TestReadTextWithAFault(t *testing.T) {
+	const text = "First\r\n\x0c\r\nsecond"
+	raw := []byte(top + "Content-Transfer-Encoding: quoted-printable\r\n\r\n" + text)
+	plain := single("text", "plain", sized(uint32(len(text))), withEncoding("quoted-printable"))
+	named := single("text", "plain", sized(uint32(len(text))), withEncoding("quoted-printable"))
+	named.Params["name"] = "n.txt"
+	for name, tt := range map[string]struct {
+		part    *imap.BodyStructureSinglePart
+		text    string
+		message []byte
+		draft   bool
+		want    error
+	}{
+		"a reply":             {plain, text, nil, false, nil},
+		"a forward":           {plain, text, raw, false, nil},
+		"a draft":             {plain, text, raw, true, ErrUnclear},
+		"a named text":        {named, text, raw, false, ErrUnclear},
+		"a text cut short":    {plain, text[:5], raw, false, ErrUnclear},
+		"a text not received": {plain, "", raw, false, ErrUnclear},
+	} {
+		if _, err := (&FetchedOriginal{structure: tt.part, text: []byte(tt.text), message: tt.message}).Read(tt.draft); !errors.Is(err, tt.want) {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
 }
 

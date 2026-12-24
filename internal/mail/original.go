@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/emersion/go-imap/v2"
 )
@@ -81,8 +82,9 @@ func (c *Conn) FetchOriginal(folder string, uid imap.UID, whole bool) (*FetchedO
 
 // Read takes the message apart as the server's structure says. Of one fetched whole it reports
 // ErrUnclear when the structure does not account for all of it. Of a header over 1 MiB, a reply
-// gets the start.
-func (f *FetchedOriginal) Read() (*Original, error) {
+// gets the start. A draft that is saved again replaces the message, so of a draft all text has to
+// be readable, too; otherwise it is shown up to a fault in its encoding.
+func (f *FetchedOriginal) Read(draft bool) (*Original, error) {
 	whole := f.message != nil
 	o := &Original{Header: f.header}
 	if len(o.Header) == maxFilteredHeader {
@@ -102,9 +104,13 @@ func (f *FetchedOriginal) Read() (*Original, error) {
 		if t.part == nil {
 			continue
 		}
+		if whole && len(t.raw) != min(int(t.part.part.Size), maxOriginalText) {
+			return nil, ErrUnclear
+		}
 		s, fault := decodeText(t.raw, t.part.part)
-		if fault && whole && holdsContentField(t.raw) {
-			return nil, ErrUnclear // what the text leaves out from the fault on may be a file
+		// What the text leaves out from the fault on may be a file, and one with a name is a file.
+		if fault && whole && (draft || hasName(t.part) == 1 || holdsContentField(t.raw)) {
+			return nil, ErrUnclear
 		}
 		s, cut := cutText(s, maxOriginalText)
 		if !cut && int64(t.part.part.Size) <= maxOriginalText {
@@ -127,7 +133,11 @@ func (f *FetchedOriginal) Read() (*Original, error) {
 			continue
 		}
 		a := attachmentOf(*p, "attachment")
-		file := OriginalFile{Part: a.Part, Name: cmp.Or(names[p.part], a.Name), Type: a.Type, Size: decodedSize(p.part)}
+		file := OriginalFile{Part: a.Part, Name: a.Name, Type: a.Type, Size: decodedSize(p.part)}
+		// The server cuts some names short, and reads some that Go does not: the longer is whole.
+		if name := names[p.part]; name != "" && utf8.RuneCountInString(name) >= utf8.RuneCountInString(p.part.Filename()) {
+			file.Name = name
+		}
 		if id := strings.Trim(p.part.ID, "<> "); id != "" && !isAttachment(p.part) {
 			file.Inline, file.ContentID = true, id
 		}
