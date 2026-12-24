@@ -173,7 +173,7 @@ var (
 	contentField = regexp.MustCompile(`(?i)^content-[!-9;-~]*[ \t]*:`)
 	mediaTypeIs  = regexp.MustCompile(`^[^\s/;()"]+/[^\s/;()"]+`)
 	quotedIs     = regexp.MustCompile(`"(?:[^"\\]|\\.)*"|\([^()]*\)`) // or a comment
-	boundaryIs   = regexp.MustCompile(`(?i)boundary[ \t]*(?:\*([0-9]*)\*?)?[ \t]*=`)
+	boundaryIs   = regexp.MustCompile(`(?i)(?:^|[;\s])boundary[ \t]*(?:\*([0-9]*)\*?)?[ \t]*=`)
 )
 
 // holdsContentField reports whether a line of text starts as a Content- field.
@@ -200,11 +200,13 @@ const (
 
 // header reads the header of the message or of a part, with the empty line after it. Each line
 // must be a field or the rest of one: with the empty line missing, the server takes the body for
-// more header and gives it to no one. A field that says what the part is could, given twice, be
-// read either way.
+// more header and gives it to no one. A field that says what the part is could, given twice
+// with different values, be read either way.
 func (f *fitter) header(bs imap.BodyStructure, top bool) bool {
 	fields := map[string][]byte{} // those of partFields
-	key := ""                     // the one being read
+	again := map[string][]byte{}  // those given a second time
+	into := fields
+	key := "" // the one being read
 	size := 0
 	for first := true; ; first = false {
 		line, ok := f.lines.next()
@@ -212,7 +214,7 @@ func (f *fitter) header(bs imap.BodyStructure, top bool) bool {
 		if !ok {
 			// A message may be a header alone.
 			_, multi := bs.(*imap.BodyStructureMultiPart)
-			return top && !multi && f.saysWhat(fields, bs)
+			return top && !multi && len(again) == 0 && f.saysWhat(fields, bs)
 		}
 		if line.bareCR || size > maxHeader {
 			return false
@@ -220,6 +222,15 @@ func (f *fitter) header(bs imap.BodyStructure, top bool) bool {
 		text := line.text
 		switch {
 		case len(text) == 0:
+			for key, value := range again {
+				if !bytes.Equal(value, fields[key]) || len(value) == maxContentValue {
+					return false
+				}
+			}
+			// The fields may be below an empty line, where the server takes them for text.
+			if !top && len(fields) == 0 && contentField.Match(bytes.TrimLeft(f.lines.data, " \t\r\n")) {
+				return false
+			}
 			return f.saysWhat(fields, bs)
 		case text[0] == ' ' || text[0] == '\t':
 			if first {
@@ -242,13 +253,17 @@ func (f *fitter) header(bs imap.BodyStructure, top bool) bool {
 				key = ""
 				break
 			}
+			into = fields
 			if _, twice := fields[key]; twice {
+				into = again
+			}
+			if _, more := into[key]; more {
 				return false
 			}
-			fields[key] = nil
+			into[key] = nil
 		}
 		if key != "" {
-			fields[key] = append(fields[key], text[:min(len(text), maxContentValue-len(fields[key]))]...)
+			into[key] = append(into[key], text[:min(len(text), maxContentValue-len(into[key]))]...)
 		}
 	}
 }

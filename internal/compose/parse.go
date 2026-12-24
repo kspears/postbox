@@ -3,6 +3,7 @@ package compose
 import (
 	"bufio"
 	"bytes"
+	"net/url"
 	"regexp"
 	"strings"
 
@@ -137,6 +138,9 @@ func imageIDs(doc string) map[string]bool {
 			for _, a := range t.Attr {
 				if id, ok := strings.CutPrefix(a.Val, "cid:"); ok && a.Key == "src" {
 					ids[id] = true
+					if id, err := url.PathUnescape(id); err == nil {
+						ids[id] = true
+					}
 				}
 			}
 		}

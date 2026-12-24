@@ -3,6 +3,7 @@ package mail
 import (
 	"bytes"
 	"cmp"
+	"io"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -95,7 +96,7 @@ func (f *FetchedOriginal) Read(draft bool) (*Original, error) {
 	}
 
 	parts, text, html := originalParts(f.structure)
-	var shown []*imap.BodyStructureSinglePart // the texts the message shows all of
+	var shown []*imap.BodyStructureSinglePart // the texts that are no files
 	for _, t := range []struct {
 		part *partAt
 		raw  []byte
@@ -108,12 +109,14 @@ func (f *FetchedOriginal) Read(draft bool) (*Original, error) {
 			return nil, ErrUnclear
 		}
 		s, fault := decodeText(t.raw, t.part.part)
-		// What the text leaves out from the fault on may be a file, and one with a name is a file.
-		if fault && whole && (draft || hasName(t.part) == 1 || holdsContentField(t.raw)) {
+		if fault && whole && holdsContentField(t.raw) {
+			return nil, ErrUnclear // what the text leaves out from the fault on may be a file
+		}
+		if draft && (fault || !readable(t.raw, t.part.part)) {
 			return nil, ErrUnclear
 		}
 		s, cut := cutText(s, maxOriginalText)
-		if !cut && int64(t.part.part.Size) <= maxOriginalText {
+		if !cut && int64(t.part.part.Size) <= maxOriginalText && hasName(t.part) == 0 {
 			shown = append(shown, t.part.part)
 		}
 		*t.to = strings.ReplaceAll(s, "\r\n", "\n")
@@ -128,7 +131,8 @@ func (f *FetchedOriginal) Read(draft bool) (*Original, error) {
 		}
 	}
 	for _, p := range parts {
-		// A text longer than is shown is a file, too: nothing of it is lost.
+		// A text longer than is shown is a file, too, and so is one with a file name: as a text it
+		// keeps neither its name nor its bytes.
 		if slices.Contains(shown, p.part) {
 			continue
 		}
@@ -185,6 +189,16 @@ func originalParts(bs imap.BodyStructure) (parts []*partAt, text, html *partAt) 
 		text, html = other, body
 	}
 	return parts, text, html
+}
+
+// readable reports whether every character of a text can be told in its charset.
+func readable(raw []byte, part *imap.BodyStructureSinglePart) bool {
+	decoded, _ := io.ReadAll(decoder(bytes.NewReader(raw), part.Encoding))
+	if utf8.Valid(decoded) && bytes.Contains(decoded, []byte("\uFFFD")) {
+		return true // it says so itself
+	}
+	s, _ := decodeText(raw, part)
+	return !strings.Contains(s, "\uFFFD")
 }
 
 func isText(p *imap.BodyStructureSinglePart) bool {

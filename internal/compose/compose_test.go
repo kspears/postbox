@@ -349,8 +349,8 @@ func TestReadKeepsBccAfterAnMboxLine(t *testing.T) {
 func TestDraftListsFilesTheBodyDoesNotShow(t *testing.T) {
 	file := func(part, id string) Attachment { return Attachment{Part: part, Inline: true, ContentID: id} }
 	o, err := Read([]byte("From: alice@example.test\r\n\r\n"), "",
-		`<p>cid:text</p><img src="cid:shown"><img src="cid:a&amp;b">`,
-		[]Attachment{file("2", "shown"), file("3", "show"), file("4", "text"), file("5", "shown"), file("6", "a&b")})
+		`<p>cid:text</p><img src="cid:shown"><img src="cid:a&amp;b"><img src="cid:c%40d">`,
+		[]Attachment{file("2", "shown"), file("3", "show"), file("4", "text"), file("5", "shown"), file("6", "a&b"), file("7", "c@d")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -360,7 +360,7 @@ func TestDraftListsFilesTheBodyDoesNotShow(t *testing.T) {
 			inline = append(inline, a.Part)
 		}
 	}
-	if !slices.Equal(inline, []string{"2", "6"}) {
+	if !slices.Equal(inline, []string{"2", "6", "7"}) {
 		t.Errorf("inline parts %v", inline)
 	}
 }

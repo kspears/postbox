@@ -44,7 +44,7 @@ func TestOriginalParts(t *testing.T) {
 		"an attached image":          {multi("mixed", html, single("image", "png", withID("x"), disposition("attachment", "x.png"))), "", "1", "2 x.png image/png"},
 		"a second text":              {multi("mixed", text, single("text", "plain", sized(3))), "1", "", "2 attachment text/plain"},
 		"an empty text comes first":  {multi("mixed", single("text", "plain"), text), "2", "", ""},
-		"a named text is the body":   {multi("mixed", namedText, csv), "1", "", "2 t.csv text/csv"},
+		"a named text is the body":   {multi("mixed", namedText, csv), "1", "", "1 note.txt text/plain, 2 t.csv text/csv"},
 		"a named text beside HTML":   {multi("mixed", html, namedText), "", "1", "2 note.txt text/plain"},
 		"a named text before HTML":   {multi("mixed", namedText, html), "", "2", "1 note.txt text/plain"},
 		"named HTML beside text":     {multi("mixed", text, namedHTML), "1", "", "2 page.html text/html"},
@@ -52,7 +52,7 @@ func TestOriginalParts(t *testing.T) {
 		"text, then HTML":            {multi("mixed", text, html), "1", "", "2 attachment text/html"},
 		"versions with an image":     {multi("alternative", text, multi("related", html, single("image", "png", withID("x"), sized(3)))), "1", "2.1", "2.2 attachment image/png ~x"},
 		"versions with named texts":  {multi("mixed", multi("alternative", text, multi("mixed", namedHTML, html)), namedText), "1.1", "1.2.2", "1.2.1 page.html text/html, 2 note.txt text/plain"},
-		"a version with a footer":    {multi("alternative", namedText, multi("mixed", html, text)), "1", "2.1", "2.2 attachment text/plain"},
+		"a version with a footer":    {multi("alternative", namedText, multi("mixed", html, text)), "1", "2.1", "1 note.txt text/plain, 2.2 attachment text/plain"},
 		"versions apart":             {multi("mixed", multi("alternative", text), multi("alternative", html)), "1.1", "", "2.1 attachment text/html"},
 		"an empty named text":        {multi("mixed", text, emptyNamed), "1", "", "2 empty.txt text/plain"},
 		"a calendar":                 {multi("alternative", text, single("text", "calendar", sized(3))), "1", "", "2 attachment text/calendar"},
@@ -163,6 +163,8 @@ func TestFits(t *testing.T) {
 		"the last level's multipart":     {top + mixed + "--b\r\nContent-Type: multipart/mixed; boundary=q\r\n\r\n--q--\r\n--b--\r\n", boundary("b", single("application", "octet-stream", sized(5)))},
 		"a boundary in sections":         {top + "Content-Type: multipart/mixed; boundary*0=b; boundary*1=cd\r\n\r\n--bcd\r\n\r\nHi\r\n--bcd--\r\n", boundary("bcd", bytesLong(2))},
 		"a type the server cannot read":  {top + "Content-Type: application/pdf name=a.pdf\r\n\r\nHi", single("", "", sized(2))},
+		"a type twice, the same":         {top + "Content-Type: text/plain\r\nContent-Type: text/plain\r\n\r\nHi", single("text", "plain", sized(2))},
+		"another parameter's boundary":   {top + "Content-Type: multipart/mixed; xboundary=c; boundary=b\r\n\r\n--b\r\n\r\nHi\r\n--b--\r\n", boundary("b", bytesLong(2))},
 		"a description twice":            {top + "Content-Description: a\r\nContent-Description: b\r\n\r\nHi", bytesLong(2)},
 		"boundary= in the boundary":      {top + "Content-Type: multipart/mixed; boundary=\"boundary=1\"\r\n\r\n--boundary=1\r\n\r\nHi\r\n--boundary=1--\r\n", boundary("boundary=1", bytesLong(2))},
 		"a long line":                    {top + mixed + "--b\r\n\r\n" + strings.Repeat("x", 100_000) + "\r\n--b--", boundary("b", bytesLong(100_000))},
@@ -177,6 +179,8 @@ func TestFits(t *testing.T) {
 		bs  imap.BodyStructure
 	}{
 		"parts in a type it cannot":                  {top + "Content-Type: multipart/mixed boundary=b\r\n\r\nHi", single("", "", sized(2))},
+		"a header below an empty line":               {top + mixed + "--b\r\n\r\n" + pdf + "--b--\r\n", boundary("b", single("text", "plain", sized(uint32(len(pdf)-2))))},
+		"a type twice":                               {top + "Content-Type: text/plain\r\nContent-Type: text/html\r\n\r\nHi", single("text", "plain", sized(2))},
 		"a boundary twice":                           {top + "Content-Type: multipart/mixed; boundary=b; boundary=c\r\n\r\n--b\r\n\r\nHi\r\n--b--\r\n", boundary("b", bytesLong(2))},
 		"a section of one twice":                     {top + "Content-Type: multipart/mixed; boundary*0=b; boundary*0=c\r\n\r\n--b\r\n\r\nHi\r\n--b--\r\n", boundary("b", bytesLong(2))},
 		"an encoding no one undoes":                  {top + "Content-Transfer-Encoding: x-uuencode\r\n\r\nHi", single("application", "octet-stream", sized(2), withEncoding("x-uuencode"))},
@@ -269,6 +273,7 @@ func TestReadTextWithAFault(t *testing.T) {
 	plain := single("text", "plain", sized(uint32(len(text))), withEncoding("quoted-printable"))
 	named := single("text", "plain", sized(uint32(len(text))), withEncoding("quoted-printable"))
 	named.Params["name"] = "n.txt"
+	latin, latinRaw := single("text", "plain", sized(4)), []byte(top+"\r\ncaf\xe9")
 	for name, tt := range map[string]struct {
 		part    *imap.BodyStructureSinglePart
 		text    string
@@ -282,6 +287,8 @@ func TestReadTextWithAFault(t *testing.T) {
 		"a named text":        {named, text, raw, false, ErrUnclear},
 		"a text cut short":    {plain, text[:5], raw, false, ErrUnclear},
 		"a text not received": {plain, "", raw, false, ErrUnclear},
+		"another charset":     {latin, "caf\xe9", latinRaw, true, ErrUnclear},
+		"it in a forward":     {latin, "caf\xe9", latinRaw, false, nil},
 	} {
 		if _, err := (&FetchedOriginal{structure: tt.part, text: []byte(tt.text), message: tt.message}).Read(tt.draft); !errors.Is(err, tt.want) {
 			t.Errorf("%s: %v", name, err)

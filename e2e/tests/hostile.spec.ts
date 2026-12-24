@@ -220,10 +220,10 @@ test('mail whose files cannot be told apart is not forwarded or opened as a draf
   const pane = page.getByRole('region', { name: 'Reading pane' });
   await pane.getByRole('button', { name: 'Forward' }).click();
   const notice = page.getByRole('status');
-  await expect(notice.filter({ hasText: "This message can't be forwarded: its attachments can't be read reliably." })).toBeVisible();
+  await expect(notice.filter({ hasText: "This message can't be forwarded: parts of it can't be read reliably." })).toBeVisible();
   await page.getByRole('navigation', { name: 'Folders' }).getByRole('button', { name: /^Drafts/ }).click();
   await page.getByRole('link', { name: subject }).click();
-  await expect(notice.filter({ hasText: "This draft can't be opened: its attachments can't be read reliably." })).toBeVisible();
+  await expect(notice.filter({ hasText: "This draft can't be opened: parts of it can't be read reliably." })).toBeVisible();
   await expect(page.getByRole('region', { name: subject })).toHaveCount(0);
 });
 
@@ -234,7 +234,7 @@ test('a file the body of a draft does not show is listed and kept', async ({ pag
   const subject = `Unseen file ${Date.now()}`;
   const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
   const image = `Content-Type: image/png; name=dot.png\r\nContent-ID: <dot@x>\r\nContent-Transfer-Encoding: base64\r\n\r\n${png}\r\n`;
-  const html = 'Content-Type: text/html\r\n\r\n<p>Hello cid:unseen@x</p><img src="cid:dot@x"><p>End</p>\r\n';
+  const html = 'Content-Type: text/html\r\n\r\n<p>Hello cid:unseen@x</p><img src="cid:dot%40x"><p>End</p>\r\n';
   const unseen = a.replace('\r\n\r\n', '\r\nContent-ID: <unseen@x>\r\n\r\n').replace(/Content-Disposition: [^\r]*\r\n/, '');
   await signIn(page, account, seedPassword());
   await expectInbox(page);
