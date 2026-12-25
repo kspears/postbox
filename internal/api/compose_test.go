@@ -315,7 +315,7 @@ func (d *draftsServer) respond(tag, verb, line string) (string, bool) {
 // draftsStack is a Postbox in front of a draftsServer, and post, which sends it a request.
 func draftsStack(t *testing.T) (*draftsServer, func(method, path, body string) *httptest.ResponseRecorder) {
 	t.Helper()
-	settledSaves.at = map[string]time.Time{} // the tests share ids
+	settledSaves.at = map[string]map[string]time.Time{} // the tests share ids
 	server := &draftsServer{drafts: map[int]string{7: "<first@example.test>"}}
 	deps := newDeps(t)
 	addr := mailtest.Listen(t, "* OK [CAPABILITY IMAP4rev1 UIDPLUS] ready\r\n", server.respond)

@@ -158,16 +158,16 @@ var saving = slots.Slots{Size: 1 << 10}
 // settledSaves are the ids of saves and sends whose fate a composer has been told, or that the
 // person has undone or been told the outcome of. A request that arrives after that, held up on
 // its way, is refused: the composer has saved or sent the message again by then.
-var settledSaves = settled{at: map[string]time.Time{}}
+var settledSaves = settled{at: map[string]map[string]time.Time{}}
 
 type settled struct {
 	mu sync.Mutex
-	at map[string]time.Time
+	at map[string]map[string]time.Time // by account, then id
 }
 
 const (
 	settledFor = time.Hour
-	settledMax = 100_000 // about 15 MB; more are not remembered
+	settledMax = 1000 // of one account; more are not remembered
 )
 
 func (l *settled) add(account, id string) {
@@ -177,18 +177,23 @@ func (l *settled) add(account, id string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := time.Now()
-	if len(l.at) >= settledMax {
-		maps.DeleteFunc(l.at, func(_ string, t time.Time) bool { return now.Sub(t) > settledFor })
+	ids := l.at[account]
+	if ids == nil {
+		ids = map[string]time.Time{}
+		l.at[account] = ids
 	}
-	if len(l.at) < settledMax {
-		l.at[account+" "+id] = now
+	if len(ids) >= settledMax {
+		maps.DeleteFunc(ids, func(_ string, t time.Time) bool { return now.Sub(t) > settledFor })
+	}
+	if len(ids) < settledMax {
+		ids[id] = now
 	}
 }
 
 func (l *settled) has(account, id string) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	t, ok := l.at[account+" "+id]
+	t, ok := l.at[account][id]
 	return ok && time.Since(t) <= settledFor
 }
 
@@ -452,8 +457,8 @@ func (a *apiHandler) dismissNotice(w http.ResponseWriter, r *http.Request, s *se
 		writeError(w, http.StatusBadRequest, errBadRequest)
 		return
 	}
-	settledSaves.add(s.Account, req.ID) // the record goes, and with it what stops a second send
-	if err := a.Store.DeleteSend(r.Context(), s.Account, req.ID); err != nil {
+	settledSaves.add(s.Account, req.ID) // the record may go, and with it what stops a second send
+	if err := a.Store.DismissSend(r.Context(), s.Account, req.ID); err != nil {
 		internalError(w, r, err)
 		return
 	}

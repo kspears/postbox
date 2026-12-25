@@ -6,6 +6,7 @@
     saveDraft,
     send,
     sendStatus,
+    signedInAs,
     type ComposerView,
     type Draft,
     type DraftAttachment,
@@ -317,7 +318,9 @@
       const status = await sendStatus(save);
       if (status.ok) return status.value;
       // Signed out, the person has to start from Drafts.
-      if (['not_found', 'signed_out', 'password_changed'].includes(status.error)) return null;
+      if (['signed_out', 'password_changed'].includes(status.error)) return null;
+      // Unless the browser is signed in to another account by now, which knows nothing of it.
+      if (status.error === 'not_found' && (await signedInAs(account))) return null;
       checking = true;
       await new Promise((resolve) => setTimeout(resolve, 2000));
     }

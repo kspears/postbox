@@ -168,6 +168,12 @@ export async function currentAccount(): Promise<Account | null> {
   throw new Error(`GET /api/session: ${result.error}`);
 }
 
+/** Whether the browser is still signed in to account, as far as can be told. */
+export async function signedInAs(account: string): Promise<boolean> {
+  const result = await call<Account>('GET', '/api/session');
+  return result.ok && result.value.account === account;
+}
+
 export function signIn(email: string, password: string, keep: boolean): Promise<Result<Account>> {
   return call('POST', '/api/session', { email, password, keep });
 }
