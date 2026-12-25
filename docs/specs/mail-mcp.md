@@ -485,9 +485,9 @@ and `body`.
   text.]", marked `body_cut`, so no text that the rest of them hides is read. The server reads no
   more than 512 KiB of a body, so only a sheet that grows while it is read gets there: each NUL in
   it becomes three bytes, and the rewrite of `hidden` attributes (below) writes some characters of
-  a style element inside an `svg` as several. The body is measured as sent and as rewritten, so, but
-  for what that rewrite itself changes and a declaration left unfinished where the part read here
-  ends, webmail uses every rule found here. In a body over 512 KiB the limit can still make
+  a style element inside an `svg` as several. The body is measured as sent and as rewritten, and
+  the style of both is used (below), so, but for a declaration left unfinished where the part read
+  here ends, no text is read here for a rule webmail does not use. In a body over 512 KiB the limit can still make
   webmail hide text that is read here and that showed in both before it, as when it leaves out a
   later rule that undoes a hiding one this server does not read (below). A rule past the first
   512 KiB that hides the text does the same without the limit.
@@ -501,7 +501,7 @@ and `body`.
   Postbox's reader shows collapsed) is kept; so is text that Postbox's reader shows but other
   mail clients hide (after a self-closed `<template/>`, and the text after a self-closed
   `<script/>` or `<style/>`, as `var x=1Hi` from `<body><script/>var x=1</script>Hi`, in a body
-  without the word `hidden`), which the assistant reads as origin/main does; and so is text hidden by a style rule past
+  without a `hidden` attribute), which the assistant reads as origin/main does; and so is text hidden by a style rule past
   the first 512 KiB of the body, which the server converts while webmail reads 4 MiB
   (`<div class="note">…</div>`, 530 KiB more, then `<style>.note{display:none}</style>`; the
   body is marked cut); the README says so. The style sheet is read in one pass by the parser that filters
@@ -512,16 +512,27 @@ and `body`.
   read, so a long value costs its length once, not once per element it styles. A `head` left
   open hides what follows, in Postbox's reader and for the assistant alike, as Postbox's
   sanitiser drops a head's content up to its end tag (fixtures 31 and 32 of `testdata/hostile`
-  read as nothing), except in a body with the word `hidden` (below), whose parse closes the head
+  read as nothing), except in a body with a `hidden` attribute (below), whose parse closes the head
   (fixture 30 reads "Hello", as on origin/main); making the reader show what a browser shows
   there is a separate change. Before the sanitiser, a body whose source holds the word `hidden`
   goes through origin/main's own code, unchanged: it is parsed as HTML, each element with the
   `hidden` attribute, which the sanitiser drops, carries `display:none` in its style instead,
-  and the tree is written back out. So an uncut HTML body reads as origin/main reads it,
+  and the tree is written back out. That can change what the body's style means: a `<style>` moves
+  out in front of a table with the `svg` around it, a quote in the style of an `svg` is written as
+  `&#34;`, and the text after a self-closed `<style/>` becomes a sheet. Webmail uses the style as
+  sent. Where the two sheets differ, a text is read only if it shows with each of them. If
+  the one as sent hides more, the body is read twice, with the rewritten sheet and with both, and a
+  word that the second reading shows more often than the first, once redacted and with its quotes
+  out where they are taken out, is "[…]": the text gone can be what masked a number or a link's
+  token, or marked a quote. Known limit, as on origin/main: the rewrite also
+  settles how tags nest, so in a body with a `hidden` attribute, text that webmail hides only for
+  where its sanitiser leaves it is read. The parser can end a hidden element sooner than webmail's
+  reader does, for example a paragraph, a link, or a block inside a `button` or `main`, and can
+  close a `head`, `svg` or `math` whose content the sanitiser drops. So an uncut HTML body reads as origin/main reads it,
   including where that differs from Postbox's reader (a tag the sanitiser drops, such as `<a>`,
   can come back with the style and close an outer one; a self-closed `<script/>` becomes an
-  ordinary start tag, and what follows up to its end tag goes), with four places where it
-  hides more: text hidden by an element the sanitiser removes (below), `<rp>` text is dropped (even with `style="display:inline"`, which webmail shows),
+  ordinary start tag, and what follows up to its end tag goes), with five places where it
+  hides more: text hidden by the style as sent (above) or by an element the sanitiser removes (below), `<rp>` text is dropped (even with `style="display:inline"`, which webmail shows),
   quotes deeper than 10 are written 10 deep, and a body with the word `hidden` that the parser
   refuses (nested deeper than 512 elements) reads as "[This message could not be turned into
   text.]", for a read and for a reply's quote, where origin/main reads it as sent, hidden text

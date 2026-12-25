@@ -20,6 +20,16 @@ func TestWrap(t *testing.T) {
 	}
 }
 
+// bodyText is the reading of a body that counts, the last one.
+func bodyText(source string, html bool) (text string, cut bool, was string, ok bool) {
+	rs, ok := readings(source, html)
+	if !ok {
+		return "", false, "", false
+	}
+	r := rs[len(rs)-1]
+	return r.text, r.cut, r.was, true
+}
+
 func TestBodyTextDropsHiddenText(t *testing.T) {
 	html := `<html><head><style>.x{display:none}</style></head><body>
 <p>Visible words</p><p hidden>attribute hidden</p><p class="x">sheet hidden</p>
@@ -150,6 +160,73 @@ func TestStyleCutOnlyInWebmail(t *testing.T) {
 		got, _, _, ok := bodyText(doc, true)
 		if ok != read || strings.Contains(got, "SECRET") != read {
 			t.Errorf("%d NULs: ok %v, read %q", nuls, ok, got)
+		}
+	}
+}
+
+// The rewrite of hidden attributes writes the body's tree back out, and the style in it can then
+// mean something else. Text is read only if it shows with the style as sent, which webmail uses,
+// and with the style as rewritten.
+func TestHiddenRewriteKeepsStyle(t *testing.T) {
+	const none = `<p class="x" style="display:none">SECRET</p>`
+	for name, tt := range map[string]struct {
+		doc     string
+		webmail bool // SECRET shows in webmail
+	}{
+		"string becomes a rule": {`<svg><style>a{color:"}.x{display:block!important}"}</style></svg>` + none, false},
+		"rules change order": {`<p class="x">SECRET</p><table><style>.x{display:block}</style>` +
+			`<svg><style>.x{display:none}</style></svg></table>`, false},
+		"self-closed style counts": {`<style/>{}.x{display:block!important}</style>` + none, false},
+		"on a tag webmail removes": {`<style/>{}.x{display:block!important}</style>` +
+			`<label class="x" style="display:none">SECRET</label>`, true},
+		"only the rewrite hides": {`<p class="x">SECRET</p><table><style>.x{display:none}</style>` +
+			`<svg><style>.x{display:block}</style></svg></table>`, true},
+	} {
+		doc := "<p hidden>z</p><p>Hello</p>" + tt.doc
+		page := render.HTML(doc, render.Options{})
+		if shown, _ := compose.VisibleText(page.HTML, page.CSS); strings.Contains(shown, "SECRET") != tt.webmail {
+			t.Errorf("%s: webmail shows %q", name, shown)
+		}
+		if got, cut, _, ok := bodyText(doc, true); !ok || cut || !strings.Contains(got, "Hello") || strings.Contains(got, "SECRET") {
+			t.Errorf("%s: read %q, cut %v, ok %v", name, got, cut, ok)
+		}
+	}
+}
+
+// What only the style as sent hides can be why something beside it is masked or left out: a code
+// word, a space before a link, the line a quote starts with. That stays masked or left out.
+func TestHiddenRewriteKeepsMasks(t *testing.T) {
+	const rewritten = `<style/>{}.x{display:inline!important}.y{display:none}</style><p hidden>z</p><p>Hello</p>`
+	const x = `<span class="x" style="display:none">`
+	for name, tt := range map[string]struct{ doc, secret string }{
+		"code word":           {`<p>` + x + `your code</span> 482913</p>`, "482913"},
+		"code word uncovered": {`<div>` + x + `your code</span><label style="display:none">` + strings.Repeat("word ", 60) + `</label> 482913</div>`, "482913"},
+		"space before a link": {`<p>Go` + x + ` to </span><span class="y"> now </span>https://x.test/?k=qwerty</p>`, "qwerty"},
+		"start of a link":     {`<p>` + x + `https://x.test/</span>?k=qwerty</p>`, "qwerty"},
+		"end of a token":      {`<p>https://x.test/qwerty8Kx9Lm` + x + `2Pq4Rt6Vw8Yz</span></p>`, "qwerty"},
+		"number in pieces":    {`<p>Rooms 48, 29, 4829 and 13 are free.</p><p>` + strings.Repeat("word ", 60) + `</p><p>Your code is 48` + x + `</span>29` + x + `</span>13</p>`, "48 29"},
+		"token in pieces":     {`<p>Tokens: qw, er, ty, z.</p><p>https://x.test/r?k=qw` + x + `</span>er` + x + `</span>ty</p>`, "er ty"},
+		"start of a quote":    {`<div>` + x + `From: Bob</span></div><div>Sent: Monday</div><div>Subject: Plan</div><p>qwerty</p>`, "qwerty"},
+	} {
+		r := job{Source: rewritten + tt.doc, HTML: true, Redact: true, Strip: true}.run()
+		if r.Failed || !strings.Contains(r.Text, "Hello") || strings.Contains(r.Text, "your") || strings.Contains(r.Text, tt.secret) {
+			t.Errorf("%s: %+v", name, r)
+		}
+	}
+}
+
+// What webmail and the first reading both show is read as it is, though the sheets differ.
+func TestHiddenRewriteLosesNothingShown(t *testing.T) {
+	const filler = "Thanks for shopping with us again this year. "
+	order := `<p>Your order 48291 is ready.</p><p>Please login to see it.</p><p>` + strings.Repeat(filler, 3) + `</p><p>Order 48291 ships Monday.</p>`
+	for name, tt := range map[string]struct{ doc, want string }{
+		"number masked elsewhere": {`<svg><style>text{font-family:"Arial",sans-serif}</style></svg>` + order, "Order 48291 ships Monday."},
+		"with something hidden":   {`<style/>{}.x{display:block!important}</style><p class="x" style="display:none">SECRET</p>` + order, "Order 48291 ships Monday."},
+		"no-break space":          {`<style/>{}.x{display:inline!important}</style><p><span class="x" style="display:none"> </span>&nbsp;Hello there</p>`, "Hello there"},
+	} {
+		r := job{Source: "<p hidden>z</p><p>Hi</p>" + tt.doc, HTML: true, Redact: true, Strip: true}.run()
+		if !strings.Contains(r.Text, tt.want) || strings.Contains(r.Text, "SECRET") || strings.Contains(r.Text, "[…]") {
+			t.Errorf("%s: %+v", name, r)
 		}
 	}
 }

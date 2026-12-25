@@ -89,11 +89,14 @@ var dataImage = regexp.MustCompile(`^image/(png|gif|jpeg|jpg|webp|bmp);base64,[A
 // according to opts.
 func HTML(doc string, opts Options) Result {
 	var res Result
-	res.CSS = FilterStyleSheet(styleBlocks(doc))
+	res.CSS = StyleSheet(doc)
 	clean := policy.Sanitize(doc)
 	res.HTML = rewrite(clean, opts, &res.RemoteImages)
 	return res
 }
+
+// StyleSheet is HTML's CSS for doc.
+func StyleSheet(doc string) string { return FilterStyleSheet(styleBlocks(doc)) }
 
 // StyleCut reports whether HTML uses only the start of doc's <style> blocks, so that text the rest
 // of them hides shows.
