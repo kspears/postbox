@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	"github.com/emersion/go-imap/v2"
+
+	"github.com/kspears/postbox/internal/render"
 )
 
 func TestWrap(t *testing.T) {
@@ -56,6 +58,58 @@ func TestHiddenAttributeWithLongStyle(t *testing.T) {
 			got, _, _, _ := bodyText(html, true)
 			if !strings.Contains(got, "Visible words") || strings.Contains(got, "attribute hidden") {
 				t.Errorf("<%s> with a style of %d bytes: %q", tag, n, got)
+			}
+		}
+	}
+}
+
+// Text that a style sheet hides is not read when the sanitiser drops the sheet for its length
+// (render.MaxStyleSheet). A body as long as is read holds such a sheet only when the sheet grows
+// as it is read; the body is then not read at all. Any other is read as it was before the limit.
+func TestLongStyleSheetHidesOrIsNotRead(t *testing.T) {
+	const rule = ".x{display:none}"
+	fill := func(unit string, n int) string { return strings.Repeat(unit, n/len(unit)) }
+	for _, size := range []int{100 << 10, maxSourceBytes} {
+		for name, tt := range map[string]struct {
+			open, close string // around the rule and what fills the body up
+			unit        string // of the filling
+			grows       int    // how many times longer it is once read
+		}{
+			"spaces":              {"<style>", "</style>", " ", 1},
+			"one value":           {"<style>p{font-size:", "}</style>", "1 ", 1},
+			"selectors":           {"<style>", "a{color:red}</style>", "a,", 1},
+			"blocks":              {"<style>", "</style>", "</style><style>", 1},
+			"NULs":                {"<style>", "</style>", "\x00", 3},
+			"svg, < written out":  {"<svg><style>", "</style></svg>", "< ", 2},
+			"svg, quotes written": {"<svg><style>", "</style></svg>", `""`, 5},
+		} {
+			for _, hides := range []string{`<p class="x">`, `<p class="x" hidden>`, `<label class="x">`, `<p class="x"><b hidden>y</b>`} {
+				for _, first := range []bool{true, false} {
+					start, end := tt.open, tt.close+"<p>Visible words</p>"+hides+"SECRET"
+					if tt.unit == "1 " || tt.unit == "a," {
+						// The rule has to stand outside the one that is filled.
+						start = "<style>" + rule + "</style>" + start
+					} else if first {
+						start += rule
+					} else {
+						end = "{}" + rule + end
+					}
+					body := start + fill(tt.unit, size-len(start)-len(end)) + end
+					got, _, was, ok := bodyText(body, true)
+					where := fmt.Sprintf("%s, %d KiB, %s, rule first %v", name, size>>10, hides, first)
+					if strings.Contains(got, "SECRET") {
+						t.Errorf("%s: hidden text is read", where)
+					}
+					if !ok && (got != "" || was != "") {
+						t.Errorf("%s: not read, but gives %.100q", where, got+was)
+					}
+					if tt.grows == 1 && (!ok || !strings.Contains(got, "Visible words")) {
+						t.Errorf("%s: ok %v, %.100q", where, ok, got)
+					}
+					if tt.grows == 3 && size > render.MaxStyleSheet/3+1000 && ok {
+						t.Errorf("%s: read, though its style sheet is dropped", where)
+					}
+				}
 			}
 		}
 	}

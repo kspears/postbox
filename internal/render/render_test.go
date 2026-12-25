@@ -166,6 +166,43 @@ func TestLongInlineStyleIsDropped(t *testing.T) {
 	}
 }
 
+// The <style> blocks of a message count together. Past MaxStyleSheet none is used, before the CSS
+// parser holds their tokens (4 MiB took 600 MB), and the message shows without them.
+func TestLongStyleSheetIsDropped(t *testing.T) {
+	const rule = "p{color:red;}"
+	for _, blocks := range []int{1, 2, 7} {
+		// Each block is read with a line break after it.
+		doc := func(n int) string {
+			fill := strings.Repeat(" ", n-blocks*(len(rule)+1))
+			return strings.Repeat("<style>"+rule+"</style>", blocks-1) + "<style>" + rule + fill + "</style><p>Hello</p>"
+		}
+		got := HTML(doc(MaxStyleSheet), Options{})
+		if got.CSS != strings.Repeat(rule, blocks) || got.StyleDropped || got.HTML != "<p>Hello</p>" {
+			t.Errorf("%d blocks at the limit: %.100q, dropped %v, %q", blocks, got.CSS, got.StyleDropped, got.HTML)
+		}
+		got = HTML(doc(MaxStyleSheet+1), Options{})
+		if got.CSS != "" || !got.StyleDropped || got.HTML != "<p>Hello</p>" {
+			t.Errorf("%d blocks over the limit: %.100q, dropped %v, %q", blocks, got.CSS, got.StyleDropped, got.HTML)
+		}
+	}
+	for name, sheet := range map[string]string{
+		"value":     "p{font-size:" + strings.Repeat("1 ", 2<<20) + "}",
+		"selectors": strings.Repeat("a,", 2<<20) + "a{color:red}",
+		"media":     "@media " + strings.Repeat("a,", 2<<20) + "a{p{color:red}}",
+	} {
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		got := HTML("<style>"+sheet+"</style><p>Hello</p>", Options{})
+		runtime.ReadMemStats(&after)
+		if got.HTML != "<p>Hello</p>" || !got.StyleDropped {
+			t.Errorf("%s: %.100q, dropped %v", name, got.HTML, got.StyleDropped)
+		}
+		if n := after.TotalAlloc - before.TotalAlloc; n > 64<<20 {
+			t.Errorf("%s: a 4 MiB style block allocated %d MB", name, n>>20)
+		}
+	}
+}
+
 func TestText(t *testing.T) {
 	got := Text("Hi <you>,\nsee https://example.org/a?b=1&c=2.\n").HTML
 	want := `<div class="postbox-plain">Hi &lt;you&gt;,` + "\n" + `see <a href="https://example.org/a?b=1&amp;c=2" target="_blank" rel="noopener noreferrer">https://example.org/a?b=1&amp;c=2</a>.` + "\n" + `</div>`

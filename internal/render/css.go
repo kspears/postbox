@@ -91,10 +91,19 @@ func writeTokens(b *strings.Builder, tokens []css.Token) {
 	}
 }
 
-// FilterStyleSheet keeps the rules and declarations of a <style> block that cannot load or run
-// anything: @import, @font-face and every at-rule but @media go, and so does any declaration
-// outside the allow list or with a URL in it.
+// MaxStyleSheet is the most of a message's <style> blocks, taken together, that is read. The
+// parser holds every token of a selector list or a value at once, well over a hundred times its
+// size: 4 MiB took 600 MB, and this much takes about 75 MB.
+const MaxStyleSheet = 512 << 10
+
+// FilterStyleSheet keeps the rules and declarations of a message's <style> blocks that cannot
+// load or run anything: @import, @font-face and every at-rule but @media go, and so does any
+// declaration outside the allow list or with a URL in it. A sheet longer than MaxStyleSheet is
+// dropped whole, and HTML says so.
 func FilterStyleSheet(sheet string) string {
+	if len(sheet) > MaxStyleSheet {
+		return ""
+	}
 	p := css.NewParser(parse.NewInputString(sheet), false)
 	var b strings.Builder
 	var selector strings.Builder

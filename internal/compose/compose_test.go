@@ -191,6 +191,32 @@ func TestBuildFetchesServerParts(t *testing.T) {
 	}
 }
 
+// A draft with more parts than Dovecot tells apart is refused, before any file is fetched for it.
+func TestBuildRefusesTooManyFiles(t *testing.T) {
+	for _, tt := range []struct {
+		mediaType string
+		most      int
+	}{{"application/pdf", 9_994}, {"Message/RFC822", 4_997}} {
+		draft := func(n int) *Draft {
+			d := NewDraft(Person{Email: "a@example.test"})
+			d.Attachments = make([]Attachment, n)
+			for i := range d.Attachments {
+				d.Attachments[i] = Attachment{Folder: "INBOX", UID: 7, Part: "2", Name: "a", Type: tt.mediaType}
+			}
+			return d
+		}
+		fetched := 0
+		data := func(Attachment) ([]byte, error) { fetched++; return []byte("x"), nil }
+		if _, err := Build(draft(tt.most), time.Now(), data); err != nil || fetched != tt.most {
+			t.Errorf("%d of %s: %v, %d fetched", tt.most, tt.mediaType, err, fetched)
+		}
+		fetched = 0
+		if _, err := Build(draft(tt.most+1), time.Now(), data); !errors.Is(err, ErrTooManyFiles) || fetched != 0 {
+			t.Errorf("%d of %s: %v, %d fetched", tt.most+1, tt.mediaType, err, fetched)
+		}
+	}
+}
+
 func TestRead(t *testing.T) {
 	header := []byte("From: Bob <bob@example.test>\r\nReply-To: lists@example.test\r\nTo: alice@example.test\r\nSubject: Re: Plans\r\nMessage-ID: <m2@example.test>\r\nReferences: <m1@example.test>\r\n\r\n")
 	o, err := Read(header, "", "<p>Hello <b>there</b></p><p>Second</p>", nil)

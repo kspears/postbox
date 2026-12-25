@@ -60,7 +60,10 @@ func bodyEnd(src pbmail.Source, complex bool) string {
 // that the text is not the whole body, which is too complex to convert (see compose.VisibleText).
 // was is the text with what DropHidden took out still in it, for keepMasks, or empty when it
 // took nothing. ok is false when the hidden attributes could not
-// be rewritten: the body is then not read at all, because its hidden text would show.
+// be rewritten, or the style sheet was dropped for its length (render.MaxStyleSheet): the body is
+// then not read at all, because its hidden text would show. A body of maxSourceBytes holds a sheet
+// that long only when the sheet grows as it is read: a NUL becomes three bytes, and unhide writes
+// the < of a style element inside an svg as four.
 func bodyText(source string, html bool) (text string, cut bool, was string, ok bool) {
 	if !html {
 		return strings.TrimSpace(source), false, "", true
@@ -70,6 +73,9 @@ func bodyText(source string, html bool) (text string, cut bool, was string, ok b
 		return "", false, "", false
 	}
 	res := render.HTML(doc, render.Options{})
+	if res.StyleDropped {
+		return "", false, "", false
+	}
 	text, cut = compose.VisibleText(res.HTML, res.CSS)
 	// source, not doc: a tree written back out does not always parse to the same tree.
 	visible, dropCut := compose.DropHidden(source, res.CSS)

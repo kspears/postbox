@@ -554,6 +554,10 @@
   // --- actions on conversations ---
 
   function failed(error: ErrorCode): void {
+    if (error === 'too_many_files') {
+      notice = { text: strings.compose.tooManyFiles };
+      return;
+    }
     if (handle(error) === null) return;
     notice = { text: strings.actions.failed };
     refreshList();
