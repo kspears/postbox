@@ -1,9 +1,11 @@
 <script lang="ts">
   import {
     discardDraft,
+    partContent,
     partURL,
     saveDraft,
     send,
+    toBase64,
     type ComposerView,
     type Draft,
     type DraftAttachment,
@@ -11,6 +13,7 @@
     type Identity,
     type Person,
     type Preferences,
+    type Result,
   } from './api';
   import { untrack } from 'svelte';
   import { SvelteMap } from 'svelte/reactivity';
@@ -40,7 +43,9 @@
   let cc = $state(formatAddresses(start.cc));
   let bcc = $state(formatAddresses(start.bcc));
   let subject = $state(start.subject);
-  let attachments = $state(start.attachments);
+  // Each file is one object for as long as the composer is open, changed in place: a save finds
+  // the files it carried again by identity.
+  let attachments = $state(start.attachments.map((a) => ({ ...a })));
   let showCopies = $state(start.cc.length + start.bcc.length > 0);
   let fromId = $state((identities.find((i) => i.email.toLowerCase() === start.from.email.toLowerCase()) ?? identities[0])?.id);
   const identity = (idNumber: number | undefined): Identity | undefined => identities.find((i) => i.id === idNumber);
@@ -146,6 +151,19 @@
     if (!busy) timer = setTimeout(() => void persist(), 2000);
   }
 
+  /** Fetches the images that saving draft would lose: taken out of the body, they are only in the
+   * copy the save replaces, and undo or "Plain text" can bring them back. */
+  async function holdRemoved(draft: Draft): Promise<Result<void>> {
+    for (const a of attachments) {
+      if (draft.attachments.includes(a) || a.data !== undefined || !draft.uid || a.uid !== draft.uid || !a.folder || !a.part) continue;
+      const content = await partContent(a.folder, a.uid, a.part);
+      if (content.ok) a.data = content.value;
+      // One the server no longer has is not lost by this save.
+      else if (content.error !== 'not_found') return content;
+    }
+    return { ok: true, value: undefined };
+  }
+
   // Saves what changed, if anything, and reports whether the draft on the server is now current.
   function persist(): Promise<boolean> {
     clearTimeout(timer);
@@ -155,7 +173,10 @@
       if (!draft) return false;
       dirty = false;
       saving = true;
-      const result = await saveDraft(draft);
+      // As it is now: "Plain text" may change the files while this save runs.
+      const content = $state.snapshot(draft);
+      const held = await holdRemoved(draft);
+      const result = held.ok ? await saveDraft(content) : held;
       saving = false;
       if (!result.ok) {
         dirty = true;
@@ -166,10 +187,9 @@
       messageId = result.value.messageId;
       // The attachments now live in the new copy; the one they pointed into is gone. Any added
       // or removed meanwhile keep their place.
-      const now = result.value.attachments;
-      attachments = attachments.map((a) => {
-        const i = draft.attachments.indexOf(a);
-        return i >= 0 ? (now[i] ?? a) : a;
+      result.value.attachments.forEach(({ folder, uid, part, size }, i) => {
+        const a = draft.attachments[i];
+        if (a) Object.assign(a, { folder, uid, part, size, data: undefined });
       });
       saved = true;
       return true;
@@ -262,7 +282,7 @@
 
   // A file the body does not show once it has loaded is listed: it was not taken out by the person.
   function listHidden(shown: string[]): void {
-    attachments = attachments.map((a) => (a.inline && !(a.contentId && shown.includes(a.contentId)) ? { ...a, inline: false } : a));
+    for (const a of attachments) if (a.inline && !(a.contentId && shown.includes(a.contentId))) a.inline = false;
   }
 
   function switchMode(): void {
@@ -270,7 +290,7 @@
       // Until the editor has loaded, the body is still what it started as.
       text = htmlToText(editor ? editor.html() : richStart);
       // Plain text cannot show images; they stay with the message as attachments.
-      attachments = attachments.map((a) => (a.inline ? { ...a, inline: false } : a));
+      for (const a of attachments) if (a.inline) a.inline = false;
       mode = 'plain';
     } else {
       richStart = textToHtml(text);
@@ -287,15 +307,6 @@
     return Math.ceil((files * 4) / 3) + text.length + (editor?.html().length ?? 0);
   }
 
-  function read(file: File): Promise<string> {
-    return new Promise((resolve, reject) => {
-      const r = new FileReader();
-      r.onload = () => resolve(String(r.result).replace(/^data:[^,]*,/, ''));
-      r.onerror = () => reject(r.error ?? new Error('read failed'));
-      r.readAsDataURL(file);
-    });
-  }
-
   /** Attaches files, refusing any that would take the message past the server's limit. Inline
    * ones are images for the body; the answer says where each accepted one shows from. */
   async function attach(files: File[], inline = false): Promise<{ contentId: string; url: string }[]> {
@@ -308,7 +319,7 @@
       }
       let data: string;
       try {
-        data = await read(file);
+        data = await toBase64(file);
       } catch {
         continue;
       }
