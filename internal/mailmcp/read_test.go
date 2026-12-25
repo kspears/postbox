@@ -136,7 +136,7 @@ func TestLongStyleSheetShowsTheSameText(t *testing.T) {
 			doc := "<style>" + fill(before) + show + "</style>" + body + "<style>" + fill(700<<10) + "</style>"
 			read, _, _, ok := bodyText(doc[:maxSourceBytes], true)
 			page := render.HTML(doc, render.Options{})
-			shown, _ := compose.VisibleText(page.HTML, page.CSS)
+			shown, _, _ := compose.VisibleText(page.HTML, page.CSS)
 			if !ok || !render.StyleCut(doc) || !strings.Contains(shown, "Hello") {
 				t.Fatalf("%s after %d bytes: read %v, cut %v, webmail shows %q", show, before, ok, render.StyleCut(doc), shown)
 			}
@@ -154,7 +154,7 @@ func TestStyleCutOnlyInWebmail(t *testing.T) {
 		doc := "<p hidden>z</p><svg><![CDATA[ ><style>" + strings.Repeat("\x00", nuls) + "{}</style> ]]></svg>" +
 			`<style>.x{display:block!important}</style><p>Hello</p><p class="x" style="display:none">SECRET</p>`
 		page := render.HTML(doc, render.Options{})
-		if shown, _ := compose.VisibleText(page.HTML, page.CSS); strings.Contains(shown, "SECRET") != read {
+		if shown, _, _ := compose.VisibleText(page.HTML, page.CSS); strings.Contains(shown, "SECRET") != read {
 			t.Fatalf("%d NULs: webmail shows %q", nuls, shown)
 		}
 		got, _, _, ok := bodyText(doc, true)
@@ -184,7 +184,7 @@ func TestHiddenRewriteKeepsStyle(t *testing.T) {
 	} {
 		doc := "<p hidden>z</p><p>Hello</p>" + tt.doc
 		page := render.HTML(doc, render.Options{})
-		if shown, _ := compose.VisibleText(page.HTML, page.CSS); strings.Contains(shown, "SECRET") != tt.webmail {
+		if shown, _, _ := compose.VisibleText(page.HTML, page.CSS); strings.Contains(shown, "SECRET") != tt.webmail {
 			t.Errorf("%s: webmail shows %q", name, shown)
 		}
 		if got, cut, _, ok := bodyText(doc, true); !ok || cut || !strings.Contains(got, "Hello") || strings.Contains(got, "SECRET") {
@@ -211,7 +211,7 @@ func TestHiddenRewriteNesting(t *testing.T) {
 	} {
 		doc = "<p>Hello</p><p hidden>z</p>" + doc
 		page := render.HTML(doc, render.Options{})
-		if shown, _ := compose.VisibleText(page.HTML, page.CSS); strings.Contains(shown, "SECRET") {
+		if shown, _, _ := compose.VisibleText(page.HTML, page.CSS); strings.Contains(shown, "SECRET") {
 			t.Errorf("%s: webmail shows %q", doc, shown)
 		}
 		r := job{Source: doc, HTML: true}.run()
@@ -237,6 +237,30 @@ func TestHiddenLinkAddressLeavesSpace(t *testing.T) {
 	for _, doc := range []string{link, link + "<label hidden>x</label>", `<label style="display:none">x</label>` + link} {
 		if r := (job{Source: doc, HTML: true, Redact: true}).run(); r.Text != "Go https://x.test/?[…]" {
 			t.Errorf("%s: %+v", doc, r)
+		}
+	}
+}
+
+// Leaving an address out shows nothing that was masked with it there: a number it parted, or one
+// it was the code word of. The words around it stay.
+func TestHiddenLinkAddressKeepsMasks(t *testing.T) {
+	const link = `<a href="https://x.test/login">x</a>`
+	for _, tt := range []struct{ doc, secret string }{
+		{`<p>card 4539 1488 <label hidden>` + link + `</label>0343 6467 charged</p>`, "4539"},
+		{`<p>SSN 212-67-<label style="display:none">` + link + `</label>4038 on file, charged</p>`, "212"},
+		{`<p>https://x.test/?k=abc<label hidden>` + link + `</label>defqwerty charged</p>`, "qwerty"},
+		{`<p>card 4539 1488 <a href="mailto:"></a>0343 6467 charged</p>`, "4539"},
+		{`<p>SSN <a href="mailto:">212-67-</a>4038 on file, charged</p>`, "212"},
+		{`<p>see https://x.test/r?token=<a href="mailto:">abc</a>defqwerty charged</p>`, "qwerty"},
+		{`<p>Hi <a href="https://x.test/login"></a> 482913 charged</p>`, "482913"},
+		{`<p>Hi <a href="https://x.test/login"></a>482913 charged</p>`, "482913"},
+	} {
+		// The empty link makes a body be read twice.
+		for _, doc := range []string{tt.doc, tt.doc + `<a href="https://x.test/"></a>`, "<p hidden>z</p>" + tt.doc} {
+			r := job{Source: doc, HTML: true, Redact: true}.run()
+			if strings.Contains(r.Text, tt.secret) || !strings.Contains(r.Text, "charged") {
+				t.Errorf("%s: %+v", doc, r)
+			}
 		}
 	}
 }

@@ -12,7 +12,7 @@ import (
 func dropHidden(doc string) (string, bool) {
 	res := render.HTML(doc, render.Options{})
 	visible, cut := DropHidden(doc, res.CSS)
-	text, full := VisibleText(render.HTML(visible, render.Options{}).HTML, res.CSS)
+	text, full, _ := VisibleText(render.HTML(visible, render.Options{}).HTML, res.CSS)
 	text = strings.TrimSpace(strings.ReplaceAll(text, Dropped, ""))
 	return blankRuns.ReplaceAllString(text, "\n\n"), cut || full
 }
@@ -31,7 +31,7 @@ func TestDropHidden(t *testing.T) {
 		`A<label style="display&#58;none">X</label>B`:                                                             "AB",
 		`A<LABEL STYLE="DISPLAY:NONE">X</LABEL>B`:                                                                 "AB",
 		`A<label` + none + `/>X</label>B`:                                                                         "AB",
-		`A<label` + none + `><p>X</p><table><tr><td>X</td></tr></table><a href="https://x.test/X">X</a></label>B`: "A\n\n B",
+		`A<label` + none + `><p>X</p><table><tr><td>X</td></tr></table><a href="https://x.test/X">X</a></label>B`: "A\n\nB",
 		// A form closes the paragraph, so the </p> inside it does not end the hiding, which it
 		// would if the form were read as an inline element.
 		`<p>A<form` + none + `>X</p>X</form>B`: "A\nB",
@@ -46,13 +46,13 @@ func TestDropHidden(t *testing.T) {
 		`<p><b` + none + `></p><dialog` + none + `>x</dialog><table><td>X</table>`:      "",
 		`<p><b` + none + `></p><label` + none + `>&#32;</label><table><td>note</table>`: "",
 		// A link no part of which is seen; an image in a link of size zero is.
-		`A<label style="visibility:hidden"><a href="https://x.test/X">X</a></label>B`:                                   "A B",
-		`A<label style="font-size:0"><a href="https://x.test/X">X</a></label>B`:                                         "A B",
+		`A<label style="visibility:hidden"><a href="https://x.test/X">X</a></label>B`:                                   "AB",
+		`A<label style="font-size:0"><a href="https://x.test/X">X</a></label>B`:                                         "AB",
 		`A<label style="font-size:0"><a href="https://x.test/">X<img alt=i src="https://x.test/i"></a></label>B`:        "A <https://x.test/>B",
-		`<label style="display:none">X</label><a style="font-size:0" href="https://x.test/">X</a>`:                      "",
-		`<style>a{font-size:0}</style>A<label hidden>X</label><a href="https://x.test/">X</a>`:                          "A",
-		`<style>a{visibility:hidden}</style>A<label hidden>X</label><a href="https://x.test/">X</a>`:                    "A",
-		`<style>a{font-size:0}</style>A<a href="javascript:1"><marquee><a href="https://x.test/X">X</a></marquee></a>B`: "A B",
+		`<label style="display:none">X</label><a style="font-size:0" href="https://x.test/">X</a>`:                      "<https://x.test/>",
+		`<style>a{font-size:0}</style>A<label hidden>X</label><a href="https://x.test/">X</a>`:                          "A <https://x.test/>",
+		`<style>a{visibility:hidden}</style>A<label hidden>X</label><a href="https://x.test/">X</a>`:                    "A <https://x.test/>",
+		`<style>a{font-size:0}</style>A<a href="javascript:1"><marquee><a href="https://x.test/X">X</a></marquee></a>B`: "AB",
 		`<style>x-y{display:none}</style>A<x-y>X</x-y>B`:                                                                "AB",
 		// No mark can be written by the sender, and raw text keeps its style sheet.
 		`A<label` + none + `>X</label>m00000000-1;B`:                                                      "Am00000000-1;B",
@@ -122,7 +122,7 @@ func FuzzDropHidden(f *testing.F) {
 	}
 	f.Fuzz(func(t *testing.T, doc string) {
 		res := render.HTML(doc, render.Options{})
-		before, cut := VisibleText(res.HTML, res.CSS)
+		before, cut, _ := VisibleText(res.HTML, res.CSS)
 		after, _ := dropHidden(doc)
 		if cut {
 			return

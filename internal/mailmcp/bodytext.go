@@ -69,8 +69,8 @@ type reading struct {
 //
 // The rewrite can change what the body's style means, as a style element moves or its text is
 // escaped, and how its tags nest. The first reading is of the body as rewritten. If webmail, which
-// renders it as sent, hides more, a second reading leaves that out too (see compose.DropUnseen),
-// and shows no word more often than the first (see keepShown).
+// renders it as sent, hides more, or a link of which nothing is seen has its address in the first,
+// a second reading leaves that out too (see compose.DropUnseen and VisibleText), and shows no word more often than the first (see keepShown).
 //
 // ok is false when the hidden attributes could not be rewritten, or the style sheet was cut for
 // its length (render.MaxStyleSheet): the body is then not read at all, because its hidden text
@@ -95,18 +95,18 @@ func readings(source string, html bool) (rs []reading, ok bool) {
 	if doc != source {
 		sent = render.StyleSheet(source)
 	}
-	raw, cut := compose.VisibleText(res.HTML, res.CSS)
+	raw, cut, unseen := compose.VisibleText(res.HTML, res.CSS)
 	// source, not doc: a tree written back out does not always parse to the same tree.
 	visible, dropCut := compose.DropHidden(source, res.CSS)
 	first := reading{text: raw, cut: cut}
 	// read converts what DropHidden left. The sheets stay the whole body's: their text can be
 	// among what was dropped.
-	read := func(visible string, more ...string) (string, bool, bool) {
+	read := func(visible string, more ...string) (text string, cut, ok bool) {
 		doc, ok := unhide(visible)
 		if !ok {
 			return "", false, false
 		}
-		text, cut := compose.VisibleText(render.HTML(doc, render.Options{}).HTML, res.CSS, more...)
+		text, cut, unseen = compose.VisibleText(render.HTML(doc, render.Options{}).HTML, res.CSS, more...)
 		return text, cut, true
 	}
 	if visible != source {
@@ -118,14 +118,16 @@ func readings(source string, html bool) (rs []reading, ok bool) {
 		// what masks a number can be past it.
 		first = reading{text: closeGaps(raw), cut: cut || again || dropCut, was: first.text}
 	}
-	if doc == source {
+	seen, seenCut := source, false
+	if doc != source {
+		seen, seenCut = compose.DropUnseen(source, unhide, res.CSS, sent)
+	}
+	switch {
+	case seen != source || sent != res.CSS:
+		visible, dropCut = compose.DropHidden(seen, res.CSS, sent)
+	case !unseen:
 		return []reading{first}, true
 	}
-	seen, seenCut := compose.DropUnseen(source, unhide, res.CSS, sent)
-	if seen == source && sent == res.CSS {
-		return []reading{first}, true
-	}
-	visible, dropCut = compose.DropHidden(seen, res.CSS, sent)
 	text, again, ok := read(visible, sent)
 	if !ok {
 		return nil, false
@@ -153,7 +155,8 @@ func keepShown(s, first string) string {
 	})
 }
 
-var word = regexp.MustCompile(`[^\s\p{Z}]+`)
+// word is a link's address, which can stand against the word after it, or any other word.
+var word = regexp.MustCompile(`<[^\s\p{Z}>]+>|[^\s\p{Z}]+`)
 
 var goneLine = regexp.MustCompile(`(?m)^[ \t]*` + compose.Dropped + `[ \t` + compose.Dropped + `]*(?:\n|\z)`)
 
