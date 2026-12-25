@@ -183,6 +183,7 @@ export const strings = {
     inWindow: 'This message is being sent. Use Undo to change it.',
     draftUnclear: "This draft can't be opened: parts of it can't be read reliably.",
     forwardUnclear: "This message can't be forwarded: parts of it can't be read reliably.",
+    tooManyFiles: 'This message has too many files to be saved or sent. Remove some of them.',
     unsaved: 'This draft has not been saved. Fix the problem above, or use Discard.',
     sending: 'Sending…',
     sent: 'Sent.',

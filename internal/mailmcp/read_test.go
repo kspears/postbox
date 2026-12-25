@@ -6,6 +6,9 @@ import (
 	"testing"
 
 	"github.com/emersion/go-imap/v2"
+
+	"github.com/kspears/postbox/internal/compose"
+	"github.com/kspears/postbox/internal/render"
 )
 
 func TestWrap(t *testing.T) {
@@ -57,6 +60,96 @@ func TestHiddenAttributeWithLongStyle(t *testing.T) {
 			if !strings.Contains(got, "Visible words") || strings.Contains(got, "attribute hidden") {
 				t.Errorf("<%s> with a style of %d bytes: %q", tag, n, got)
 			}
+		}
+	}
+}
+
+// Text that a style sheet hides is not read when the sanitiser cuts the sheet for its length
+// (render.MaxStyleSheet). A body as long as is read holds such a sheet only when the sheet grows
+// as it is read; the body is then not read at all. Any other is read as it was before the limit.
+func TestLongStyleSheetHidesOrIsNotRead(t *testing.T) {
+	const rule = ".x{display:none}"
+	fill := func(unit string, n int) string { return strings.Repeat(unit, n/len(unit)) }
+	for _, size := range []int{100 << 10, maxSourceBytes} {
+		for name, tt := range map[string]struct {
+			open, close string // around the rule and what fills the body up
+			unit        string // of the filling
+			grows       int    // how many times longer it is once read
+		}{
+			"spaces":              {"<style>", "</style>", " ", 1},
+			"one value":           {"<style>p{font-size:", "}</style>", "1 ", 1},
+			"selectors":           {"<style>", "a{color:red}</style>", "a,", 1},
+			"blocks":              {"<style>", "</style>", "</style><style>", 1},
+			"NULs":                {"<style>", "</style>", "\x00", 3},
+			"svg, < written out":  {"<svg><style>", "</style></svg>", "< ", 2},
+			"svg, quotes written": {"<svg><style>", "</style></svg>", `""`, 5},
+		} {
+			for _, hides := range []string{`<p class="x">`, `<p class="x" hidden>`, `<label class="x">`, `<p class="x"><b hidden>y</b>`} {
+				for _, first := range []bool{true, false} {
+					start, end := tt.open, tt.close+"<p>Visible words</p>"+hides+"SECRET"
+					if tt.unit == "1 " || tt.unit == "a," {
+						// The rule has to stand outside the one that is filled.
+						start = "<style>" + rule + "</style>" + start
+					} else if first {
+						start += rule
+					} else {
+						end = "{}" + rule + end
+					}
+					body := start + fill(tt.unit, size-len(start)-len(end)) + end
+					got, _, was, ok := bodyText(body, true)
+					where := fmt.Sprintf("%s, %d KiB, %s, rule first %v", name, size>>10, hides, first)
+					if strings.Contains(got, "SECRET") {
+						t.Errorf("%s: hidden text is read", where)
+					}
+					if !ok && (got != "" || was != "") {
+						t.Errorf("%s: not read, but gives %.100q", where, got+was)
+					}
+					if tt.grows == 1 && (!ok || !strings.Contains(got, "Visible words")) {
+						t.Errorf("%s: ok %v, %.100q", where, ok, got)
+					}
+					if tt.grows == 3 && size > render.MaxStyleSheet/3+1000 && ok {
+						t.Errorf("%s: read, though its style sheet is cut", where)
+					}
+				}
+			}
+		}
+	}
+}
+
+// Of a body longer than is read, webmail uses style that is not read here. As long as no rule there
+// hides text, all that is read here shows in webmail too: a rule that shows text counts for both.
+func TestLongStyleSheetShowsTheSameText(t *testing.T) {
+	const body = `<p>Hello</p><p class="x" style="display:none">SECRET</p>`
+	for _, show := range []string{".x{display:block!important}", ".x{color:red}"} {
+		for _, before := range []int{0, 100 << 10, maxSourceBytes - 1000} {
+			fill := func(n int) string { return strings.Repeat("td{color:red}\n", n/14) }
+			doc := "<style>" + fill(before) + show + "</style>" + body + "<style>" + fill(700<<10) + "</style>"
+			read, _, _, ok := bodyText(doc[:maxSourceBytes], true)
+			page := render.HTML(doc, render.Options{})
+			shown, _ := compose.VisibleText(page.HTML, page.CSS)
+			if !ok || !render.StyleCut(doc) || !strings.Contains(shown, "Hello") {
+				t.Fatalf("%s after %d bytes: read %v, cut %v, webmail shows %q", show, before, ok, render.StyleCut(doc), shown)
+			}
+			if strings.Contains(read, "SECRET") != strings.Contains(shown, "SECRET") {
+				t.Errorf("%s after %d bytes: read here %q, webmail shows %q", show, before, read, shown)
+			}
+		}
+	}
+}
+
+// The rewrite of hidden attributes can take a style element out of the body. When webmail cuts the
+// sheet because of it, the body is not read: the rules after it would count here alone.
+func TestStyleCutOnlyInWebmail(t *testing.T) {
+	for nuls, read := range map[int]bool{1000: true, 180_000: false} {
+		doc := "<p hidden>z</p><svg><![CDATA[ ><style>" + strings.Repeat("\x00", nuls) + "{}</style> ]]></svg>" +
+			`<style>.x{display:block!important}</style><p>Hello</p><p class="x" style="display:none">SECRET</p>`
+		page := render.HTML(doc, render.Options{})
+		if shown, _ := compose.VisibleText(page.HTML, page.CSS); strings.Contains(shown, "SECRET") != read {
+			t.Fatalf("%d NULs: webmail shows %q", nuls, shown)
+		}
+		got, _, _, ok := bodyText(doc, true)
+		if ok != read || strings.Contains(got, "SECRET") != read {
+			t.Errorf("%d NULs: ok %v, read %q", nuls, ok, got)
 		}
 	}
 }

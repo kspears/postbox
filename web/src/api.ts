@@ -12,6 +12,7 @@ const knownErrors = [
   'too_late',
   'sending',
   'parts_unclear',
+  'too_many_files',
   'passkey_unsupported',
   'passkey_no_key',
   'passkey_failed',

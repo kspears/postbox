@@ -2,7 +2,6 @@ package compose
 
 import (
 	"fmt"
-	"io"
 	"math/rand/v2"
 	"regexp"
 	"slices"
@@ -260,7 +259,7 @@ func indexSheet(sheet string) ruleIndex {
 	for {
 		gt, _, data := p.Next()
 		if gt == css.ErrorGrammar {
-			if p.Err() == io.EOF {
+			if render.AtEnd(p) {
 				break
 			}
 			continue
@@ -413,7 +412,7 @@ func inlineDecls(style string) []decl {
 	for {
 		gt, _, data := p.Next()
 		if gt == css.ErrorGrammar {
-			if p.Err() == io.EOF {
+			if render.AtEnd(p) {
 				return out
 			}
 			continue

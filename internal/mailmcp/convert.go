@@ -78,8 +78,8 @@ type job struct {
 // result is a job's text, or the page of it asked for. Cut: the body was too complex to convert
 // whole (bodyText); Quote: quoted text was taken out; Truncated: more text follows the page;
 // BodyCut: the text ends in a line saying it is not the whole body. Failed: the conversion did
-// not finish, by time, memory, a crash, an answer that is not one or hidden attributes that
-// could not be rewritten (bodyText), and Text is empty.
+// not finish, by time, memory, a crash, an answer that is not one, hidden attributes that could
+// not be rewritten or a style sheet cut for its length (bodyText), and Text is empty.
 type result struct {
 	Text      string `json:"text"`
 	Cut       bool   `json:"cut,omitempty"`
