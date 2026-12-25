@@ -483,9 +483,10 @@ and `body`.
   text.]", marked `body_cut`, so no text that the rest of them hides is read. The server reads no
   more than 512 KiB of a body, so only a sheet that grows while it is read gets there: each NUL in
   it becomes three bytes, and the rewrite of `hidden` attributes (below) writes some characters of
-  a style element inside an `svg` as several. The sheet found in the start of a longer body is the
-  start of the one webmail uses, so a rule read here that shows text shows it there too, unless
-  webmail reads a later one that hides it (below). The `hidden` attribute hides whatever the
+  a style element inside an `svg` as several. The body is measured as sent and as rewritten. So
+  webmail uses every rule found here, and the limit takes none that shows text from webmail alone;
+  it can leave out a later one that undoes a hiding rule past the first 512 KiB of the body, which
+  this server does not read either way (below). The `hidden` attribute hides whatever the
   length of the style beside it. Inside an
   `@media` whose type is `screen`, `all`, absent or negated, only declarations that hide count,
   and its conditions are not read: a rule there may hide more from Claude than a person sees,

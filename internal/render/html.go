@@ -30,9 +30,6 @@ const maxInlineOutput = 24 << 20
 type Result struct {
 	HTML string // a fragment for <body>
 	CSS  string // filtered <style> blocks, for <head>
-	// StyleCut: the <style> blocks were longer than MaxStyleSheet, so text that the rest of them
-	// hides shows.
-	StyleCut bool
 	// RemoteImages counts remote images left out because Options.RemoteImages was false.
 	RemoteImages int
 }
@@ -92,12 +89,15 @@ var dataImage = regexp.MustCompile(`^image/(png|gif|jpeg|jpg|webp|bmp);base64,[A
 // according to opts.
 func HTML(doc string, opts Options) Result {
 	var res Result
-	sheet := styleBlocks(doc)
-	res.CSS, res.StyleCut = FilterStyleSheet(sheet), len(sheet) > MaxStyleSheet
+	res.CSS = FilterStyleSheet(styleBlocks(doc))
 	clean := policy.Sanitize(doc)
 	res.HTML = rewrite(clean, opts, &res.RemoteImages)
 	return res
 }
+
+// StyleCut reports whether HTML uses only the start of doc's <style> blocks, so that text the rest
+// of them hides shows.
+func StyleCut(doc string) bool { return len(styleBlocks(doc)) > MaxStyleSheet }
 
 // styleBlocks returns the contents of every <style> element, as an HTML parser sees them.
 func styleBlocks(doc string) string {

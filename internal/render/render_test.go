@@ -185,8 +185,8 @@ func TestLongStyleSheetIsCut(t *testing.T) {
 			MaxStyleSheet + len(last): first,
 		} {
 			got := HTML(doc(n), Options{})
-			if got.CSS != want || got.StyleCut != (n >= MaxStyleSheet) || got.HTML != "<p>Hello</p>" {
-				t.Errorf("%d blocks, %d bytes: %.100q, cut %v, %q", blocks, n, got.CSS, got.StyleCut, got.HTML)
+			if got.CSS != want || StyleCut(doc(n)) != (n >= MaxStyleSheet) || got.HTML != "<p>Hello</p>" {
+				t.Errorf("%d blocks, %d bytes: %.100q, cut %v, %q", blocks, n, got.CSS, StyleCut(doc(n)), got.HTML)
 			}
 		}
 	}
@@ -206,8 +206,8 @@ func TestLongStyleSheetIsCut(t *testing.T) {
 		runtime.ReadMemStats(&before)
 		got := HTML("<style>"+sheet+"</style><p>Hello</p>", Options{})
 		runtime.ReadMemStats(&after)
-		if got.HTML != "<p>Hello</p>" || !got.StyleCut {
-			t.Errorf("%s: %.100q, cut %v", name, got.HTML, got.StyleCut)
+		if got.HTML != "<p>Hello</p>" {
+			t.Errorf("%s: %.100q", name, got.HTML)
 		}
 		if n := after.TotalAlloc - before.TotalAlloc; n > 256<<20 {
 			t.Errorf("%s: a 4 MiB style block allocated %d MB", name, n>>20)

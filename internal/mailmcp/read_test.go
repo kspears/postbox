@@ -127,12 +127,29 @@ func TestLongStyleSheetShowsTheSameText(t *testing.T) {
 			read, _, _, ok := bodyText(doc[:maxSourceBytes], true)
 			page := render.HTML(doc, render.Options{})
 			shown, _ := compose.VisibleText(page.HTML, page.CSS)
-			if !ok || !page.StyleCut || !strings.Contains(shown, "Hello") {
-				t.Fatalf("%s after %d bytes: read %v, cut %v, webmail shows %q", show, before, ok, page.StyleCut, shown)
+			if !ok || !render.StyleCut(doc) || !strings.Contains(shown, "Hello") {
+				t.Fatalf("%s after %d bytes: read %v, cut %v, webmail shows %q", show, before, ok, render.StyleCut(doc), shown)
 			}
 			if strings.Contains(read, "SECRET") != strings.Contains(shown, "SECRET") {
 				t.Errorf("%s after %d bytes: read here %q, webmail shows %q", show, before, read, shown)
 			}
+		}
+	}
+}
+
+// The rewrite of hidden attributes can take a style element out of the body. When webmail cuts the
+// sheet because of it, the body is not read: the rules after it would count here alone.
+func TestStyleCutOnlyInWebmail(t *testing.T) {
+	for nuls, read := range map[int]bool{1000: true, 180_000: false} {
+		doc := "<p hidden>z</p><svg><![CDATA[ ><style>" + strings.Repeat("\x00", nuls) + "{}</style> ]]></svg>" +
+			`<style>.x{display:block!important}</style><p>Hello</p><p class="x" style="display:none">SECRET</p>`
+		page := render.HTML(doc, render.Options{})
+		if shown, _ := compose.VisibleText(page.HTML, page.CSS); strings.Contains(shown, "SECRET") != read {
+			t.Fatalf("%d NULs: webmail shows %q", nuls, shown)
+		}
+		got, _, _, ok := bodyText(doc, true)
+		if ok != read || strings.Contains(got, "SECRET") != read {
+			t.Errorf("%d NULs: ok %v, read %q", nuls, ok, got)
 		}
 	}
 }

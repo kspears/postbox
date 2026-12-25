@@ -72,10 +72,12 @@ func bodyText(source string, html bool) (text string, cut bool, was string, ok b
 	if !ok {
 		return "", false, "", false
 	}
-	res := render.HTML(doc, render.Options{})
-	if res.StyleCut {
+	// source too, which is what webmail reads: unhide can take a long style element out, and the
+	// rules after it, cut there, would count here.
+	if render.StyleCut(source) || render.StyleCut(doc) {
 		return "", false, "", false
 	}
+	res := render.HTML(doc, render.Options{})
 	text, cut = compose.VisibleText(res.HTML, res.CSS)
 	// source, not doc: a tree written back out does not always parse to the same tree.
 	visible, dropCut := compose.DropHidden(source, res.CSS)
