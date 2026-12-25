@@ -501,7 +501,7 @@ and `body`.
   Postbox's reader shows collapsed) is kept; so is text that Postbox's reader shows but other
   mail clients hide (after a self-closed `<template/>`, and the text after a self-closed
   `<script/>` or `<style/>`, as `var x=1Hi` from `<body><script/>var x=1</script>Hi`, in a body
-  without the word `hidden`), which the assistant reads as origin/main does; and so is text hidden by a style rule past
+  without a `hidden` attribute), which the assistant reads as origin/main does; and so is text hidden by a style rule past
   the first 512 KiB of the body, which the server converts while webmail reads 4 MiB
   (`<div class="note">…</div>`, 530 KiB more, then `<style>.note{display:none}</style>`; the
   body is marked cut); the README says so. The style sheet is read in one pass by the parser that filters
@@ -520,12 +520,14 @@ and `body`.
   and the tree is written back out. That can change what the body's style means: a `<style>` moves
   out in front of a table with the `svg` around it, a quote in the style of an `svg` is written as
   `&#34;`, and the text after a self-closed `<style/>` becomes a sheet. Webmail uses the style as
-  sent. Where the two sheets differ, a text is read only if it shows with each of them, and a number
-  masked with the rewritten one alone stays masked. A quote whose first line or whose reply above
-  it only the style as sent hides is read as text, as webmail shows it. Known limit, as on origin/main: the rewrite also
-  settles how tags nest, so text that webmail hides only for where its sanitiser leaves it (in a
-  `head`, `svg` or `math` that the parser closes earlier, or in a hidden paragraph or link that it
-  ends sooner) is read in a body with a `hidden` attribute. So an uncut HTML body reads as origin/main reads it,
+  sent. Where the two sheets differ, a text is read only if it shows with each of them. The body is then
+  read twice, with the rewritten sheet and with both, and a word of the second reading that the
+  first, once redacted and without its quotes, does not show is "[…]": the text gone can be what
+  masked a link's token or marked a quote. Known limit, as on origin/main: the rewrite also
+  settles how tags nest, so in a body with a `hidden` attribute, text that webmail hides only for
+  where its sanitiser leaves it is read. The parser can end a hidden element sooner than webmail's
+  reader does, for example a paragraph, a link, or a block inside a `button` or `main`, and can
+  close a `head`, `svg` or `math` whose content the sanitiser drops. So an uncut HTML body reads as origin/main reads it,
   including where that differs from Postbox's reader (a tag the sanitiser drops, such as `<a>`,
   can come back with the style and close an outer one; a self-closed `<script/>` becomes an
   ordinary start tag, and what follows up to its end tag goes), with five places where it

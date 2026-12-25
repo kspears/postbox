@@ -20,6 +20,16 @@ func TestWrap(t *testing.T) {
 	}
 }
 
+// bodyText is the reading of a body that counts, the last one.
+func bodyText(source string, html bool) (text string, cut bool, was []string, ok bool) {
+	rs, ok := readings(source, html)
+	if !ok {
+		return "", false, nil, false
+	}
+	r := rs[len(rs)-1]
+	return r.text, r.cut, r.was, true
+}
+
 func TestBodyTextDropsHiddenText(t *testing.T) {
 	html := `<html><head><style>.x{display:none}</style></head><body>
 <p>Visible words</p><p hidden>attribute hidden</p><p class="x">sheet hidden</p>
@@ -183,17 +193,21 @@ func TestHiddenRewriteKeepsStyle(t *testing.T) {
 	}
 }
 
-// A number masked for a code word beside it stays masked when only the style as sent hides the
-// word, whether the word stood there from the start or once other hidden text was taken out.
+// What only the style as sent hides can be why something beside it is masked or left out: a code
+// word, a space before a link, the line a quote starts with. That stays masked or left out.
 func TestHiddenRewriteKeepsMasks(t *testing.T) {
-	const rewritten = `<style/>{}.x{display:block!important}</style><p hidden>z</p>`
-	for name, doc := range map[string]string{
-		"from the start": `<p>A<span class="x" style="display:none">your code</span> 482913</p>`,
-		"once taken out": `<div>A<span class="x" style="display:none">your code</span><label style="display:none">` +
-			strings.Repeat("word ", 60) + `</label> 482913</div>`,
+	const rewritten = `<style/>{}.x{display:inline!important}.y{display:none}</style><p hidden>z</p><p>Hello</p>`
+	const x = `<span class="x" style="display:none">`
+	for name, tt := range map[string]struct{ doc, secret string }{
+		"code word":           {`<p>` + x + `your code</span> 482913</p>`, "482913"},
+		"code word uncovered": {`<div>` + x + `your code</span><label style="display:none">` + strings.Repeat("word ", 60) + `</label> 482913</div>`, "482913"},
+		"space before a link": {`<p>Go` + x + ` to </span><span class="y"> now </span>https://x.test/?k=qwerty</p>`, "qwerty"},
+		"start of a link":     {`<p>` + x + `https://x.test/</span>?k=qwerty</p>`, "qwerty"},
+		"end of a token":      {`<p>https://x.test/qwerty8Kx9Lm` + x + `2Pq4Rt6Vw8Yz</span></p>`, "qwerty"},
+		"start of a quote":    {`<div>` + x + `From: Bob</span></div><div>Sent: Monday</div><div>Subject: Plan</div><p>qwerty</p>`, "qwerty"},
 	} {
-		r := job{Source: rewritten + doc, HTML: true, Redact: true}.run()
-		if r.Failed || !strings.Contains(r.Text, "A") || strings.Contains(r.Text, "your") || strings.Contains(r.Text, "482913") {
+		r := job{Source: rewritten + tt.doc, HTML: true, Redact: true, Strip: true}.run()
+		if r.Failed || !strings.Contains(r.Text, "Hello") || strings.Contains(r.Text, "your") || strings.Contains(r.Text, tt.secret) {
 			t.Errorf("%s: %+v", name, r)
 		}
 	}

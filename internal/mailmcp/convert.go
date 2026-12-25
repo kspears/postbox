@@ -96,26 +96,37 @@ type result struct {
 
 func (j job) run() result {
 	var r result
-	var was []string
-	var ok bool
-	if r.Text, r.Cut, was, ok = bodyText(j.Source, j.HTML); !ok {
+	rs, ok := readings(j.Source, j.HTML)
+	if !ok {
 		return result{Failed: true}
 	}
-	if j.Strip {
-		r.Text, r.Quote = stripQuoted(r.Text)
-		for i := range was {
-			was[i], _ = stripQuoted(was[i])
+	for i, b := range rs {
+		text := b.text
+		if j.Strip {
+			var quote bool
+			text, quote = stripQuoted(text)
+			r.Quote = r.Quote || quote
+			for k, w := range b.was {
+				b.was[k], _ = stripQuoted(w)
+			}
 		}
-	}
-	switch {
-	case !j.Redact:
-	case j.Cut || r.Cut:
-		r.Text = redactCutBody(r.Text)
-	default:
-		r.Text = redact(r.Text)
-		for _, w := range was {
-			r.Text = keepMasks(r.Text, w)
+		r.Cut = b.cut
+		switch {
+		case !j.Redact:
+		case j.Cut || r.Cut:
+			text = redactCutBody(text)
+		default:
+			text = redact(text)
+			for _, w := range b.was {
+				if w != "" {
+					text = keepMasks(text, w)
+				}
+			}
 		}
+		if i > 0 {
+			text = keepShown(text, r.Text)
+		}
+		r.Text = text
 	}
 	if j.Chars > 0 {
 		r.page(j)

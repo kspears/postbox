@@ -1,6 +1,7 @@
 package mailmcp
 
 import (
+	"index/suffixarray"
 	"regexp"
 	"strings"
 	"unicode"
@@ -52,61 +53,89 @@ func bodyEnd(src pbmail.Source, complex bool) string {
 	return ""
 }
 
-// bodyText is a message body as plain text, without what Postbox's rendering would hide from a
+// reading is a body's text. cut reports that it is not the whole body, which is too complex to
+// convert (see compose.VisibleText). was is the text before each time hidden text was taken out
+// of it, for keepMasks.
+type reading struct {
+	text string
+	cut  bool
+	was  []string
+}
+
+// readings is a message body as plain text, without what Postbox's rendering would hide from a
 // person, or would hide but for the sanitiser removing the tag that hides it (see
 // compose.DropHidden). An HTML body's hidden attribute becomes display:none first, because the
 // sanitiser drops the attribute and the text would show; that rewrite runs only in the
-// conversion helper (see convert), whose memory limit bounds the tree it builds. The rewrite can
-// change what the body's style means, so text is left out if the style as rewritten or as sent
-// hides it. cut reports that the text is not the whole body, which is too complex to convert (see
-// compose.VisibleText). was is the text before each time hidden text was taken out of it, for
-// keepMasks. ok is false when the hidden attributes could not be rewritten, or the style sheet was
-// cut for its length (render.MaxStyleSheet): the body is then not read at all, because its hidden
-// text would show. A body of maxSourceBytes holds a sheet that long only when the sheet grows as
-// it is read: a NUL becomes three bytes, and unhide writes the < of a style element inside an svg
-// as four.
-func bodyText(source string, html bool) (text string, cut bool, was []string, ok bool) {
+// conversion helper (see convert), whose memory limit bounds the tree it builds.
+//
+// The rewrite can change what the body's style means: a style element moves, or its text is
+// escaped. The first reading leaves out what the style as rewritten hides. If webmail's, the
+// style as sent, is another one, a second reading leaves out what either hides, and the first says
+// what the second may show (see keepShown).
+//
+// ok is false when the hidden attributes could not be rewritten, or the style sheet was cut for
+// its length (render.MaxStyleSheet): the body is then not read at all, because its hidden text
+// would show. A body of maxSourceBytes holds a sheet that long only when the sheet grows as it is
+// read: a NUL becomes three bytes, and unhide writes the < of a style element inside an svg as
+// four.
+func readings(source string, html bool) (rs []reading, ok bool) {
 	if !html {
-		return strings.TrimSpace(source), false, nil, true
+		return []reading{{text: strings.TrimSpace(source)}}, true
 	}
 	doc, ok := unhide(source)
 	if !ok {
-		return "", false, nil, false
+		return nil, false
 	}
 	// source too, which is what webmail reads: unhide can take a long style element out, and the
 	// rules after it, cut there, would count here.
 	if render.StyleCut(source) || render.StyleCut(doc) {
-		return "", false, nil, false
+		return nil, false
 	}
 	res := render.HTML(doc, render.Options{})
-	text, cut = compose.VisibleText(res.HTML, res.CSS)
 	sheets := []string{res.CSS}
-	// Webmail's style is the source's, and a tree written back out can hold another: a style
-	// element moves, or its text is escaped.
 	if doc != source {
 		if sent := render.StyleSheet(source); sent != res.CSS {
 			sheets = append(sheets, sent)
 		}
 	}
-	// First with the rewritten style alone, then with both: what is masked after the first stays so.
-	for n := 1; n <= len(sheets); n++ {
+	var r reading
+	r.text, r.cut = compose.VisibleText(res.HTML, res.CSS)
+	for i := range sheets {
+		more := sheets[1 : i+1]
 		// source, not doc: a tree written back out does not always parse to the same tree.
-		visible, dropCut := compose.DropHidden(source, sheets[:n]...)
-		if visible == source && n == 1 {
-			continue
+		visible, dropCut := compose.DropHidden(source, res.CSS, more...)
+		if visible != source || i > 0 {
+			if doc, ok = unhide(visible); !ok {
+				return nil, false
+			}
+			// The sheets stay the whole body's: their text can be among what was dropped.
+			text, again := compose.VisibleText(render.HTML(doc, render.Options{}).HTML, res.CSS, more...)
+			if i > 0 {
+				// A space, so that what stood before and after a gap does not become one word.
+				text = strings.ReplaceAll(text, compose.Dropped, compose.Dropped+" ")
+			}
+			// A cut conversion counts though a later one is whole: was then ends at the cut, and
+			// what masks a number can be past it.
+			r = reading{closeGaps(text), r.cut || again || dropCut, append(r.was, r.text)}
 		}
-		if doc, ok = unhide(visible); !ok {
-			return "", false, nil, false
-		}
-		was = append(was, text)
-		// The sheets stay the whole body's: their text can be among what was dropped.
-		shown, again := compose.VisibleText(render.HTML(doc, render.Options{}).HTML, sheets[:n]...)
-		// A cut conversion counts though a later one is whole: was then ends at the cut, and what
-		// masks a number can be past it.
-		text, cut = closeGaps(shown), cut || again || dropCut
+		rs = append(rs, r)
 	}
-	return text, cut, was, true
+	return rs, true
 }
+
+// keepShown is s, a second reading, with each word that first, the first one, does not show as
+// "[…]": a hidden text can be what masked a link's token, or what made a quote be left out.
+func keepShown(s, first string) string {
+	shown := suffixarray.New([]byte(first))
+	return word.ReplaceAllStringFunc(s, func(w string) string {
+		if shown.Lookup([]byte(w), 1) == nil {
+			return "[…]"
+		}
+		return w
+	})
+}
+
+var word = regexp.MustCompile(`\S+`)
 
 var goneLine = regexp.MustCompile(`(?m)^[ \t]*` + compose.Dropped + `[ \t` + compose.Dropped + `]*(?:\n|\z)`)
 
