@@ -13,7 +13,7 @@
     type Preferences,
   } from './api';
   import { untrack } from 'svelte';
-  import { SvelteMap } from 'svelte/reactivity';
+  import { SvelteMap, SvelteSet } from 'svelte/reactivity';
   import { formatAddresses, parseAddresses } from './addresses';
   import RecipientInput from './RecipientInput.svelte';
   import type RichEditor from './RichEditor.svelte';
@@ -74,6 +74,9 @@
   const images = new SvelteMap<string, string>();
   // What those images hold, by file, as two may share a Content-ID.
   const contents = new WeakMap<DraftAttachment, Blob>();
+  // Images that did not load. The body shows them empty and nothing here could bring them back,
+  // so they are listed with the files, and only taking them off that list removes them.
+  const unloaded = new SvelteSet<DraftAttachment>();
   // Images already in a reopened draft are fetched before the editor shows them.
   const imagesReady = Promise.all(
     untrack(() => attachments)
@@ -81,12 +84,12 @@
       .map(async (a) => {
         try {
           const response = await fetch(partURL(a.folder!, a.uid!, a.part!), { credentials: 'same-origin' });
-          if (!response.ok) return;
+          if (!response.ok) throw new Error(String(response.status));
           const content = new Blob([await response.blob()], { type: bitmapType(a.type) });
           contents.set(a, content);
           images.set(a.contentId!, URL.createObjectURL(content));
         } catch {
-          // The image shows empty; it is still sent.
+          unloaded.add(a);
         }
       }),
   );
@@ -122,7 +125,7 @@
     const html = mode === 'rich' ? (editor ? editor.html() : richStart) : '';
     // Images taken out of the body are not sent.
     const shown = mode === 'rich' ? editor?.shownImages() : undefined;
-    const kept = attachments.filter((a) => !(shown && a.inline && a.contentId && !shown.includes(a.contentId)));
+    const kept = attachments.filter((a) => !(shown && a.inline && a.contentId && !shown.includes(a.contentId)) || unloaded.has(a));
     const from = identity(fromId);
     return {
       ...start,
@@ -153,22 +156,13 @@
     if (!busy) timer = setTimeout(() => void persist(), 2000);
   }
 
-  /** Holds the images that saving or sending draft would lose: taken out of the body, they are
-   * only in the copy it replaces, and undo or "Plain text" can bring them back. Returns those
-   * it cannot hold, because they never loaded. */
-  async function holdRemoved(draft: Draft): Promise<DraftAttachment[]> {
-    const lost: DraftAttachment[] = [];
+  /** Holds the images that are not in draft: taken out of the body, they are only in the copy on
+   * the server that draft replaces, and undo or "Plain text" can bring them back. */
+  async function holdRemoved(draft: Draft): Promise<void> {
     for (const a of attachments) {
-      if (draft.attachments.includes(a) || a.data !== undefined || !a.uid || a.uid !== draft.uid) continue;
       const content = contents.get(a);
-      try {
-        if (content) a.data = await read(content);
-        else lost.push(a);
-      } catch {
-        lost.push(a);
-      }
+      if (content && a.data === undefined && !draft.attachments.includes(a)) a.data = await read(content);
     }
-    return lost;
   }
 
   // Saves what changed, if anything, and reports whether the draft on the server is now current.
@@ -182,11 +176,7 @@
       saving = true;
       // As it is now: "Plain text" may change the files while this save runs.
       const content = $state.snapshot(draft);
-      for (const a of await holdRemoved(draft)) {
-        // Better a file too many in the draft than one lost.
-        draft.attachments.push(a);
-        content.attachments.push($state.snapshot(a));
-      }
+      await holdRemoved(draft);
       const result = await saveDraft(content);
       saving = false;
       if (!result.ok) {
@@ -253,10 +243,10 @@
       busy = false;
       return;
     }
-    const content = $state.snapshot(draft);
-    await holdRemoved(draft);
     dirty = false;
-    const result = await send(content);
+    const result = await send(draft);
+    // It may have replaced the draft and failed after that.
+    if (!result.ok) await holdRemoved(draft);
     busy = false;
     if (!result.ok) {
       changed();
@@ -339,9 +329,12 @@
         refused = strings.compose.tooLarge(fileSize(view.sizeLimit));
         continue;
       }
+      let content: Blob;
       let data: string;
       try {
-        data = await read(file);
+        // A copy: the file itself may change or go before it is needed again.
+        content = new Blob([await file.arrayBuffer()]);
+        data = await read(content);
       } catch {
         continue;
       }
@@ -357,7 +350,7 @@
       const added = attachments[attachments.length - 1]!;
       // Set on the state, not on a, which would keep it after the save has cleared it.
       added.data = data;
-      if (inline) contents.set(added, file);
+      if (inline) contents.set(added, content);
       changed();
     }
     return placed;
@@ -380,7 +373,7 @@
   }
 
   // Images in the body show there; the list holds the rest.
-  const shown = $derived(attachments.filter((a) => !(mode === 'rich' && a.inline)));
+  const shown = $derived(attachments.filter((a) => !(mode === 'rich' && a.inline) || unloaded.has(a)));
 </script>
 
 <section
@@ -465,7 +458,7 @@
 
     {#if shown.length > 0}
       <ul class="attachments" aria-label={strings.reading.attachments}>
-        {#each shown as a, i (a.contentId ?? a.part ?? `${i} ${a.name}`)}
+        {#each shown as a (a)}
           <li>
             <span>{a.name}</span>
             <span class="size">{fileSize(a.size)}</span>

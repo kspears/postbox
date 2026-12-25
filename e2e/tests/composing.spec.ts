@@ -33,8 +33,8 @@ async function drop(target: Locator, files: DropFile[]): Promise<void> {
 }
 
 /** A part fetched over IMAP, with its quoted-printable encoding undone. */
-async function partText(account: string, subject: string, part: string): Promise<string> {
-  const raw = await fetchBySubject(account, 'INBOX', subject, `BODY.PEEK[${part}]`);
+async function partText(account: string, subject: string, part: string, folder = 'INBOX'): Promise<string> {
+  const raw = await fetchBySubject(account, folder, subject, `BODY.PEEK[${part}]`);
   return raw.replace(/=\r?\n/g, '').replace(/=([0-9A-F]{2})/g, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)));
 }
 
@@ -120,6 +120,11 @@ async function expectDraft(subject: string, check: (structure: string) => void):
   }).toPass({ timeout: 15_000 });
 }
 
+/** Waits until the HTML of the draft, with its image beside it, passes check. */
+async function expectHTML(subject: string, check: (html: string) => void): Promise<void> {
+  await expect(async () => check(await partText('writer@example.test', subject, '1.1.2', 'Drafts'))).toPass({ timeout: 15_000 });
+}
+
 /** The content of a part in base64, as another IMAP client fetches it. */
 async function partBase64(account: string, folder: string, subject: string, part: string): Promise<string> {
   const raw = await fetchBySubject(account, folder, subject, `BODY.PEEK[${part}]`);
@@ -191,29 +196,34 @@ test('changing to plain text while the draft is being saved keeps its image', as
   expect(await partBase64('writer@example.test', 'Drafts', subject, '2')).toBe(png);
 });
 
-test('an image that did not load stays in the draft when deleted, and undo brings it back', async ({ page }) => {
+test('an image that did not load is listed, and stays with the draft until removed there', async ({ page }) => {
   const subject = `Not loaded ${Date.now()}`;
   await draftWithImage(page, subject);
-  await page.route('**/api/attachment?**', (route) => route.abort());
+  await page.route('**/api/attachment?**', (route) => route.fulfill({ status: 404, json: { error: 'not_found' } }));
   await page.reload();
   await page.getByRole('region', { name: 'Conversations' }).getByRole('listitem').filter({ hasText: subject }).getByRole('link').click();
   const composer = page.getByRole('region', { name: subject });
   const body = composer.getByLabel('Message');
+  const files = composer.getByRole('list', { name: 'Attachments' });
   await expect(body.locator('img')).toHaveCount(1);
+  await expect(files).toContainText('dot.png');
+  // The body is all it is in; the list says it is still there.
   await body.press('ControlOrMeta+a');
   await page.keyboard.type('Words alone.');
   await expect(body.locator('img')).toHaveCount(0);
-  await expect(composer.getByText('Draft saved')).toBeVisible({ timeout: 10_000 });
-  await expectDraft(subject, (structure) => expect(structure).toMatch(/"image" "png".*"inline"/));
-  expect(await fetchBySubject('writer@example.test', 'Drafts', subject, 'BODY.PEEK[1.1.1]')).toContain('Words alone.');
+  await expectHTML(subject, (html) => expect(html).toMatch(/Words alone\.(?!.*cid:)/s));
+  await expect(files).toContainText('dot.png');
+  expect(await partBase64('writer@example.test', 'Drafts', subject, '1.2')).toBe(png);
 
   await expect(async () => {
     await body.press('ControlOrMeta+z');
     await expect(body.locator('img')).toHaveCount(1, { timeout: 100 });
   }).toPass();
-  await expect(composer.getByText('Draft saved')).toBeVisible({ timeout: 10_000 });
-  await expectDraft(subject, (structure) => expect(structure).toMatch(/"image" "png".*"inline"/));
+  await expectHTML(subject, (html) => expect(html).toContain('<img src="cid:'));
   expect(await partBase64('writer@example.test', 'Drafts', subject, '1.2')).toBe(png);
+
+  await files.getByRole('button', { name: 'Remove dot.png' }).click();
+  await expectDraft(subject, (structure) => expect(structure).not.toContain('"png"'));
 });
 
 test('criterion 23: signatures follow the From identity, and a refused sender keeps the draft', async ({ page }) => {
