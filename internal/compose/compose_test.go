@@ -197,7 +197,7 @@ func TestBuildRefusesTooManyFiles(t *testing.T) {
 		mediaType string
 		inline    bool
 		most      int
-	}{{"application/pdf", false, 9_995}, {"image/png", true, 9_994}, {"Message/RFC822", false, 4_997}} {
+	}{{"application/pdf", false, 9_995}, {"image/png", true, 9_994}, {"Message/RFC822", false, 4_997}, {" message/rfc822 ; x=y", false, 4_997}} {
 		draft := func(n int) *Draft {
 			d := NewDraft(Person{Email: "a@example.test"})
 			d.Attachments = make([]Attachment, n)

@@ -30,9 +30,9 @@ const maxInlineOutput = 24 << 20
 type Result struct {
 	HTML string // a fragment for <body>
 	CSS  string // filtered <style> blocks, for <head>
-	// StyleDropped: the <style> blocks were longer than MaxStyleSheet, so CSS is empty and the
-	// text they hide shows.
-	StyleDropped bool
+	// StyleCut: the <style> blocks were longer than MaxStyleSheet, so text that the rest of them
+	// hides shows.
+	StyleCut bool
 	// RemoteImages counts remote images left out because Options.RemoteImages was false.
 	RemoteImages int
 }
@@ -93,7 +93,7 @@ var dataImage = regexp.MustCompile(`^image/(png|gif|jpeg|jpg|webp|bmp);base64,[A
 func HTML(doc string, opts Options) Result {
 	var res Result
 	sheet := styleBlocks(doc)
-	res.CSS, res.StyleDropped = FilterStyleSheet(sheet), len(sheet) > MaxStyleSheet
+	res.CSS, res.StyleCut = FilterStyleSheet(sheet), len(sheet) > MaxStyleSheet
 	clean := policy.Sanitize(doc)
 	res.HTML = rewrite(clean, opts, &res.RemoteImages)
 	return res

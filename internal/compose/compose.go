@@ -114,7 +114,7 @@ func partsOf(d *Draft) int {
 		n++
 	}
 	for _, a := range d.Attachments {
-		if strings.HasPrefix(strings.ToLower(mediaType(oneLine(a.Type))), "message/") {
+		if t, _, _ := mime.ParseMediaType(mediaType(oneLine(a.Type))); strings.HasPrefix(t, "message/") {
 			n++
 		}
 	}

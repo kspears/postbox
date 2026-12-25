@@ -83,26 +83,25 @@ test('a message nested 16,000 parts deep is forwarded whole', async ({ page, bas
   }
 });
 
-// The CSS parser holds hundreds of times a sheet's size, so past 512 KiB in all none of a message's
-// <style> blocks is used. The message opens without them.
-test('a message with over 512 KiB of style opens without it', async ({ page }) => {
+// The CSS parser holds over a hundred times a sheet's size, so only the first 512 KiB of a message's
+// <style> blocks are used. The message opens without the rest.
+test('a message with over 512 KiB of style opens without the rest', async ({ page }) => {
   const account = 'deep@example.test';
   const run = Date.now();
   await signIn(page, account, seedPassword());
   await expectInbox(page);
   const pane = page.getByRole('region', { name: 'Reading pane' });
-  for (const [size, styled] of [[400, true], [600, false]] as const) {
+  for (const [size, whole] of [[400, true], [600, false]] as const) {
     const subject = `${size} KiB of style ${run}`;
     const rule = 'td, .c { color: rgb(10, 20, 30); padding: 1px }\r\n';
-    const style = `<style>.note { display: none }\r\n${rule.repeat((size << 10) / rule.length)}</style>`;
+    const style = `<style>${rule.repeat((size << 10) / rule.length)}</style><style>.note { display: none }</style>`;
     await deliver(account, subject, `<html><head>${style}</head><body><p class="c">Hello</p><p class="note">Note</p></body></html>`, ['MIME-Version: 1.0', 'Content-Type: text/html']);
     await arrived(account, 'INBOX', subject);
     await page.getByRole('link', { name: subject }).click();
     await expect(pane.getByRole('heading')).toHaveText(subject);
     const body = pane.frameLocator('iframe');
-    await expect(body.getByText('Hello')).toBeVisible();
-    await expect(body.getByText('Hello')).toHaveCSS('padding-top', styled ? '1px' : '0px');
-    await expect(body.getByText('Note')).toBeVisible({ visible: !styled });
+    await expect(body.getByText('Hello')).toHaveCSS('padding-top', '1px');
+    await expect(body.getByText('Note')).toBeVisible({ visible: !whole });
   }
 });
 

@@ -7,6 +7,7 @@ import (
 
 	"github.com/emersion/go-imap/v2"
 
+	"github.com/kspears/postbox/internal/compose"
 	"github.com/kspears/postbox/internal/render"
 )
 
@@ -63,7 +64,7 @@ func TestHiddenAttributeWithLongStyle(t *testing.T) {
 	}
 }
 
-// Text that a style sheet hides is not read when the sanitiser drops the sheet for its length
+// Text that a style sheet hides is not read when the sanitiser cuts the sheet for its length
 // (render.MaxStyleSheet). A body as long as is read holds such a sheet only when the sheet grows
 // as it is read; the body is then not read at all. Any other is read as it was before the limit.
 func TestLongStyleSheetHidesOrIsNotRead(t *testing.T) {
@@ -107,9 +108,30 @@ func TestLongStyleSheetHidesOrIsNotRead(t *testing.T) {
 						t.Errorf("%s: ok %v, %.100q", where, ok, got)
 					}
 					if tt.grows == 3 && size > render.MaxStyleSheet/3+1000 && ok {
-						t.Errorf("%s: read, though its style sheet is dropped", where)
+						t.Errorf("%s: read, though its style sheet is cut", where)
 					}
 				}
+			}
+		}
+	}
+}
+
+// Of a body longer than is read, webmail uses style that is not read here. As long as no rule there
+// hides text, all that is read here shows in webmail too: a rule that shows text counts for both.
+func TestLongStyleSheetShowsTheSameText(t *testing.T) {
+	const body = `<p>Hello</p><p class="x" style="display:none">SECRET</p>`
+	for _, show := range []string{".x{display:block!important}", ".x{color:red}"} {
+		for _, before := range []int{0, 100 << 10, maxSourceBytes - 1000} {
+			fill := func(n int) string { return strings.Repeat("td{color:red}\n", n/14) }
+			doc := "<style>" + fill(before) + show + "</style>" + body + "<style>" + fill(700<<10) + "</style>"
+			read, _, _, ok := bodyText(doc[:maxSourceBytes], true)
+			page := render.HTML(doc, render.Options{})
+			shown, _ := compose.VisibleText(page.HTML, page.CSS)
+			if !ok || !page.StyleCut || !strings.Contains(shown, "Hello") {
+				t.Fatalf("%s after %d bytes: read %v, cut %v, webmail shows %q", show, before, ok, page.StyleCut, shown)
+			}
+			if strings.Contains(read, "SECRET") != strings.Contains(shown, "SECRET") {
+				t.Errorf("%s after %d bytes: read here %q, webmail shows %q", show, before, read, shown)
 			}
 		}
 	}

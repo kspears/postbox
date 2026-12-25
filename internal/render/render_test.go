@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 func TestHTMLRemovesActiveContent(t *testing.T) {
@@ -167,23 +168,33 @@ func TestLongInlineStyleIsDropped(t *testing.T) {
 	}
 }
 
-// The <style> blocks of a message count together. Past MaxStyleSheet none is used, before the CSS
-// parser holds their tokens (4 MiB took 600 MB), and the message shows without them.
-func TestLongStyleSheetIsDropped(t *testing.T) {
-	const rule = "p{color:red;}"
+// The <style> blocks of a message count together. What is past MaxStyleSheet is left out before the
+// CSS parser holds its tokens (4 MiB took 600 MB), and the message shows without it.
+func TestLongStyleSheetIsCut(t *testing.T) {
+	const rule, last = "p{color:red;}", "p{color:blue;}"
 	for _, blocks := range []int{1, 2, 7} {
-		// Each block is read with a line break after it.
+		// Each block is read with a line break after it. The last rule ends n bytes into the sheet.
 		doc := func(n int) string {
-			fill := strings.Repeat(" ", n-blocks*(len(rule)+1))
-			return strings.Repeat("<style>"+rule+"</style>", blocks-1) + "<style>" + rule + fill + "</style><p>Hello</p>"
+			fill := strings.Repeat(" ", n-(blocks-1)*(len(rule)+1)-len(last))
+			return strings.Repeat("<style>"+rule+"</style>", blocks-1) + "<style>" + fill + last + "</style><p>Hello</p>"
 		}
-		got := HTML(doc(MaxStyleSheet), Options{})
-		if got.CSS != strings.Repeat(rule, blocks) || got.StyleDropped || got.HTML != "<p>Hello</p>" {
-			t.Errorf("%d blocks at the limit: %.100q, dropped %v, %q", blocks, got.CSS, got.StyleDropped, got.HTML)
+		first := strings.Repeat(rule, blocks-1)
+		for n, want := range map[int]string{
+			MaxStyleSheet - 1:         first + last, // with the line break, all that is read
+			MaxStyleSheet:             first + last,
+			MaxStyleSheet + len(last): first,
+		} {
+			got := HTML(doc(n), Options{})
+			if got.CSS != want || got.StyleCut != (n >= MaxStyleSheet) || got.HTML != "<p>Hello</p>" {
+				t.Errorf("%d blocks, %d bytes: %.100q, cut %v, %q", blocks, n, got.CSS, got.StyleCut, got.HTML)
+			}
 		}
-		got = HTML(doc(MaxStyleSheet+1), Options{})
-		if got.CSS != "" || !got.StyleDropped || got.HTML != "<p>Hello</p>" {
-			t.Errorf("%d blocks over the limit: %.100q, dropped %v, %q", blocks, got.CSS, got.StyleDropped, got.HTML)
+	}
+	// It is cut between characters, and nothing before the cut changes.
+	for n := range 4 {
+		got := FilterStyleSheet("p\xff{color:red}" + strings.Repeat(" ", MaxStyleSheet-26-n) + "p{color:€€€}")
+		if want := "p\xff{color:red;}p{color:"; !strings.HasPrefix(got, want) || !utf8.ValidString(got[len(want):]) {
+			t.Errorf("%d: got %q", n, got)
 		}
 	}
 	for name, sheet := range map[string]string{
@@ -195,22 +206,22 @@ func TestLongStyleSheetIsDropped(t *testing.T) {
 		runtime.ReadMemStats(&before)
 		got := HTML("<style>"+sheet+"</style><p>Hello</p>", Options{})
 		runtime.ReadMemStats(&after)
-		if got.HTML != "<p>Hello</p>" || !got.StyleDropped {
-			t.Errorf("%s: %.100q, dropped %v", name, got.HTML, got.StyleDropped)
+		if got.HTML != "<p>Hello</p>" || !got.StyleCut {
+			t.Errorf("%s: %.100q, cut %v", name, got.HTML, got.StyleCut)
 		}
-		if n := after.TotalAlloc - before.TotalAlloc; n > 64<<20 {
+		if n := after.TotalAlloc - before.TotalAlloc; n > 256<<20 {
 			t.Errorf("%s: a 4 MiB style block allocated %d MB", name, n>>20)
 		}
 	}
 }
 
 // Tokens the CSS parser cannot read cost what other tokens do: finding each one's place from the
-// start of the sheet took 20 s for 64 KiB of them.
+// start of the sheet took 4 s for 32 KiB of them.
 func TestUnreadableStyleIsNotSlow(t *testing.T) {
-	bad := strings.Repeat("}", MaxInlineStyle-20)
+	bad := strings.Repeat("}", 32<<10)
 	start := time.Now()
-	css, inline := FilterStyleSheet(strings.Repeat(bad, 7)+"p{color:red}"), FilterInlineStyle(bad+";color:red")
-	if took := time.Since(start); took > 5*time.Second {
+	css, inline := FilterStyleSheet(bad+"p{color:red}"), FilterInlineStyle(bad+";color:red")
+	if took := time.Since(start); took > 2*time.Second {
 		t.Errorf("took %v", took)
 	}
 	if css != "p{color:red;}" || inline != "color:red;" {

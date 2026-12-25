@@ -477,14 +477,15 @@ and `body`.
   under 0.1, by a style attribute or by a style sheet rule whose selector is a plain tag, class
   or id, with a later or more specific visible value winning as in a browser. A style
   attribute over 64 KiB (not counting a `display:none;` it starts with) hides nothing: Postbox's sanitiser drops it whole, so what it would
-  hide shows in Postbox's reader and is read here too. Style blocks of more than 512 KiB together
-  are dropped the same way, but a body with them is not read here at all: it is "[This message
-  could not be turned into text.]", marked `body_cut`, so no text such a sheet hides is read. The
-  server reads no more than 512 KiB of a body, so only a sheet that grows while it is read gets
-  there: each NUL in it becomes three bytes, and the rewrite of `hidden` attributes (below) writes
-  some characters of a style element inside an `svg` as several. Of a longer body, whose blocks
-  webmail drops, the part read here keeps its own, so it can hide more than Postbox's reader does,
-  never less. The `hidden` attribute hides whatever the
+  hide shows in Postbox's reader and is read here too. Of a message's style blocks, taken
+  together, the sanitiser uses the first 512 KiB, in Postbox's reader and here. A body whose
+  blocks are cut so is not read here at all: it is "[This message could not be turned into
+  text.]", marked `body_cut`, so no text that the rest of them hides is read. The server reads no
+  more than 512 KiB of a body, so only a sheet that grows while it is read gets there: each NUL in
+  it becomes three bytes, and the rewrite of `hidden` attributes (below) writes some characters of
+  a style element inside an `svg` as several. The sheet found in the start of a longer body is the
+  start of the one webmail uses, so a rule read here that shows text shows it there too, unless
+  webmail reads a later one that hides it (below). The `hidden` attribute hides whatever the
   length of the style beside it. Inside an
   `@media` whose type is `screen`, `all`, absent or negated, only declarations that hide count,
   and its conditions are not read: a rule there may hide more from Claude than a person sees,
@@ -675,7 +676,7 @@ and `body`.
 - A body the HTML parser refuses, nested over 512 elements deep, is that line alone; one that
   also holds the word `hidden` is "[This message could not be turned into text.]" instead,
   since the hidden-attribute rewrite cannot parse it (above), as is one whose style sheet was
-  dropped for its length. A body
+  cut for its length. A body
   whose transfer encoding (base64 or quoted-printable) breaks part-way is read up to the fault
   and ends in "[The rest of this message could not be decoded.]". Both are marked `body_cut`;
   when several apply, the line names the one that cuts the text first. Webmail shows such
