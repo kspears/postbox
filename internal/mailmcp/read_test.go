@@ -280,6 +280,20 @@ func TestHiddenLinkAddressKeepsWords(t *testing.T) {
 	}
 }
 
+// Characters no font draws can spell text for a model: where webmail drops them they are left out.
+func TestHiddenRewriteUnseenText(t *testing.T) {
+	secret := strings.Map(func(r rune) rune { return r + 0xE0000 }, "SECRET")
+	for _, doc := range []string{
+		`<p hidden>z</p><p>Hello</p><svg><p>` + secret + `</p></svg>`,
+		`<p hidden>z</p><p>Hello</p><svg><p>` + secret + ` ]]></p></svg>`,
+		`<p>Hello</p><p hidden>z</p><head><p>` + secret + `</p>`,
+	} {
+		if r := (job{Source: doc, HTML: true}).run(); strings.Contains(r.Text, secret) || !r.Cut && r.Text != "Hello" {
+			t.Errorf("%+q: %+v", doc, r)
+		}
+	}
+}
+
 // Webmail's page has a doctype, so there a table ends the paragraph it stands in.
 func TestTableInParagraph(t *testing.T) {
 	for doc, want := range map[string]string{

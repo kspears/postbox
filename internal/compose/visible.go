@@ -167,10 +167,11 @@ func DropHidden(doc, sheet string, more ...string) (visible string, cut bool) {
 }
 
 // DropUnseen returns doc, an HTML body as sent, without the text and link addresses that show
-// once rewrite has changed it and not in render.HTML's rendering of doc itself, in webmail's page:
-// a parse and a write-back settle how tags nest, and the sanitiser, which removes tags one by one,
-// leaves them nested otherwise, as page does. sheet is the style of the rewritten body and sent that of doc, and what hides
-// is what VisibleText says hides. A doc with no such text is returned as it is.
+// once rewrite has changed it and not in render.HTML's rendering of doc itself, in webmail's
+// page: a parse and a write-back settle how tags nest, and the sanitiser, which removes tags one
+// by one, leaves them nested otherwise, as page does. sheet is the style of the rewritten body
+// and sent that of doc, and what hides is what VisibleText says hides. A doc with no such text is
+// returned as it is.
 //
 // As in DropHidden, no tag is taken out, each text leaves a Dropped, and marks in place of the
 // texts and addresses tell which show. cut reports that text was dropped because doc passed the
@@ -214,10 +215,10 @@ func DropUnseen(doc string, rewrite func(string) (string, bool), sheet, sent str
 	return visible, webCut || readCut
 }
 
-// replaceShown is doc with its texts that have a character to see and the addresses of the links render.HTML keeps, n of them,
-// replaced by what with gives for each, by its place among them: "" takes it out, leaving a Dropped
-// or noAddress. with reports false for one to keep. fixed reports a text that cannot be edited,
-// which is left as it is and not counted.
+// replaceShown is doc with its texts and the addresses of the links render.HTML keeps, n of them,
+// replaced by what with gives for each, by its place among them: "" takes it out, leaving a
+// Dropped or noAddress. with reports false for one to keep. fixed reports a text that cannot be
+// edited, which is left as it is and not counted.
 func replaceShown(doc string, with func(i int) (string, bool)) (out string, n int, fixed bool) {
 	var b strings.Builder
 	z := nethtml.NewTokenizer(strings.NewReader(doc))
@@ -228,10 +229,14 @@ func replaceShown(doc string, with func(i int) (string, bool)) (out string, n in
 		case foreign && cannotEdit(tt, raw):
 			fixed = true
 		case tt == nethtml.TextToken:
-			if !strings.ContainsFunc(string(z.Text()), seen) {
+			text := string(z.Text())
+			if strings.Trim(text, " \t\r\n\f\x00") == "" {
 				break
 			}
 			if s, ok := with(n); ok {
+				if !strings.ContainsFunc(text, seen) {
+					s = unseenMark(s) // so that it does not make a link count as seen
+				}
 				raw = cmp.Or(s, Dropped)
 			}
 			n++
@@ -266,7 +271,7 @@ func shownMarks(start, doc, sheet, mark string, n int) (shown []bool, rest []str
 	for n := range root.Descendants() {
 		s := attr(n, "href")
 		if n.Type == nethtml.TextNode {
-			s = strings.ReplaceAll(n.Data, Gap, "")
+			s = readMark(strings.ReplaceAll(n.Data, Gap, ""))
 		}
 		for i, m := range strings.Split(s, mark) {
 			if i > 0 {
@@ -277,11 +282,7 @@ func shownMarks(start, doc, sheet, mark string, n int) (shown []bool, rest []str
 				}
 			}
 			if n.Type == nethtml.TextNode {
-				for _, w := range strings.Fields(m) {
-					if strings.ContainsFunc(w, seen) {
-						rest = append(rest, w)
-					}
-				}
+				rest = append(rest, strings.Fields(m)...)
 			}
 		}
 		if n.Type == nethtml.ElementNode && s != "" && !strings.Contains(s, mark) {
@@ -289,6 +290,24 @@ func shownMarks(start, doc, sheet, mark string, n int) (shown []bool, rest []str
 		}
 	}
 	return shown, rest, cut, nil
+}
+
+// tags is where Unicode's tag characters start: ASCII again, in characters no font draws.
+const tags = 0xE0000
+
+// unseenMark is s, which is ASCII, in tag characters.
+func unseenMark(s string) string {
+	return strings.Map(func(r rune) rune { return r + tags }, s)
+}
+
+// readMark undoes unseenMark.
+func readMark(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r >= tags && r < tags+0x80 {
+			return r - tags
+		}
+		return r
+	}, s)
 }
 
 // cannotEdit reports a token after an <svg> or <math> that an edit could change the tree of: there
