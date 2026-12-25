@@ -119,7 +119,7 @@ test('a message cannot be changed until it is known whether it was sent', async 
   // Postbox cannot be reached, and the message never got there.
   await page.route('**/api/send{,?**}', (route) => route.abort('connectionrefused'));
   await composer.getByRole('button', { name: 'Send' }).click();
-  const checking = composer.getByRole('status');
+  const checking = composer.getByRole('status').filter({ hasText: 'Checking' });
   await expect(checking).toHaveText("Can't reach Postbox. Checking whether this message was sent…");
   await expect(body).toHaveAttribute('contenteditable', 'false');
   await expect(composer.getByLabel('Subject')).not.toBeEditable();

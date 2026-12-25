@@ -330,7 +330,7 @@
       }
     }
     dirty = false;
-    if (result.ok || !closed) onSent(save);
+    if (result.ok || !closed) onSent(result.ok ? result.value.id : save);
   }
 
   // Changing From swaps the signature for the new identity's.
