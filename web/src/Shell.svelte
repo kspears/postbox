@@ -24,6 +24,7 @@
     type ErrorCode,
     type Folder,
     type Identity,
+    type LocateDraft,
     type Message,
     type Preferences,
     settings as fetchSettings,
@@ -118,6 +119,31 @@
       return;
     }
     composing = { view: result.value, problem };
+  }
+
+  // Composers that are gone and still saving their draft.
+  let unfinished: LocateDraft[] = [];
+  let gone = false;
+  $effect(() => () => void (gone = true));
+
+  async function composerLeft(locate: LocateDraft, finished: Promise<void>): Promise<void> {
+    unfinished = [...unfinished, locate];
+    await finished;
+    unfinished = unfinished.filter((l) => l !== locate);
+    if (!gone && currentFolder?.role === 'drafts') refreshList();
+  }
+
+  // Opens the draft that the list shows as uid. A composer may have moved it since, or be about
+  // to: the copy to open is the one that leaves, and its own composer stays if it is open.
+  async function openDraft(folder: string, uid: number): Promise<void> {
+    for (const locate of unfinished) {
+      const now = await locate(uid);
+      if (now === null) return failed('internal');
+      if (now) uid = now;
+    }
+    const open = await composer?.locate(uid);
+    if (open === null) failed('internal');
+    else if (open === undefined) await compose('draft', folder, uid);
   }
 
   // view is the composer's that is done. Another may have taken its place since.
@@ -489,10 +515,8 @@
 
   // Opens a conversation in folder; a draft opens in the composer, not the reading pane.
   function openItem(folder: string, id: number, latest?: number): void {
-    if (folderNamed(folder)?.role === 'drafts') {
-      // Opened again, it would lack what its composer has not saved yet.
-      if (!composer?.isDraft(latest)) void compose('draft', folder, latest);
-    } else openMessage(folder, id);
+    if (folderNamed(folder)?.role === 'drafts') void openDraft(folder, latest ?? id);
+    else openMessage(folder, id);
   }
 
   const folderNamed = (name: string): Folder | undefined => folderList.find((f) => f.name === name);
@@ -1022,6 +1046,8 @@
       problem={composing.problem}
       onSent={(id, inWindow) => sent(view, id, inWindow)}
       onClose={() => composerClosed(view)}
+      onLeave={composerLeft}
+      onLeftOut={(recipient) => (notice = { text: strings.compose.leftOut(recipient) })}
       onError={failed}
     />
   {/key}

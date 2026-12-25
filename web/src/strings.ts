@@ -172,6 +172,7 @@ export const strings = {
     linkAddress: 'Link address',
     noRecipients: 'Add at least one recipient.',
     badAddress: (text: string) => `“${text}” is not an email address.`,
+    leftOut: (text: string) => `A draft was saved without “${text}”, which is not an email address.`,
     rejected: 'The mail server rejected this message:',
     // Why a message could not be sent, when the mail server did not say in its own words.
     failure: {

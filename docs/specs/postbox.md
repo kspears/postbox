@@ -393,8 +393,10 @@ Sending:
   was typed until then is saved, or sent if "Send" was pressed. A save that fails after that is
   tried again, at growing intervals of up to five minutes, while the page is open; leaving the page
   before it has worked asks first. One that the server refuses for good is not, and a notice says
-  that it failed. A recipient that is not a whole address by then is left out.
-- Opening a draft from Drafts while its composer is open leaves that composer as it is.
+  that it failed. A recipient that is not an email address by then is left out, and a notice names
+  it.
+- Opening a draft from Drafts while its composer is open leaves that composer as it is. While one
+  that is gone is still saving it, it opens once that has worked, as it was saved.
 - A page left open after the browser signed in to another account can save, send and discard
   nothing there.
 - From pressing "Send" until it is known whether the message was queued, the message can be read

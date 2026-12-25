@@ -407,9 +407,10 @@ test('a half-typed recipient does not keep the text from being saved when anothe
   await typeMore(composer, ' And gloves.');
   await page.getByRole('button', { name: 'Compose', exact: true }).click();
   await expect(composer).toBeHidden();
+  await expect(page.getByRole('status').filter({ hasText: 'A draft was saved without “car”' })).toBeVisible();
   await expectOneDraft(subject, 'Bring this. And gloves.');
   expect(await fetchBySubject(writer, 'Drafts', subject, 'BODY.PEEK[]')).toMatch(/^To: .*bob@example\.test/m);
-  expect(await asksToLeave(page)).toBe(false);
+  await expect.poll(() => asksToLeave(page)).toBe(false);
 });
 
 test('leaving the page asks first until a save that failed after another composer opened has worked', async ({ page }) => {
@@ -449,18 +450,73 @@ test('a save refused for good after another composer opened is not tried again',
   expect(await asksToLeave(page)).toBe(false);
 });
 
-test('opening a draft whose composer is open keeps what it has not saved', async ({ page }) => {
-  const subject = `Opened twice ${Date.now()}`;
-  const composer = await draftWithFile(page, subject);
+/** The draft's row in the Drafts folder, which it opens. */
+async function draftRow(page: Page, subject: string): Promise<Locator> {
   await page.getByRole('navigation', { name: 'Folders' }).getByRole('button', { name: /^Drafts/ }).click();
   const row = page.getByRole('region', { name: 'Conversations' }).getByRole('listitem').filter({ hasText: subject });
   await expect(row).toBeVisible();
+  return row;
+}
+
+for (const file of [true, false]) {
+  const kind = file ? 'with a file' : 'without files';
+  const start = async (page: Page, subject: string): Promise<Locator> => {
+    const composer = await draftWithFile(page, subject);
+    if (!file) {
+      await composer.getByRole('button', { name: 'Remove notes.txt' }).click();
+      await expect(composer.getByText('Draft saved')).toBeHidden();
+      await expect(composer.getByText('Draft saved')).toBeVisible({ timeout: 10_000 });
+    }
+    return composer;
+  };
+
+  test(`a draft ${kind} opened from the copy that a lost save stored keeps its composer`, async ({ page }) => {
+    const subject = `Lost and opened ${file} ${Date.now()}`;
+    const composer = await start(page, subject);
+    const row = await draftRow(page, subject);
+    await page.route('**/api/drafts', loseAnswer, { times: 1 });
+    // The list is loaded again once the save has failed, and shows the new copy.
+    await typeMore(composer, ' And gloves.');
+    await expect(page.getByRole('status').filter({ hasText: failed })).toBeVisible({ timeout: 10_000 });
+    await page.waitForLoadState('networkidle');
+    await typeMore(composer, ' And a map.');
+    await row.getByRole('link').click();
+    await expect(composer.getByLabel('Message')).toContainText('And a map.');
+    await typeMore(composer, ' And a rope.');
+    await expectOneDraft(subject, 'Bring this. And gloves. And a map. And a rope.', file);
+  });
+
+  test(`a draft ${kind} opened while its earlier composer still saves it opens as saved`, async ({ page }) => {
+    const subject = `Opened early ${file} ${Date.now()}`;
+    const composer = await start(page, subject);
+    const row = await draftRow(page, subject);
+    const { asked, release } = await hold(page, '**/api/drafts');
+    await typeMore(composer, ' And gloves.');
+    await page.getByRole('button', { name: 'Compose', exact: true }).click();
+    await asked;
+    await expect(composer).toBeHidden();
+    await row.getByRole('link').click();
+    await page.waitForTimeout(1_000);
+    release();
+    await expect(composer.getByLabel('Message')).toContainText('Bring this. And gloves.');
+    await typeMore(composer, ' And a rope.');
+    await expectOneDraft(subject, 'Bring this. And gloves. And a rope.', file);
+  });
+}
+
+test('opening a draft whose composer is open keeps what it has not saved', async ({ page }) => {
+  const subject = `Opened twice ${Date.now()}`;
+  const composer = await draftWithFile(page, subject);
+  const row = await draftRow(page, subject);
   await typeMore(composer, ' And gloves.');
   await row.getByRole('link').click();
   await expect(composer.getByLabel('Message')).toContainText('Bring this. And gloves.');
   await expectOneDraft(subject, 'Bring this. And gloves.');
+  // The list still shows the copy that save replaced.
+  await row.getByRole('link').click();
   await typeMore(composer, ' And a rope.');
   await expectOneDraft(subject, 'Bring this. And gloves. And a rope.');
+  await expect(page.getByRole('status').filter({ hasText: failed })).toBeHidden();
 });
 
 test('text typed while Close waits for a save is saved', async ({ page }) => {

@@ -12,6 +12,7 @@
     type DraftAttachment,
     type ErrorCode,
     type Identity,
+    type LocateDraft,
     type Person,
     type Preferences,
     type SavedDraft,
@@ -36,8 +37,13 @@
     onSent: (id: string, inWindow: boolean) => void;
     onClose: () => void;
     onError: (error: ErrorCode) => void;
+    // Another composer takes this one's place, or it was closed. What is unsaved is still being
+    // saved until finished.
+    onLeave: (locate: LocateDraft, finished: Promise<void>) => void;
+    // The draft was saved after that, without a recipient that is not an address.
+    onLeftOut: (recipient: string) => void;
   }
-  const { view, account: signedIn, preferences, problem: sendProblem, onSent, onClose, onError }: Props = $props();
+  const { view, account: signedIn, preferences, problem: sendProblem, onSent, onClose, onError, onLeave, onLeftOut }: Props = $props();
 
   // Kept, as a request can still be open once the page has signed out and has no account.
   // svelte-ignore state_referenced_locally
@@ -156,9 +162,12 @@
       const l = parseAddresses(field);
       // Once another composer has taken this one's place nobody can correct it: what there is
       // is saved without it.
-      if (!l.ok && !closed) {
-        problem = strings.compose.badAddress(l.bad);
-        return null;
+      if (!l.ok) {
+        if (!closed) {
+          problem = strings.compose.badAddress(l.bad);
+          return null;
+        }
+        leftOut = l.bad;
       }
       people.push(l.people);
     }
@@ -185,9 +194,20 @@
     return { draft, files };
   }
 
-  /** Whether this is the draft that has this uid in Drafts. */
-  export function isDraft(n: number | undefined): boolean {
-    return n !== undefined && uid === n;
+  // The uids the draft has had. A list of Drafts may still show an earlier one.
+  const had: number[] = start.uid ? [start.uid] : [];
+
+  /** See LocateDraft. */
+  export async function locate(n: number): Promise<number | null | undefined> {
+    if (!busy) {
+      let lost: ErrorCode | undefined;
+      running = running.then(async () => void (lost = await settle()));
+      await running;
+      if (lost) return null;
+    }
+    if (!had.includes(n)) return undefined;
+    if (!closed) return uid;
+    return !busy && (await persist()) ? uid : null;
   }
 
   // Saves the draft a little after typing stops, and whenever asked. One save at a time; a change
@@ -197,6 +217,7 @@
   let running: Promise<void> = Promise.resolve();
   let closed = false;
   let retries = 0;
+  let leftOut = '';
 
   function changed(): void {
     dirty = true;
@@ -229,6 +250,7 @@
    * added or removed meanwhile keep their place. */
   function moved(to: SavedDraft, files: DraftAttachment[]): void {
     uid = to.uid;
+    had.push(to.uid);
     to.attachments.forEach(({ folder, uid, part, size }, i) => {
       const a = files[i];
       if (a) Object.assign(a, { folder, uid, part, size, data: undefined });
@@ -253,17 +275,18 @@
     const again = closed && (error === 'internal' || error === 'unreachable');
     if (!again || retries === 0) onError(error);
     if (!closed || busy) return;
-    if (again) {
-      addEventListener('beforeunload', warn);
-      timer = setTimeout(() => void persist(), Math.min(5000 * 2 ** retries++, 300_000));
-    } else removeEventListener('beforeunload', warn);
+    if (again) timer = setTimeout(() => void persist(), Math.min(5000 * 2 ** retries++, 300_000));
+    else done();
   }
 
   // Saves what changed, if anything, and reports whether the draft on the server is now current.
   function persist(): Promise<boolean> {
     clearTimeout(timer);
     const result = running.then(async () => {
-      if (!dirty) return true;
+      if (!dirty) {
+        if (closed) done();
+        return true;
+      }
       const lost = await settle();
       if (lost) {
         notSaved(lost);
@@ -285,7 +308,10 @@
       }
       moved(result.value, now.files);
       saved = true;
-      if (closed && !dirty) removeEventListener('beforeunload', warn);
+      if (closed && !dirty) {
+        done();
+        if (leftOut) onLeftOut(leftOut);
+      }
       return true;
     });
     running = result.then(() => undefined);
@@ -295,7 +321,14 @@
   // Leaving the page with unsaved changes asks first; closing the composer some other way (a new
   // one opening in its place) saves them.
   function warn(event: BeforeUnloadEvent): void {
-    if (dirty) event.preventDefault();
+    if (dirty || closed) event.preventDefault();
+  }
+  let finish = (): void => {};
+  const finished = new Promise<void>((resolve) => (finish = resolve));
+  /** Nothing is left to save, or nothing more can be done about it. */
+  function done(): void {
+    removeEventListener('beforeunload', warn);
+    finish();
   }
   // Before the editor's own effects, so that the body can still be read when they end.
   $effect.pre(() => {
@@ -304,9 +337,9 @@
       left = untrack(body);
       closed = true;
       clearTimeout(timer);
-      if (busy) return;
-      if (dirty) void persist();
-      else removeEventListener('beforeunload', warn);
+      // Being sent or discarded, it is done after that.
+      if (!busy) void persist();
+      onLeave(locate, finished);
     };
   });
 
@@ -334,7 +367,7 @@
     }
     dirty = false;
     if (uid) await discardDraft(uid, account);
-    removeEventListener('beforeunload', warn);
+    done();
     onClose();
   }
 
@@ -386,9 +419,9 @@
       await holdRemoved(now.files);
       unsettled = { ...now, save };
       const status = await queued(save);
-      busy = false;
       checking = false;
       if (!status) {
+        busy = false;
         changed();
         onError(result.error);
         return;
@@ -396,7 +429,7 @@
       inWindow = status.state === 'waiting';
     }
     dirty = false;
-    removeEventListener('beforeunload', warn);
+    done();
     onSent(id, inWindow);
   }
 

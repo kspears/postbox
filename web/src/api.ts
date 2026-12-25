@@ -384,6 +384,10 @@ export function composer(mode: ComposeMode, folder?: string, uid?: number): Prom
 }
 
 /** Where a stored copy of a draft is, and its attachments in it, in the draft's order. */
+/** Where a composer's draft is now, once saved, if n is or was its uid in Drafts: null when that
+ * cannot be told or done, undefined when n is not its draft. */
+export type LocateDraft = (n: number) => Promise<number | null | undefined>;
+
 export interface SavedDraft {
   uid: number;
   attachments: DraftAttachment[];
