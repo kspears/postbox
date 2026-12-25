@@ -95,6 +95,9 @@ func (f *FetchedOriginal) Read(draft bool) (*Original, error) {
 		o.Header = o.Header[:bytes.LastIndexByte(o.Header, '\n')+1]
 	}
 
+	if f.structure == nil && !whole {
+		o.Text = UnreadableText
+	}
 	parts, text, html := originalParts(f.structure)
 	var shown []*imap.BodyStructureSinglePart // the texts that are no files
 	for _, t := range []struct {

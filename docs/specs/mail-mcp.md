@@ -320,7 +320,7 @@ mail". Each tool carries MCP annotations saying whether it only reads.
 | `search` | `query`; `in` (a folder; default the Inbox); `offset` | Up to 50 messages matching every word, newest first, each as a conversation of that message alone with its `folder`, and `next`. Scope is Postbox's: with `in` set to Junk or Trash, that folder only; otherwise every folder but those two and the server's. | no |
 | `read_conversation` | `folder`, `id`; or `folder`, `uid` and `offset` for one message | The conversation's newest 100 messages in the folder by arrival, with the owner's replies in Sent to them on top, and `messages_omitted`, the number of older ones left out, when there are more. Messages are kept while their headers, as the result writes them, fit 1 MiB: the folder's last to arrive (the highest uid) always, then the owner's replies from Sent, then the folder's others, each from the last to arrive. `messages_omitted` counts the folder's messages left out past the newest 100 and past 1 MiB together; replies left out are not counted, as those past the most a read gives are not. An older message is read on its own by `uid`, from the conversation's `uids` in `list_conversations`. | no |
 | `set_flags` | `folder`, `uids`, `read` and/or `flagged` (true or false) | The number changed. | no |
-| `save_draft` | `to`, `cc`, `subject`, `body`; or `reply_to` (`folder`, `uid`), `all` (true for reply-all), `body` | The draft's `folder` and `uid`, and `quote_truncated: true` when the quote holds the start of the original's body only: the body is longer than the server reads, past the work budget, or broken part-way (see the body limits below). A reply reads the original's header fields and body part alone, never its attachments. | yes |
+| `save_draft` | `to`, `cc`, `subject`, `body`; or `reply_to` (`folder`, `uid`), `all` (true for reply-all), `body` | The draft's `folder` and `uid`, and `quote_truncated: true` when the quote holds the start of the original's body only: the body is longer than the server reads, past the work budget, or broken part-way (see the body limits below), or could not be read at all, which the quote then says. A reply reads the original's header fields and body part alone, never its attachments. | yes |
 | `move` | `folder`, `uids`, `to` (a destination), `reason` (one line, at most 200 characters) | One result per message: `moved`, `kept`, `not_found` or `failed`, with the log entry's `id`. | yes |
 | `restore` | `entries` (log entry ids, at most 50) or `since` (a time no earlier than 00:00 UTC yesterday); only moves since 00:00 UTC yesterday | One result per entry: `put_back` with the folder, or `not_found`. | yes |
 | `unsubscribe` | `folder`, `uid` | `unsubscribed`, or `could_not` with the reason. | yes |
@@ -445,7 +445,7 @@ turn only as long as it lasts, and a batch's share is given back however it ends
 included. This limit is the server's alone: webmail, which shares the reading code, reads
 as many at once as it is asked to, as before. A batch the mail server refuses is read again one message at a time,
 and a message it still refuses is shown with no header fields, and in `read_conversation` with
-the body "[The mail server could not read this message.]" and `body_cut`. The unsubscribe
+the body "[This message could not be read.]" and `body_cut`. The unsubscribe
 headers are read the same way, up to 32 KiB, never from a header over 1 MiB; a message whose
 header passes 1 MiB, or whose unsubscribe and signature fields reach 32 KiB, offers no
 unsubscribe, since a second `List-Unsubscribe` or signature could lie past the cut. Nor does
@@ -1637,9 +1637,10 @@ Live, by hand, after the deploy:
 | `internal/api/` | The conversation view asks `mail` for every message of a conversation (a limit of 0), as before; nothing else. |
 | `internal/auth/`, `internal/store/`, `internal/config/` | Left alone. |
 | `Dockerfile` | Builds and ships the second program, on Go 1.27.5; copies `third_party/` before `go mod download`. |
-| `go.mod`, `go.sum` | Go 1.27.5; `golang.org/x/net`, whose HTML tokenizer the work budget uses, and `golang.org/x/sync`, whose semaphore weighs header reading, are direct dependencies, with their updates; a `replace` puts the patched go-message copy in place of v0.18.2. |
+| `go.mod`, `go.sum` | Go 1.27.5; `golang.org/x/net`, whose HTML tokenizer the work budget uses, and `golang.org/x/sync`, whose semaphore weighs header reading, are direct dependencies, with their updates; a `replace` each puts the patched go-message and go-imap copies in place of v0.18.2 and v2.0.0-beta.10. |
 | `third_party/go-message/` | go-message v0.18.2, copied whole, with `consumeComment` made linear; `POSTBOX.md` records the patch and how to drop it. |
-| `.github/dependabot.yml` | go-message ignored while the `replace` stands. |
+| `third_party/go-imap/` | go-imap v2.0.0-beta.10, copied whole, reading three answers dovecot gives that the release does not, and keeping a message structure it cannot read from failing the whole list; `POSTBOX.md` records the patch and how to drop it. |
+| `.github/dependabot.yml` | go-message and go-imap ignored while the `replace`s stand. |
 | `deploy/ci/compose.yaml`, `deploy/ci/test.sh`, `deploy/ci/accounts.sh` | A `postbox-mcp` service, an HTTPS unsubscribe listener, and the steps for criteria 1 to 25; the Postbox and `postbox-mcp` containers run at a production container's limits (0.5 CPU, 256 MiB, read-only, no capabilities); a mailbox for the heavy-mail tests. |
 | `justfile` | `build` builds both programs. |
 | `README.md` | A section for the server: connecting, the tools, the limits and who enforces them, the mail app Trash setting, the example cleanup prompt. |

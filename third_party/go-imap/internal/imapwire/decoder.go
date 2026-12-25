@@ -2,6 +2,7 @@ package imapwire
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"io"
 	"strconv"
@@ -14,7 +15,8 @@ import (
 )
 
 // This limits the max list nesting depth to prevent stack overflow.
-const maxListDepth = 1000
+// Dovecot nests the threads of a THREAD response up to about 1000 deep.
+const maxListDepth = 2000
 
 // IsAtomChar returns true if ch is an ATOM-CHAR.
 func IsAtomChar(ch byte) bool {
@@ -67,6 +69,7 @@ type Decoder struct {
 	literal   bool
 	crlf      bool
 	listDepth int
+	parens    int // parentheses opened and not yet closed
 	readBytes int64
 }
 
@@ -126,6 +129,12 @@ func (dec *Decoder) acceptByte(want byte) bool {
 	} else if got != want {
 		dec.mustUnreadByte()
 		return false
+	}
+	switch got {
+	case '(':
+		dec.parens++
+	case ')':
+		dec.parens--
 	}
 	return true
 }
@@ -232,6 +241,16 @@ func (dec *Decoder) Special(b byte) bool {
 	return dec.acceptByte(b)
 }
 
+// PeekSpecial is Special without consuming the byte.
+func (dec *Decoder) PeekSpecial(b byte) bool {
+	got, ok := dec.readByte()
+	if !ok {
+		return false
+	}
+	dec.mustUnreadByte()
+	return got == b
+}
+
 func (dec *Decoder) ExpectSpecial(b byte) bool {
 	return dec.Expect(dec.Special(b), fmt.Sprintf("'%v'", string(b)))
 }
@@ -330,6 +349,35 @@ func (dec *Decoder) DiscardValue() bool {
 
 	dec.Expect(false, "value")
 	return false
+}
+
+// Parens returns how many parentheses are open, to be passed to
+// DiscardValueFrom.
+func (dec *Decoder) Parens() int {
+	return dec.parens
+}
+
+// DiscardValueFrom discards what is left of a value that could not be decoded,
+// so that decoding can go on after it. parens is what Parens returned before
+// the value. False is returned if the input itself failed, or if the value has
+// no end that can be told.
+func (dec *Decoder) DiscardValueFrom(parens int) bool {
+	var expectErr *DecoderExpectError
+	if dec.err != nil && !errors.As(dec.err, &expectErr) {
+		return false
+	}
+	dec.err = nil
+
+	if dec.parens == parens { // the value is not a list
+		return dec.DiscardValue()
+	}
+	for dec.parens > parens {
+		var s string
+		if !dec.Special('(') && !dec.Special(')') && !dec.Special(' ') && !dec.String(&s) && !dec.Atom(&s) {
+			return dec.Expect(false, "value")
+		}
+	}
+	return true
 }
 
 func (dec *Decoder) numberStr() (s string, ok bool) {

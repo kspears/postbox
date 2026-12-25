@@ -32,6 +32,9 @@ func bodyHandler(t *testing.T, html string) *Handler {
 // fields and structure.
 const refusedMessage = "refused"
 
+// unparsedMessage, given as the HTML, makes it give a structure that cannot be parsed.
+const unparsedMessage = "unparsed"
+
 // scriptedHandler is bodyHandler for a message whose Message-ID is messageID.
 func scriptedHandler(t *testing.T, html, messageID string) *Handler {
 	t.Helper()
@@ -55,6 +58,9 @@ func scriptedHandler(t *testing.T, html, messageID string) *Handler {
 func scriptedAnswer(html, messageID string) func(tag, verb, line string) (string, bool) {
 	partial := regexp.MustCompile(`BODY\.PEEK\[TEXT\]<0\.(\d+)>`)
 	structure := fmt.Sprintf(`("text" "html" ("charset" "utf-8") NIL NIL "8bit" %d 1 NIL NIL NIL NIL)`, len(html))
+	if html == unparsedMessage {
+		structure = `("text" 5)`
+	}
 	return func(tag, verb, line string) (string, bool) {
 		switch {
 		case verb == "LOGOUT":
@@ -149,9 +155,17 @@ func TestMessageIDCut(t *testing.T) {
 // A body the parser refuses (nested over 512 deep), one past compose's work budget, and one
 // whose transfer encoding breaks are each marked as cut, with their own last line.
 func TestUnreadBodiesAreMarked(t *testing.T) {
-	// A message whose structure the server refuses has that line for its body.
-	if o := readOne(t, bodyHandler(t, refusedMessage), 0); !o.BodyCut || o.Body != msgUnreadable {
-		t.Errorf("refused: cut %v, body %q", o.BodyCut, o.Body)
+	// A message whose structure the server refuses, or gives in a form that cannot be parsed, has
+	// that line for its body, and a reply to the latter quotes it as cut.
+	for _, message := range []string{refusedMessage, unparsedMessage} {
+		if o := readOne(t, bodyHandler(t, message), 0); !o.BodyCut || o.Body != msgUnreadable {
+			t.Errorf("%s: cut %v, body %q", message, o.BodyCut, o.Body)
+		}
+	}
+	d, cut, err := bodyHandler(t, unparsedMessage).replyDraft(t.Context(), &session{mailbox: "a@example.test", password: goodPW},
+		replyRef{Folder: "INBOX", UID: 7}, false, compose.Person{Email: "a@example.test"})
+	if err != nil || !cut || !strings.Contains(d.Text, "> "+msgUnreadable) {
+		t.Errorf("reply: %+v, cut %v, %v", d, cut, err)
 	}
 	deep := readOne(t, bodyHandler(t, "<p>start</p>"+strings.Repeat("<div>", 600)+"lost"), 0)
 	if !deep.BodyCut || deep.Body != msgBodyComplex {

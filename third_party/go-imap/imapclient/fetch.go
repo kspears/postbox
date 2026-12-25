@@ -671,8 +671,11 @@ func (c *Client) handleFetch(seqNum uint32) error {
 				return dec.Err()
 			}
 
+			// An envelope that can't be parsed is left nil, so that one message
+			// doesn't fail the others
+			parens := dec.Parens()
 			envelope, err := readEnvelope(dec, &c.options)
-			if err != nil {
+			if err != nil && !dec.DiscardValueFrom(parens) {
 				return fmt.Errorf("in envelope: %w", err)
 			}
 
@@ -768,8 +771,10 @@ func (c *Client) handleFetch(seqNum uint32) error {
 				return dec.Err()
 			}
 
+			// As for the envelope
+			parens := dec.Parens()
 			bodyStruct, err := readBody(dec, &c.options)
-			if err != nil {
+			if err != nil && !dec.DiscardValueFrom(parens) {
 				return err
 			}
 
@@ -990,7 +995,9 @@ func readBodyType1part(dec *imapwire.Decoder, typ string, options *Options) (*im
 		return &bs, nil
 	}
 
-	if strings.EqualFold(bs.Type, "message") && (strings.EqualFold(bs.Subtype, "rfc822") || strings.EqualFold(bs.Subtype, "global")) {
+	// Dovecot describes message/global as a basic part, without an envelope.
+	// What follows is then the MD5, a string or NIL, never a list.
+	if strings.EqualFold(bs.Type, "message") && (strings.EqualFold(bs.Subtype, "rfc822") || strings.EqualFold(bs.Subtype, "global")) && dec.PeekSpecial('(') {
 		var msg imap.BodyStructureMessageRFC822
 
 		msg.Envelope, err = readEnvelope(dec, options)
@@ -1167,6 +1174,7 @@ func readBodyFldParam(dec *imapwire.Decoder, options *Options) (map[string]strin
 	var (
 		params map[string]string
 		k      string
+		hasKey bool // k may be empty
 	)
 	err := dec.ExpectNList(func() error {
 		var s string
@@ -1174,8 +1182,8 @@ func readBodyFldParam(dec *imapwire.Decoder, options *Options) (map[string]strin
 			return dec.Err()
 		}
 
-		if k == "" {
-			k = s
+		if !hasKey {
+			k, hasKey = s, true
 		} else {
 			if params == nil {
 				params = make(map[string]string)
@@ -1184,14 +1192,14 @@ func readBodyFldParam(dec *imapwire.Decoder, options *Options) (map[string]strin
 			// TODO: handle error
 
 			params[strings.ToLower(k)] = decoded
-			k = ""
+			hasKey = false
 		}
 
 		return nil
 	})
 	if err != nil {
 		return nil, err
-	} else if k != "" {
+	} else if hasKey {
 		return nil, fmt.Errorf("in body-fld-param: key without value")
 	}
 	return params, nil

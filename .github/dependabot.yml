@@ -17,6 +17,9 @@ updates:
     # once an upstream release parses comments in linear time (third_party/go-message/POSTBOX.md).
     ignore:
       - dependency-name: github.com/emersion/go-message
+      # The same for go-imap, until a release reads the answers third_party/go-imap/POSTBOX.md
+      # lists.
+      - dependency-name: github.com/emersion/go-imap/v2
 
   # The app's frontend and the browser tests. @playwright/test and the Playwright image in
   # e2e/Dockerfile must be the same release, and no one PR can move both, so both are left to
