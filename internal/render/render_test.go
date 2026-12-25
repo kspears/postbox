@@ -5,6 +5,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestHTMLRemovesActiveContent(t *testing.T) {
@@ -200,6 +201,20 @@ func TestLongStyleSheetIsDropped(t *testing.T) {
 		if n := after.TotalAlloc - before.TotalAlloc; n > 64<<20 {
 			t.Errorf("%s: a 4 MiB style block allocated %d MB", name, n>>20)
 		}
+	}
+}
+
+// Tokens the CSS parser cannot read cost what other tokens do: finding each one's place from the
+// start of the sheet took 20 s for 64 KiB of them.
+func TestUnreadableStyleIsNotSlow(t *testing.T) {
+	bad := strings.Repeat("}", MaxInlineStyle-20)
+	start := time.Now()
+	css, inline := FilterStyleSheet(strings.Repeat(bad, 7)+"p{color:red}"), FilterInlineStyle(bad+";color:red")
+	if took := time.Since(start); took > 5*time.Second {
+		t.Errorf("took %v", took)
+	}
+	if css != "p{color:red;}" || inline != "color:red;" {
+		t.Errorf("got %.100q and %.100q", css, inline)
 	}
 }
 

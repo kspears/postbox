@@ -91,6 +91,11 @@ func writeTokens(b *strings.Builder, tokens []css.Token) {
 	}
 }
 
+// AtEnd reports whether p, having returned css.ErrorGrammar, is at the end and not at a token it
+// skips. Err alone reads the sheet from its start to say where such a token is, so many of them
+// cost the square of the sheet's length.
+func AtEnd(p *css.Parser) bool { return !p.HasParseError() && p.Err() == io.EOF }
+
 // MaxStyleSheet is the most of a message's <style> blocks, taken together, that is read. The
 // parser holds every token of a selector list or a value at once, well over a hundred times its
 // size: 4 MiB took 600 MB, and this much takes about 75 MB.
@@ -112,7 +117,7 @@ func FilterStyleSheet(sheet string) string {
 	for {
 		gt, _, data := p.Next()
 		if gt == css.ErrorGrammar {
-			if p.Err() == io.EOF {
+			if AtEnd(p) {
 				break
 			}
 			continue
@@ -193,7 +198,7 @@ func FilterInlineStyle(style string) string {
 	for {
 		gt, _, data := p.Next()
 		if gt == css.ErrorGrammar {
-			if p.Err() == io.EOF {
+			if AtEnd(p) {
 				break
 			}
 			continue
