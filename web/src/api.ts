@@ -82,6 +82,7 @@ export interface Message {
   unread: boolean;
   flagged: boolean;
   hasBody: boolean;
+  unreadable?: boolean; // its parts could not be read, so it has neither body nor attachments
   attachments: Attachment[];
   body?: string;
   sender?: string;

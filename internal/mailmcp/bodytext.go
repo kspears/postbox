@@ -31,8 +31,8 @@ const maxSourceBytes = 512 << 10
 const (
 	msgBodyCut     = "[The rest of this message is too long to read here.]"
 	msgBodyComplex = "[The rest of this message is too complex to read here.]"
-	// msgUnreadable is the body of a message the mail server would not give the structure of.
-	msgUnreadable = "[The mail server could not read this message.]"
+	// msgUnreadable is the body of a message whose structure could not be read.
+	msgUnreadable = pbmail.UnreadableText
 	// msgConvertFailed is the body of a message the helper could not turn into text, within its
 	// time and memory (see convert).
 	msgConvertFailed = "[This message could not be turned into text.]"

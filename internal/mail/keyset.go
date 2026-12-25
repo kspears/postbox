@@ -325,6 +325,8 @@ type Source struct {
 	// Damaged reports that the part's transfer encoding is malformed, so Text is what came
 	// before the fault. It is not set for a truncated part, whose encoding may end mid-way.
 	Damaged bool
+	// Unreadable reports that the message's structure could not be read, so Text is UnreadableText.
+	Unreadable bool
 }
 
 // BodySource returns one message's body part, decoded, and the header fields named, if any,
@@ -339,7 +341,10 @@ func (c *Conn) BodySource(folder string, uid imap.UID, limit int, header ...stri
 	if err != nil {
 		return Source{}, err
 	}
-	var src Source
+	src := Source{Unreadable: l.unreadable}
+	if src.Unreadable {
+		src.Text = UnreadableText
+	}
 	var sections []*imap.FetchItemBodySection
 	var head, body *imap.FetchItemBodySection
 	if len(header) > 0 {

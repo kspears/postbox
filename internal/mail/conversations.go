@@ -282,6 +282,10 @@ func (c *Conn) summarise(threads [][]imap.UID) ([]Conversation, error) {
 			conv.Participants = append(conv.Participants, Person{Name: CutMark})
 		}
 		latest[i], _ = textOf(h.uid, h.structure)
+		conv.Snippet = ""
+		if h.unreadable {
+			conv.Snippet = UnreadableText
+		}
 	})
 	if err != nil {
 		return nil, err
@@ -320,8 +324,9 @@ func (c *Conn) summarise(threads [][]imap.UID) ([]Conversation, error) {
 		return nil, err
 	}
 	for i := range convs {
-		s := snippets[convs[i].UIDs[len(convs[i].UIDs)-1]]
-		convs[i].Snippet, convs[i].SnippetCut = s.text, s.cut
+		if s, ok := snippets[convs[i].UIDs[len(convs[i].UIDs)-1]]; ok {
+			convs[i].Snippet, convs[i].SnippetCut = s.text, s.cut
+		}
 	}
 	return convs, nil
 }
