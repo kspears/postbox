@@ -30,6 +30,9 @@ const (
 	maxInlineBytes = 10 << 20 // all embedded images together
 )
 
+// UnreadableText stands for the text of a message whose structure could not be read.
+const UnreadableText = "[This message could not be read.]"
+
 // Attachment is a part offered for download.
 type Attachment struct {
 	Part string `json:"part"` // IMAP part number, such as "2" or "1.3"
@@ -56,9 +59,9 @@ type Message struct {
 	// FromLeft, ToLeft and CcLeft count the people the pool's PeopleLimit left out of From, To
 	// and Cc, for the mail MCP server.
 	FromLeft, ToLeft, CcLeft int `json:"-"`
-	// Unreadable marks a message the server refused to give the header fields and structure
-	// of: it is shown with none, for the mail MCP server to say so.
-	Unreadable bool `json:"-"`
+	// Unreadable marks a message whose structure the server refused to give, or gave in a form
+	// that could not be parsed: it is shown without a body or attachments.
+	Unreadable bool `json:"unreadable,omitempty"`
 	// SubjectCut says the header limit cut Subject, for the mail MCP server.
 	SubjectCut bool `json:"-"`
 	messageID  string
@@ -66,6 +69,7 @@ type Message struct {
 
 // layout is what a message's structure says to show.
 type layout struct {
+	unreadable  bool  // there is no structure
 	body        []int // path of the part to display; nil with bodyPart set means BODY[TEXT]
 	bodyPart    *imap.BodyStructureSinglePart
 	inline      map[string]partAt // embedded images by Content-ID
@@ -82,6 +86,7 @@ var bitmap = map[string]bool{"image/png": true, "image/gif": true, "image/jpeg":
 func plan(bs imap.BodyStructure) layout {
 	l := layout{inline: map[string]partAt{}, attachments: []Attachment{}}
 	if bs == nil {
+		l.unreadable = true
 		return l
 	}
 	_, multi := bs.(*imap.BodyStructureMultiPart)

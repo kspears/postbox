@@ -38,14 +38,18 @@ type FetchedOriginal struct {
 	header     []byte
 	text, html []byte // of the parts originalParts picks, as encoded, up to maxOriginalText each
 	message    []byte // all of it, or nil when only a reply needs it
+	unclear    bool   // it was to be fetched whole, but has no structure to check it against
 }
 
 // FetchOriginal fetches message uid in folder. With whole, for a copy that must hold every file,
-// Read checks the message against the server's structure.
+// Read checks the message against the server's structure; without one it is not fetched.
 func (c *Conn) FetchOriginal(folder string, uid imap.UID, whole bool) (*FetchedOriginal, error) {
 	bs, err := c.structure(folder, uid)
 	if err != nil {
 		return nil, err
+	}
+	if whole && bs == nil {
+		return &FetchedOriginal{unclear: true}, nil // not an error here, where one costs the connection
 	}
 	header := &imap.FetchItemBodySection{Specifier: imap.PartSpecifierHeader, Peek: true, Partial: &imap.SectionPartial{Size: maxFilteredHeader}}
 	message := &imap.FetchItemBodySection{Peek: true}
@@ -86,6 +90,9 @@ func (c *Conn) FetchOriginal(folder string, uid imap.UID, whole bool) (*FetchedO
 // gets the start. A draft that is saved again replaces the message, so of a draft all text has to
 // be readable, too; otherwise it is shown up to a fault in its encoding.
 func (f *FetchedOriginal) Read(draft bool) (*Original, error) {
+	if f.unclear {
+		return nil, ErrUnclear
+	}
 	whole := f.message != nil
 	o := &Original{Header: f.header}
 	if len(o.Header) == maxFilteredHeader {
@@ -95,6 +102,9 @@ func (f *FetchedOriginal) Read(draft bool) (*Original, error) {
 		o.Header = o.Header[:bytes.LastIndexByte(o.Header, '\n')+1]
 	}
 
+	if f.structure == nil {
+		o.Text = UnreadableText
+	}
 	parts, text, html := originalParts(f.structure)
 	var shown []*imap.BodyStructureSinglePart // the texts that are no files
 	for _, t := range []struct {
