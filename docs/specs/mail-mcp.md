@@ -528,12 +528,14 @@ and `body`.
   element sooner than webmail's reader does, for example a paragraph, a link, or a block inside a
   `button` or `main`, and can close a `head`, `svg` or `math` whose content the sanitiser drops. So
   the second reading also leaves out each text and link address that webmail's own rendering of the
-  body as sent does not show (`compose.DropUnseen`); it is made when there is one, and in any body
-  when a link no part of which is seen has its address in the first. A visible word that stood right
-  against what is left out is "[…]" too. A text webmail drops that cannot be taken out by itself,
-  raw text with tags in it or the end of a CDATA section after an `svg` or `math` tag, makes the
-  body one that is not read, marked `body_cut`. What stands past the work budget in the body as sent
-  goes too, and the body is marked: thousands of table rows with no end tags, which the rewrite
+  body as sent does not show, in its own page, whose doctype makes a table end the paragraph it
+  stands in (`compose.DropUnseen`); it is made when there is one, and in any body when a link no
+  part of which is seen has its address in the first, or when a table stands in a paragraph. A
+  visible word that stood right against what is left out is "[…]" too. A text webmail drops that
+  cannot be taken out by itself, raw text with tags in it or the end of a CDATA section after an
+  `svg` or `math` tag, makes the body one that is not read, marked `body_cut`, as does such text in
+  a body read twice that is past the work budget. What stands past the work budget in the body as
+  sent goes too, and the body is marked: thousands of table rows with no end tags, which the rewrite
   closes, are read up to there, as without a `hidden` attribute. So an uncut HTML body reads as
   origin/main reads it, including where that shows less than Postbox's reader (a self-closed
   `<script/>` becomes an ordinary start tag, and what follows up to its end tag goes), with six
@@ -571,19 +573,20 @@ and `body`.
   a sender who hides the start or the middle of a link shows them. A path segment is a token from 20
   characters, so one that only hidden text right after the link made that long is shown, as it is
   with nothing after it. A link no part of which is seen, whatever hides it and in any body, is read
-  without its address; only images and characters with a shape count as seen, so a link that is only
-  an svg, a video, a colored block or zero-width characters has none, and one with an image in it
-  keeps it at a zero font size. `dialog` and `datalist` with nothing that hides them, which a
-  browser's own style sheet hides, are read as Postbox's reader shows them. The copy is parsed
-  within compose's work budget: past it the text is left out and the body is marked `body_cut`, as
-  is a body past the budget with its hidden text in place, whose digits are all masked though it
-  would convert whole without that text; one whose text to take out is raw text holding tags
-  (`<noembed><b></noembed>`) or the end of a CDATA section, after an `svg` or `math` tag, is not
-  read at all and marked the same, as parsers read those differently. Known limit: a kept element
-  that hides, with a removed one inside it that a browser nests in another way (`<p
-  style="display:none"><button><p>x</p></button></p>`), is read as Postbox's reader shows it, text
-  included. Previews are Postbox's own: The same conversion makes `save_draft`'s quote. `snippet` is
-  Postbox's own. Remote content is never fetched.
+  without its address; only images, one inside an element the sanitiser removes included, and
+  characters that are not white space, format characters or ones Unicode has fonts draw nothing for
+  count as seen, so a link that is only an svg, a video, a colored block or zero-width characters
+  has none, and one with an image in it keeps it at a zero font size. `dialog` and `datalist` with
+  nothing that hides them, which a browser's own style sheet hides, are read as Postbox's reader
+  shows them. The copy is parsed within compose's work budget: past it the text is left out and the
+  body is marked `body_cut`, as is a body past the budget with its hidden text in place, whose
+  digits are all masked though it would convert whole without that text; one whose text to take out
+  is raw text holding tags (`<noembed><b></noembed>`) or the end of a CDATA section, after an `svg`
+  or `math` tag, is not read at all and marked the same, as parsers read those differently. Known
+  limit: a kept element that hides, with a removed one inside it that a browser nests in another way
+  (`<p style="display:none"><button><p>x</p></button></p>`), is read as Postbox's reader shows it,
+  text included. Previews are Postbox's own: The same conversion makes `save_draft`'s quote.
+  `snippet` is Postbox's own. Remote content is never fetched.
 - A conversation of more than 100 messages in its folder is read as the folder's newest 100
   by arrival: the arrival time of every message of the thread is read, one fetch per 1,000
   messages, and only the 100 kept have their headers, structure and bodies read. `messages_omitted` counts the

@@ -249,22 +249,21 @@ clients hide, such as text after a self-closed `<template/>`, is sent as the rea
 untrusted-content wrapper, not this filter, is what keeps such text from being taken as
 instructions. A conversation's `snippet` is the one Postbox shows in its list, which can include
 text the message hides. Codes, card and account numbers, SSNs and link tokens are masked before text
-leaves the
-server, best effort: long digit runs with no separator, digits glued to letters, links glued to
-the word before them, codes written digit by digit and full-width digits get through (see the
-spec). The server reads at most 512 KiB of a message's body; Claude reads a longer
-one as its start, marked `body_cut`, and a reply to it quotes that start. The same goes for a
-body too complex to convert within the server's work budget or with a broken transfer
-encoding. The text of a body marked `body_cut` shows no digits: every number in it reads
-`[number]` or a mark without its last four digits, since what was not read could change how
-it should be masked; a body nested over 512 elements deep, which the HTML parser refuses, is a line saying
-so alone, and so is one whose style blocks grow past 512 KiB as they are read. Each body is turned into text in a short-lived child process, the server's own binary
-in an internal mode, stopped after 10 seconds, at 64 MiB of memory, or when the request ends (a `save_draft`
-reply finishes the conversion it started, as a tool that changes mail finishes its work); a
-body it cannot convert so reads "[This message could not be turned into text.]", marked
-`body_cut`, and the rest of the conversation is read as usual. A helper the kernel stops for
-memory sets the container's `OOMKilled` flag while the server keeps running. One
-`read_conversation` call spends at most 20 seconds in these helpers; the bodies left come back
+leaves the server, best effort: long digit runs with no separator, digits glued to letters, links
+glued to the word before them, codes written digit by digit and full-width digits get through (see
+the spec). The server reads at most 512 KiB of a message's body; Claude reads a longer one as its
+start, marked `body_cut`, and a reply to it quotes that start. The same goes for a body too complex
+to convert within the server's work budget or with a broken transfer encoding. The text of a body
+marked `body_cut` shows no digits: every number in it reads `[number]` or a mark without its last
+four digits, since what was not read could change how it should be masked; a body nested over 512
+elements deep, which the HTML parser refuses, is a line saying so alone, and so is one whose style
+blocks grow past 512 KiB as they are read. Each body is turned into text in a short-lived child
+process, the server's own binary in an internal mode, stopped after 10 seconds, at 64 MiB of memory,
+or when the request ends (a `save_draft` reply finishes the conversion it started, as a tool that
+changes mail finishes its work); a body it cannot convert so reads "[This message could not be
+turned into text.]", marked `body_cut`, and the rest of the conversation is read as usual. A helper
+the kernel stops for memory sets the container's `OOMKilled` flag while the server keeps running.
+One `read_conversation` call spends at most 20 seconds in these helpers; the bodies left come back
 `body_omitted`, to be read one at a time.
 
 Postbox and the server read the sender, recipients and subject a list or conversation shows

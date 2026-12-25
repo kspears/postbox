@@ -69,8 +69,8 @@ type reading struct {
 //
 // The rewrite can change what the body's style means, as a style element moves or its text is
 // escaped, and how its tags nest. The first reading is of the body as rewritten. A second is made
-// when webmail, which renders the body as sent, hides more (see compose.DropUnseen), or when the
-// first has the address of a link no part of which is seen. It leaves that out too, and shows no
+// when webmail, which renders the body as sent, in a page of its own, hides more (see
+// compose.DropUnseen), or when the first has the address of a link no part of which is seen. It leaves that out too, and shows no
 // word more often than the first (see keepShown).
 //
 // ok is false when the hidden attributes could not be rewritten, or the style sheet was cut for
@@ -96,7 +96,7 @@ func readings(source string, html bool) (rs []reading, ok bool) {
 	if doc != source {
 		sent = render.StyleSheet(source)
 	}
-	raw, cut, unseen := compose.VisibleText(res.HTML, res.CSS)
+	raw, cut, unsure := compose.VisibleText(res.HTML, res.CSS)
 	// source, not doc: a tree written back out does not always parse to the same tree.
 	visible, dropCut := compose.DropHidden(source, res.CSS)
 	first := reading{text: raw, cut: cut}
@@ -107,7 +107,7 @@ func readings(source string, html bool) (rs []reading, ok bool) {
 		if !ok {
 			return "", false, false
 		}
-		text, cut, unseen = compose.VisibleText(render.HTML(doc, render.Options{}).HTML, res.CSS, more...)
+		text, cut, unsure = compose.VisibleText(render.HTML(doc, render.Options{}).HTML, res.CSS, more...)
 		return text, cut, true
 	}
 	if visible != source {
@@ -120,11 +120,11 @@ func readings(source string, html bool) (rs []reading, ok bool) {
 		first = reading{text: closeGaps(raw), cut: cut || again || dropCut, was: first.text}
 	}
 	seen, seenCut := source, false
-	if doc != source {
+	if doc != source || unsure {
 		seen, seenCut = compose.DropUnseen(source, unhide, res.CSS, sent)
 	}
 	more := seen != source || sent != res.CSS
-	if !more && !unseen {
+	if !more && !unsure {
 		return []reading{first}, true
 	}
 	if more {

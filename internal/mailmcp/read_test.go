@@ -136,7 +136,7 @@ func TestLongStyleSheetShowsTheSameText(t *testing.T) {
 			doc := "<style>" + fill(before) + show + "</style>" + body + "<style>" + fill(700<<10) + "</style>"
 			read, _, _, ok := bodyText(doc[:maxSourceBytes], true)
 			page := render.HTML(doc, render.Options{})
-			shown, _, _ := compose.VisibleText(page.HTML, page.CSS)
+			shown, _, _ := compose.VisibleText("<!doctype html>"+page.HTML, page.CSS)
 			if !ok || !render.StyleCut(doc) || !strings.Contains(shown, "Hello") {
 				t.Fatalf("%s after %d bytes: read %v, cut %v, webmail shows %q", show, before, ok, render.StyleCut(doc), shown)
 			}
@@ -154,7 +154,7 @@ func TestStyleCutOnlyInWebmail(t *testing.T) {
 		doc := "<p hidden>z</p><svg><![CDATA[ ><style>" + strings.Repeat("\x00", nuls) + "{}</style> ]]></svg>" +
 			`<style>.x{display:block!important}</style><p>Hello</p><p class="x" style="display:none">SECRET</p>`
 		page := render.HTML(doc, render.Options{})
-		if shown, _, _ := compose.VisibleText(page.HTML, page.CSS); strings.Contains(shown, "SECRET") != read {
+		if shown, _, _ := compose.VisibleText("<!doctype html>"+page.HTML, page.CSS); strings.Contains(shown, "SECRET") != read {
 			t.Fatalf("%d NULs: webmail shows %q", nuls, shown)
 		}
 		got, _, _, ok := bodyText(doc, true)
@@ -184,7 +184,7 @@ func TestHiddenRewriteKeepsStyle(t *testing.T) {
 	} {
 		doc := "<p hidden>z</p><p>Hello</p>" + tt.doc
 		page := render.HTML(doc, render.Options{})
-		if shown, _, _ := compose.VisibleText(page.HTML, page.CSS); strings.Contains(shown, "SECRET") != tt.webmail {
+		if shown, _, _ := compose.VisibleText("<!doctype html>"+page.HTML, page.CSS); strings.Contains(shown, "SECRET") != tt.webmail {
 			t.Errorf("%s: webmail shows %q", name, shown)
 		}
 		if got, cut, _, ok := bodyText(doc, true); !ok || cut || !strings.Contains(got, "Hello") || strings.Contains(got, "SECRET") {
@@ -211,7 +211,7 @@ func TestHiddenRewriteNesting(t *testing.T) {
 	} {
 		doc = "<p>Hello</p><p hidden>z</p>" + doc
 		page := render.HTML(doc, render.Options{})
-		if shown, _, _ := compose.VisibleText(page.HTML, page.CSS); strings.Contains(shown, "SECRET") {
+		if shown, _, _ := compose.VisibleText("<!doctype html>"+page.HTML, page.CSS); strings.Contains(shown, "SECRET") {
 			t.Errorf("%s: webmail shows %q", doc, shown)
 		}
 		r := job{Source: doc, HTML: true}.run()
@@ -280,6 +280,26 @@ func TestHiddenLinkAddressKeepsWords(t *testing.T) {
 	}
 }
 
+// Webmail's page has a doctype, so there a table ends the paragraph it stands in.
+func TestTableInParagraph(t *testing.T) {
+	for doc, want := range map[string]string{
+		`<p>Hello<table></table><span style="display:none"></p>SECRET`:                                      "Hello",
+		`<p hidden>z</p><p>Hello<table></table><span style="display:none"></p>SECRET`:                       "Hello",
+		`<!doctype html><p hidden>z</p><p>Hello<table></table><span style="display:none"></p>SECRET`:        "Hello",
+		`<!doctype html><div hidden>z</div><p style="display:none">x<table><tr><td>Hello</td></tr></table>`: "Hello",
+		`<!doctype html><div hidden>z</div><p style="font-size:0">x<table><tr><td>Hello</td></tr></table>`:  "Hello",
+		`<p>Hello<table><tr><td>there</td></tr></table>you</p>`:                                             "Hello\nthere\nyou",
+	} {
+		page := render.HTML(doc, render.Options{})
+		if shown, _, _ := compose.VisibleText("<!doctype html>"+page.HTML, page.CSS); strings.Contains(shown, "SECRET") {
+			t.Errorf("%s: webmail shows it", doc)
+		}
+		if r := (job{Source: doc, HTML: true}).run(); r.Cut || r.Text != want {
+			t.Errorf("%s: %+v", doc, r)
+		}
+	}
+}
+
 // Raw text and CDATA after an svg cannot be taken out by themselves: a body where they show other
 // words or addresses once rewritten is not read.
 func TestHiddenRewriteFixedText(t *testing.T) {
@@ -317,14 +337,15 @@ func TestHiddenRewritePastBudget(t *testing.T) {
 func TestHiddenLinkAddress(t *testing.T) {
 	const link = `<a href="https://x.test/SECRET">x</a>`
 	for doc, want := range map[string]bool{
-		`<div style="visibility:hidden">` + link + `</div>`:                                    false,
-		`<div style="font-size:0">` + link + `</div>`:                                          false,
-		`<a href="https://x.test/SECRET"></a>`:                                                 false,
-		`<a href="https://x.test/SECRET"><b hidden>x</b></a>`:                                  false,
-		`<div style="font-size:0"><a href="https://x.test/SECRET"><img src="cid:a"></a></div>`: true,
+		`<div style="visibility:hidden">` + link + `</div>`:                                               false,
+		`<div style="font-size:0">` + link + `</div>`:                                                     false,
+		`<a href="https://x.test/SECRET"></a>`:                                                            false,
+		`<p hidden>z</p><a href="/b"><select><a href="https://x.test/SECRET">&#8203;&nbsp;<img></a>Hello`: false,
+		`<a href="https://x.test/SECRET"><b hidden>x</b></a>`:                                             false,
+		`<div style="font-size:0"><a href="https://x.test/SECRET"><img src="cid:a"></a></div>`:            true,
 		link: true,
 		`<a href="https://x.test/SECRET"><label hidden>x</label></a>`: false,
-		`<a href="https://x.test/SECRET">&zwnj;&nbsp;</a>`:            false,
+		`<a href="https://x.test/SECRET">&zwnj;&#847;&nbsp;</a>`:      false,
 	} {
 		if got, _, _, ok := bodyText("<p>Hello</p>"+doc, true); !ok || !strings.Contains(got, "Hello") || strings.Contains(got, "SECRET") != want {
 			t.Errorf("%s: %q", doc, got)

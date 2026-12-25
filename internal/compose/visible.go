@@ -32,20 +32,38 @@ import (
 //
 // cut reports that the text is not all of it: html passed the work budget (see budget) or its
 // text passed textLimit, and is converted up to where it passed it, or the parser refused it,
-// nested over 512 deep, and the text is empty. The caller marks it. unseen reports that the text
-// has the address of a link no part of which is seen; given more sheets, it has none.
-func VisibleText(html, sheet string, more ...string) (text string, cut, unseen bool) {
+// nested over 512 deep, and the text is empty. The caller marks it. unsure reports that the text
+// can hold what webmail does not show: the address of a link no part of which is seen, which it
+// has not given more sheets, or what a table inside a <p> brings with it (see page).
+func VisibleText(html, sheet string, more ...string) (text string, cut, unsure bool) {
 	root, cut, err := parseBudgeted(html)
 	if err != nil {
 		return "", true, false
 	}
+	unsure = tableInP(root, false)
 	for i, p := range pruners(sheet, more) {
 		p.gaps = i > 0
 		p.prune(root, false, false, false)
-		unseen = unseen || p.unseen
+		unsure = unsure || p.unseen
 	}
 	text, full := treeToText(root, textLimit(html))
-	return text, cut || full, unseen
+	return text, cut || full, unsure
+}
+
+// page starts the document webmail shows a body in. With it, a <table> ends the <p> it stands in;
+// without, as VisibleText and origin/main parse a body, it does not, so what follows can stand
+// inside other elements.
+const page = "<!doctype html>"
+
+// tableInP reports a table inside a <p> in n, itself in one if in.
+func tableInP(n *nethtml.Node, in bool) bool {
+	in = in || n.Data == "p" && n.Type == nethtml.ElementNode
+	for c := range n.ChildNodes() {
+		if in && c.Data == "table" && c.Type == nethtml.ElementNode || tableInP(c, in) {
+			return true
+		}
+	}
+	return false
 }
 
 // DropHidden returns doc, an HTML body as sent, without the text that is hidden by a tag
@@ -149,9 +167,9 @@ func DropHidden(doc, sheet string, more ...string) (visible string, cut bool) {
 }
 
 // DropUnseen returns doc, an HTML body as sent, without the text and link addresses that show
-// once rewrite has changed it and not in render.HTML's rendering of doc itself: a parse and a
-// write-back settle how tags nest, and the sanitiser, which removes tags one by one, leaves them
-// nested otherwise. sheet is the style of the rewritten body and sent that of doc, and what hides
+// once rewrite has changed it and not in render.HTML's rendering of doc itself, in webmail's page:
+// a parse and a write-back settle how tags nest, and the sanitiser, which removes tags one by one,
+// leaves them nested otherwise, as page does. sheet is the style of the rewritten body and sent that of doc, and what hides
 // is what VisibleText says hides. A doc with no such text is returned as it is.
 //
 // As in DropHidden, no tag is taken out, each text leaves a Dropped, and marks in place of the
@@ -161,7 +179,7 @@ func DropHidden(doc, sheet string, more ...string) (visible string, cut bool) {
 func DropUnseen(doc string, rewrite func(string) (string, bool), sheet, sent string) (visible string, cut bool) {
 	mark := fmt.Sprintf("m%08x-", rand.Uint32())
 	marked, n, fixed := replaceShown(doc, func(i int) (string, bool) { return mark + strconv.Itoa(i) + ";", true })
-	web, webRest, webCut, err := shownMarks(marked, sent, mark, n)
+	web, webRest, webCut, err := shownMarks(page, marked, sent, mark, n)
 	if err != nil {
 		return "", true
 	}
@@ -169,7 +187,7 @@ func DropUnseen(doc string, rewrite func(string) (string, bool), sheet, sent str
 	if !ok {
 		return "", true
 	}
-	read, rest, readCut, err := shownMarks(marked, sheet, mark, n)
+	read, rest, readCut, err := shownMarks("", marked, sheet, mark, n)
 	if err != nil || readCut && fixed {
 		return "", true
 	}
@@ -196,7 +214,7 @@ func DropUnseen(doc string, rewrite func(string) (string, bool), sheet, sent str
 	return visible, webCut || readCut
 }
 
-// replaceShown is doc with its texts and the addresses of the links render.HTML keeps, n of them,
+// replaceShown is doc with its texts that have a character to see and the addresses of the links render.HTML keeps, n of them,
 // replaced by what with gives for each, by its place among them: "" takes it out, leaving a Dropped
 // or noAddress. with reports false for one to keep. fixed reports a text that cannot be edited,
 // which is left as it is and not counted.
@@ -210,7 +228,7 @@ func replaceShown(doc string, with func(i int) (string, bool)) (out string, n in
 		case foreign && cannotEdit(tt, raw):
 			fixed = true
 		case tt == nethtml.TextToken:
-			if strings.Trim(string(z.Text()), " \t\r\n\f\x00") == "" {
+			if !strings.ContainsFunc(string(z.Text()), seen) {
 				break
 			}
 			if s, ok := with(n); ok {
@@ -234,10 +252,10 @@ func replaceShown(doc string, with func(i int) (string, bool)) (out string, n in
 	return b.String(), n, fixed
 }
 
-// shownMarks reports which of n marks show in render.HTML's rendering of doc, styled by sheet, and
-// the words of the other text, and the other addresses, that do.
-func shownMarks(doc, sheet, mark string, n int) (shown []bool, rest []string, cut bool, err error) {
-	root, cut, err := parseBudgeted(render.HTML(doc, render.Options{}).HTML)
+// shownMarks reports which of n marks show in start and render.HTML's rendering of doc, styled by
+// sheet, and the words of the other text, and the other addresses, that do.
+func shownMarks(start, doc, sheet, mark string, n int) (shown []bool, rest []string, cut bool, err error) {
+	root, cut, err := parseBudgeted(start + render.HTML(doc, render.Options{}).HTML)
 	if err != nil {
 		return nil, nil, cut, err
 	}
@@ -259,7 +277,11 @@ func shownMarks(doc, sheet, mark string, n int) (shown []bool, rest []string, cu
 				}
 			}
 			if n.Type == nethtml.TextNode {
-				rest = append(rest, strings.Fields(m)...)
+				for _, w := range strings.Fields(m) {
+					if strings.ContainsFunc(w, seen) {
+						rest = append(rest, w)
+					}
+				}
 			}
 		}
 		if n.Type == nethtml.ElementNode && s != "" && !strings.Contains(s, mark) {
@@ -322,7 +344,7 @@ func hideByAttr(attrs []nethtml.Attribute) []nethtml.Attribute {
 // markup finds a tag or a comment in text, which only raw text (a <style>, a <noembed>) can hold.
 var markup = regexp.MustCompile(`<[a-zA-Z/!?]`)
 
-// Dropped stands for a text that was taken out (see DropHidden and VisibleText): a code point no text uses.
+// Dropped stands for a text that was taken out (see DropHidden): a code point no text uses.
 const Dropped = "\uFDD0"
 
 // Gap is a Dropped that VisibleText itself leaves, for what only its further sheets hide and for
@@ -333,10 +355,10 @@ const Gap = "\uFDD1"
 // and treeToText leaves out.
 const noAddress = "mailto:"
 
-// seen reports a character a person can see: no space, format character such as a zero-width
-// joiner, or placeholder for what was taken out.
+// seen reports a character a person can see: no space, control or format character, one Unicode
+// has a font draw nothing for, or placeholder for what was taken out.
 func seen(r rune) bool {
-	return !unicode.IsSpace(r) && !unicode.In(r, unicode.Cc, unicode.Cf) && !strings.ContainsRune(Dropped+Gap, r)
+	return !unicode.IsSpace(r) && !unicode.In(r, unicode.Cc, unicode.Cf, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector) && !strings.ContainsRune(Dropped+Gap, r)
 }
 
 func dropHref(n *nethtml.Node) {
