@@ -484,10 +484,12 @@ and `body`.
   more than 512 KiB of a body, so only a sheet that grows while it is read gets there: each NUL in
   it becomes three bytes, and the rewrite of `hidden` attributes (below) writes some characters of
   a style element inside an `svg` as several. The body is measured as sent and as rewritten, so, but
-  for what that rewrite itself changes, webmail uses every rule found here. In a longer body the
-  limit can leave out of webmail a later rule that shows text which something not followed here
-  hides (a hiding rule past the first 512 KiB of the body, or one of the ways below). Without
-  that later rule the same text was read here and hidden in webmail before the limit too. The `hidden` attribute hides whatever the
+  for what that rewrite itself changes and a declaration left unfinished where the part read here
+  ends, webmail uses every rule found here. In a body over 512 KiB the limit can still make
+  webmail hide text that is read here and that showed in both before it, as when it leaves out a
+  later rule that undoes a hiding one this server does not read (below). A rule past the first
+  512 KiB that hides the text does the same without the limit.
+  The `hidden` attribute hides whatever the
   length of the style beside it. Inside an
   `@media` whose type is `screen`, `all`, absent or negated, only declarations that hide count,
   and its conditions are not read: a rule there may hide more from Claude than a person sees,
