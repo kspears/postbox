@@ -123,6 +123,7 @@ test('a message cannot be changed until it is known whether it was sent', async 
   await expect(checking).toHaveText("Can't reach Postbox. Checking whether this message was sent…");
   await expect(body).toHaveAttribute('contenteditable', 'false');
   await expect(composer.getByLabel('Subject')).not.toBeEditable();
+  await expect(composer.getByRole('listbox')).toBeHidden();
   for (const name of ['Send', 'Close', 'Discard', 'Attach']) await expect(composer.getByRole('button', { name, exact: true })).toBeDisabled();
 
   await page.unroute('**/api/send{,?**}');

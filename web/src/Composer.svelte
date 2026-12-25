@@ -767,4 +767,9 @@
     font-size: 0.85rem;
     white-space: nowrap;
   }
+
+  .composer :global(button:disabled) {
+    opacity: 0.6;
+    cursor: default;
+  }
 </style>

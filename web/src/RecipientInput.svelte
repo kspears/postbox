@@ -16,6 +16,14 @@
   let timer: ReturnType<typeof setTimeout> | undefined;
   let asked = 0;
 
+  // Offers, or an answer still to come, must not change a field that has become read-only.
+  $effect(() => {
+    if (!readonly) return;
+    clearTimeout(timer);
+    asked++;
+    offers = [];
+  });
+
   function entry(): string {
     return splitList(value).at(-1)?.trim() ?? '';
   }
