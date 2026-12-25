@@ -38,7 +38,7 @@ func VisibleText(html, sheet string, more ...string) (text string, cut bool) {
 	}
 	for i, p := range pruners(sheet, more) {
 		p.gaps = i > 0
-		p.prune(root, false, false, false)
+		p.prune(root, false, false)
 	}
 	text, full := treeToText(root, textLimit(html))
 	return text, cut || full
@@ -72,12 +72,10 @@ func DropHidden(doc, sheet string, more ...string) (visible string, cut bool) {
 	hidden := map[int]string{}
 	z := nethtml.NewTokenizer(strings.NewReader(doc))
 	at, foreign := 0, false
-	// fixed are the tokens that cannot be edited: after an <svg> or <math>, a parser can read tags
-	// in raw text, and a CDATA section up to its end, so an edit there could change the tree.
-	var fixed []int
+	var fixed []int // the tokens that cannot be edited
 	for tt := z.Next(); tt != nethtml.ErrorToken; tt = z.Next() {
 		raw := string(z.Raw())
-		if foreign && (tt == nethtml.TextToken && markup.MatchString(raw) || strings.Contains(raw, "]]>")) {
+		if foreign && cannotEdit(tt, raw) {
 			fixed = append(fixed, at)
 		}
 		switch tt {
@@ -91,10 +89,10 @@ func DropHidden(doc, sheet string, more ...string) (visible string, cut bool) {
 		case nethtml.StartTagToken, nethtml.SelfClosingTagToken:
 			t := filteredToken(z)
 			foreign = foreign || t.Data == "svg" || t.Data == "math"
-			// A link keeps its tag, with an address treeToText leaves out. One the sanitiser
+			// A link keeps its tag, with an address prune leaves out. One the sanitiser
 			// removes shows no address, and would be kept if it had this one.
 			if t.Data == "a" && attr(&nethtml.Node{Attr: t.Attr}, "href") != "" && !render.Unwraps(t) {
-				setHref(t, "mailto:")
+				setHref(t, noAddress)
 				hidden[at] = t.String()
 				setHref(t, fmt.Sprintf("%s%d;", mark, at))
 			}
@@ -113,8 +111,7 @@ func DropHidden(doc, sheet string, more ...string) (visible string, cut bool) {
 		n.Attr = hideByAttr(n.Attr)
 	}
 	for _, p := range ps {
-		p.links = mark
-		p.prune(root, false, false, false)
+		p.prune(root, false, false)
 	}
 	for n := range root.Descendants() {
 		marks := attr(n, "href")
@@ -131,19 +128,125 @@ func DropHidden(doc, sheet string, more ...string) (visible string, cut bool) {
 	if slices.ContainsFunc(fixed, func(i int) bool { _, ok := hidden[i]; return ok }) {
 		return "", true
 	}
+	return replaceTokens(doc, hidden), cut
+}
+
+// replaceTokens is doc with the tokens at the places in with replaced.
+func replaceTokens(doc string, with map[int]string) string {
 	var b strings.Builder
-	z = nethtml.NewTokenizer(strings.NewReader(doc))
-	at = 0
+	z := nethtml.NewTokenizer(strings.NewReader(doc))
+	at := 0
 	for z.Next() != nethtml.ErrorToken {
 		raw := z.Raw()
-		if s, ok := hidden[at]; ok {
+		if s, ok := with[at]; ok {
 			b.WriteString(s)
 		} else {
 			b.Write(raw)
 		}
 		at += len(raw)
 	}
-	return b.String(), cut
+	return b.String()
+}
+
+// DropUnseen returns doc, an HTML body as sent, without the text and link addresses that show
+// once rewrite has changed it and not in render.HTML's rendering of doc itself: a parse and a
+// write-back settle how tags nest, and the sanitiser, which removes tags one by one, leaves them
+// nested otherwise. sheet is the style of the rewritten body and sent that of doc, and what hides
+// is what VisibleText says hides. A doc with no such text is returned as it is.
+//
+// As in DropHidden, no tag is taken out, each text leaves a Dropped, and marks in place of the
+// texts and addresses tell which show. cut reports that text was dropped because doc passed the
+// work budget, or that the result is empty: rewrite failed, or a text that cannot be edited (see
+// fixed) shows only once rewritten.
+func DropUnseen(doc string, rewrite func(string) (string, bool), sheet, sent string) (visible string, cut bool) {
+	mark := fmt.Sprintf("m%08x-", rand.Uint32())
+	marks, without := map[int]string{}, map[int]string{}
+	z := nethtml.NewTokenizer(strings.NewReader(doc))
+	at, foreign, fixed := 0, false, false
+	for tt := z.Next(); tt != nethtml.ErrorToken; tt = z.Next() {
+		raw := string(z.Raw())
+		switch {
+		case foreign && cannotEdit(tt, raw):
+			fixed = true
+		case tt == nethtml.TextToken:
+			if strings.Trim(string(z.Text()), " \t\r\n\f\x00") != "" {
+				marks[at], without[at] = fmt.Sprintf("%s%d;", mark, at), Dropped
+			}
+		case tt == nethtml.StartTagToken || tt == nethtml.SelfClosingTagToken:
+			t := z.Token()
+			foreign = foreign || t.Data == "svg" || t.Data == "math"
+			if t.Data == "a" && attr(&nethtml.Node{Attr: t.Attr}, "href") != "" && !render.Unwraps(t) {
+				setHref(t, noAddress)
+				without[at] = t.String()
+				setHref(t, fmt.Sprintf("%s%s%d;", noAddress, mark, at)) // which the sanitiser keeps
+				marks[at] = t.String()
+			}
+		}
+		at += len(raw)
+	}
+	marked := replaceTokens(doc, marks)
+	rewritten, ok := rewrite(marked)
+	if !ok {
+		return "", true
+	}
+	web, webRest, webCut, err := shownMarks(marked, sent, mark)
+	if err != nil {
+		return "", true
+	}
+	read, rest, readCut, err := shownMarks(rewritten, sheet, mark)
+	if err != nil {
+		return "", true
+	}
+	if rest != "" && rest != webRest || readCut && fixed {
+		return "", true
+	}
+	for i := range without {
+		// Past the budget, what shows is not known.
+		if web[i] || !read[i] && !readCut {
+			delete(without, i)
+		}
+	}
+	if len(without) == 0 {
+		return doc, false
+	}
+	return replaceTokens(doc, without), webCut || readCut
+}
+
+// shownMarks returns the places of the marks that show in render.HTML's rendering of doc, styled by
+// sheet, and what other text shows, without white space.
+func shownMarks(doc, sheet, mark string) (places map[int]bool, rest string, cut bool, err error) {
+	root, cut, err := parseBudgeted(render.HTML(doc, render.Options{}).HTML)
+	if err != nil {
+		return nil, "", cut, err
+	}
+	pruners(sheet, nil)[0].prune(root, false, false)
+	places = map[int]bool{}
+	var b strings.Builder
+	for n := range root.Descendants() {
+		s := attr(n, "href")
+		if n.Type == nethtml.TextNode {
+			s = n.Data
+		}
+		for i, m := range strings.Split(s, mark) {
+			if i > 0 {
+				var place string
+				place, m, _ = strings.Cut(m, ";")
+				if at, err := strconv.Atoi(place); err == nil {
+					places[at] = true
+				}
+			}
+			if n.Type == nethtml.TextNode {
+				b.WriteString(strings.Join(strings.Fields(m), ""))
+			}
+		}
+	}
+	return places, b.String(), cut, nil
+}
+
+// cannotEdit reports a token after an <svg> or <math> that an edit could change the tree of: there
+// a parser can read tags in raw text, and a CDATA section up to its end.
+func cannotEdit(tt nethtml.TokenType, raw string) bool {
+	return tt == nethtml.TextToken && markup.MatchString(raw) || strings.Contains(raw, "]]>")
 }
 
 // hiddenByRemoved reports whether doc has a tag that hides what is inside it and that
@@ -195,6 +298,9 @@ var markup = regexp.MustCompile(`<[a-zA-Z/!?]`)
 
 // Dropped stands for a text that was taken out (see DropHidden and VisibleText): a code point no text uses.
 const Dropped = "\uFDD0"
+
+// noAddress stands for a link address that was taken out: one the sanitiser keeps, with its link.
+const noAddress = "mailto:"
 
 func setHref(t nethtml.Token, to string) {
 	for i, a := range t.Attr {
@@ -491,10 +597,6 @@ type styleKey struct{ tag, id, class, style string }
 // style or class.
 type pruner struct {
 	rules ruleIndex
-	// links, when set, takes the address off a link no part of which is seen, for the visibility
-	// or font size it inherits from an element render.HTML removes. It is how the address of a
-	// link render.HTML keeps starts (see DropHidden).
-	links string
 	// gaps leaves a Dropped in place of each thing removed.
 	gaps bool
 	seen map[styleKey][nProps]effect
@@ -527,9 +629,10 @@ func (p *pruner) style(n *nethtml.Node) [nProps]effect {
 	return st
 }
 
-// prune removes what a person would not see. hidden and zero are the inherited visibility
-// and font size, and removed whether an element render.HTML removes set one. shows reports that text or an image to see is left in n.
-func (p *pruner) prune(n *nethtml.Node, hidden, zero, removed bool) (shows bool) {
+// prune removes what a person would not see, the address of a link no part of which is seen
+// included. hidden and zero are the inherited visibility and font size. shows reports that text or
+// an image to see is left in n.
+func (p *pruner) prune(n *nethtml.Node, hidden, zero bool) (shows bool) {
 	for c := n.FirstChild; c != nil; {
 		next := c.NextSibling
 		switch c.Type {
@@ -554,14 +657,14 @@ func (p *pruner) prune(n *nethtml.Node, hidden, zero, removed bool) (shows bool)
 			if size := st[fontSize]; size.set {
 				z = size.hides || zero && size.relative
 			}
-			r := removed || p.links != "" && (st[visibility].hides || st[fontSize].hides) &&
-				!strings.HasPrefix(attr(c, "href"), p.links) && // a link with a mark is kept
-				render.Unwraps(nethtml.Token{Type: nethtml.StartTagToken, Data: c.Data, Attr: c.Attr})
 			// A font size does not hide an image; newsletters set it to zero around them.
-			inside := p.prune(c, h, z, r) || c.Data == "img" && !h
-			if r && c.Data == "a" && (h || z) && !inside {
-				// Nothing of the link is seen, so neither is its address.
+			inside := p.prune(c, h, z) || c.Data == "img" && !h
+			if href := attr(c, "href"); c.Data == "a" && href != "" && (!inside || href == noAddress) {
 				c.Attr = slices.DeleteFunc(c.Attr, func(a nethtml.Attribute) bool { return a.Key == "href" })
+				if href == noAddress || !strings.HasPrefix(href, "mailto:") {
+					// treeToText would have written the address: a space keeps what it parted apart.
+					n.InsertBefore(&nethtml.Node{Type: nethtml.TextNode, Data: " "}, next)
+				}
 			}
 			shows = shows || inside
 		}

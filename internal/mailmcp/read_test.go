@@ -193,6 +193,71 @@ func TestHiddenRewriteKeepsStyle(t *testing.T) {
 	}
 }
 
+// The rewrite of hidden attributes also settles how tags nest, as a browser would, and webmail's
+// sanitiser leaves them otherwise. What webmail then hides or drops is not read.
+func TestHiddenRewriteNesting(t *testing.T) {
+	const none = ` style="display:none">`
+	for _, doc := range []string{
+		`<button><div` + none + `x<button>SECRET</button></div></button>`,
+		`<main><div` + none + `x</main>SECRET</div>`,
+		`<p` + none + `x<form>SECRET</form></p>`,
+		`<a href="https://x.test/"` + none + `x<a>SECRET</a></a>`,
+		`<svg><p>SECRET</p></svg>`,
+		`<math><b>SECRET</b></math>`,
+		`<svg><style><b>SECRET</b></style></svg>`,
+		`<svg><![CDATA[x]]><p>SECRET ]]></p></svg>`,
+		`<svg><p><a href="https://x.test/SECRET">x</a></p></svg>`,
+		`<head><p>SECRET</p>`,
+	} {
+		doc = "<p>Hello</p><p hidden>z</p>" + doc
+		page := render.HTML(doc, render.Options{})
+		if shown, _ := compose.VisibleText(page.HTML, page.CSS); strings.Contains(shown, "SECRET") {
+			t.Errorf("%s: webmail shows %q", doc, shown)
+		}
+		r := job{Source: doc, HTML: true}.run()
+		if r.Failed || strings.Contains(r.Text, "SECRET") || !r.Cut && !strings.Contains(r.Text, "Hello") {
+			t.Errorf("%s: %+v", doc, r)
+		}
+	}
+}
+
+// A drawing's style in a CDATA section, as drawing programs write it, costs nothing of the text.
+func TestHiddenRewriteKeepsDrawings(t *testing.T) {
+	doc := `<div hidden>Preheader</div><p>Hello</p><svg><style><![CDATA[ .a{fill:#fff} ]]></style><text class="a">Logo</text></svg>` +
+		`<!--[if mso]><b>x</b><![endif]--><p>Bye ]]> <a href="https://x.test/">now</a></p>`
+	if r := (job{Source: doc, HTML: true}).run(); r.Cut || r.Text != "Hello\nBye ]]> now <https://x.test/>" {
+		t.Errorf("%+v", r)
+	}
+}
+
+// An address that is not read still parts what stood around it: glued to a word, a link's token
+// would not be masked.
+func TestHiddenLinkAddressLeavesSpace(t *testing.T) {
+	const link = `Go<a href="https://x.test/"></a>https://x.test/?k=qwerty`
+	for _, doc := range []string{link, link + "<label hidden>x</label>", `<label style="display:none">x</label>` + link} {
+		if r := (job{Source: doc, HTML: true, Redact: true}).run(); r.Text != "Go https://x.test/?[…]" {
+			t.Errorf("%s: %+v", doc, r)
+		}
+	}
+}
+
+// The address of a link is read only if something of the link shows.
+func TestHiddenLinkAddress(t *testing.T) {
+	const link = `<a href="https://x.test/SECRET">x</a>`
+	for doc, want := range map[string]bool{
+		`<div style="visibility:hidden">` + link + `</div>`:                                    false,
+		`<div style="font-size:0">` + link + `</div>`:                                          false,
+		`<a href="https://x.test/SECRET"></a>`:                                                 false,
+		`<a href="https://x.test/SECRET"><b hidden>x</b></a>`:                                  false,
+		`<div style="font-size:0"><a href="https://x.test/SECRET"><img src="cid:a"></a></div>`: true,
+		link: true,
+	} {
+		if got, _, _, ok := bodyText("<p>Hello</p>"+doc, true); !ok || !strings.Contains(got, "Hello") || strings.Contains(got, "SECRET") != want {
+			t.Errorf("%s: %q", doc, got)
+		}
+	}
+}
+
 // What only the style as sent hides can be why something beside it is masked or left out: a code
 // word, a space before a link, the line a quote starts with. That stays masked or left out.
 func TestHiddenRewriteKeepsMasks(t *testing.T) {

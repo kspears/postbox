@@ -67,10 +67,10 @@ type reading struct {
 // sanitiser drops the attribute and the text would show; that rewrite runs only in the
 // conversion helper (see convert), whose memory limit bounds the tree it builds.
 //
-// The rewrite can change what the body's style means: a style element moves, or its text is
-// escaped. The first reading leaves out what the style as rewritten hides. If webmail's, the
-// style as sent, hides more, a second reading leaves out what either hides, and shows no word more
-// often than the first (see keepShown).
+// The rewrite can change what the body's style means, as a style element moves or its text is
+// escaped, and how its tags nest. The first reading is of the body as rewritten. If webmail, which
+// renders it as sent, hides more, a second reading leaves that out too (see compose.DropUnseen),
+// and shows no word more often than the first (see keepShown).
 //
 // ok is false when the hidden attributes could not be rewritten, or the style sheet was cut for
 // its length (render.MaxStyleSheet): the body is then not read at all, because its hidden text
@@ -118,17 +118,21 @@ func readings(source string, html bool) (rs []reading, ok bool) {
 		// what masks a number can be past it.
 		first = reading{text: closeGaps(raw), cut: cut || again || dropCut, was: first.text}
 	}
-	if sent == res.CSS {
+	if doc == source {
 		return []reading{first}, true
 	}
-	visible, dropCut = compose.DropHidden(source, res.CSS, sent)
+	seen, seenCut := compose.DropUnseen(source, unhide, res.CSS, sent)
+	if seen == source && sent == res.CSS {
+		return []reading{first}, true
+	}
+	visible, dropCut = compose.DropHidden(seen, res.CSS, sent)
 	text, again, ok := read(visible, sent)
 	if !ok {
 		return nil, false
 	}
-	cut = first.cut || again || dropCut
+	cut = first.cut || again || dropCut || seenCut
 	if text == raw && cut == first.cut {
-		return []reading{first}, true // the style as sent hides nothing more
+		return []reading{first}, true // webmail hides nothing more
 	}
 	// A space, so that what stood before and after a gap does not become one word.
 	text = closeGaps(strings.ReplaceAll(text, compose.Dropped, compose.Dropped+" "))

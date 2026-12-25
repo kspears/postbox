@@ -512,8 +512,8 @@ and `body`.
   read, so a long value costs its length once, not once per element it styles. A `head` left
   open hides what follows, in Postbox's reader and for the assistant alike, as Postbox's
   sanitiser drops a head's content up to its end tag (fixtures 31 and 32 of `testdata/hostile`
-  read as nothing), except in a body with a `hidden` attribute (below), whose parse closes the head
-  (fixture 30 reads "Hello", as on origin/main); making the reader show what a browser shows
+  read as nothing), in a body with a `hidden` attribute too, though its parse (below) closes the
+  head (fixture 30, where origin/main reads "Hello"); making the reader show what a browser shows
   there is a separate change. Before the sanitiser, a body whose source holds the word `hidden`
   goes through origin/main's own code, unchanged: it is parsed as HTML, each element with the
   `hidden` attribute, which the sanitiser drops, carries `display:none` in its style instead,
@@ -524,15 +524,16 @@ and `body`.
   the one as sent hides more, the body is read twice, with the rewritten sheet and with both, and a
   word that the second reading shows more often than the first, once redacted and with its quotes
   out where they are taken out, is "[…]": the text gone can be what masked a number or a link's
-  token, or marked a quote. Known limit, as on origin/main: the rewrite also
-  settles how tags nest, so in a body with a `hidden` attribute, text that webmail hides only for
-  where its sanitiser leaves it is read. The parser can end a hidden element sooner than webmail's
-  reader does, for example a paragraph, a link, or a block inside a `button` or `main`, and can
-  close a `head`, `svg` or `math` whose content the sanitiser drops. So an uncut HTML body reads as origin/main reads it,
-  including where that differs from Postbox's reader (a tag the sanitiser drops, such as `<a>`,
-  can come back with the style and close an outer one; a self-closed `<script/>` becomes an
-  ordinary start tag, and what follows up to its end tag goes), with five places where it
-  hides more: text hidden by the style as sent (above) or by an element the sanitiser removes (below), `<rp>` text is dropped (even with `style="display:inline"`, which webmail shows),
+  token, or marked a quote. The rewrite also settles how tags nest: the parser can end a hidden
+  element sooner than webmail's reader does, for example a paragraph, a link, or a block inside a
+  `button` or `main`, and can close a `head`, `svg` or `math` whose content the sanitiser drops. So
+  the second reading also leaves out each text and link address that webmail's own rendering of the
+  body as sent does not show (`compose.DropUnseen`); it is made when there is one. A text webmail
+  drops that cannot be taken out by itself, raw text with tags in it or the end of a CDATA section
+  after an `svg` or `math` tag, makes the body one that is not read, marked `body_cut`. So an uncut HTML body reads as origin/main reads it,
+  including where that shows less than Postbox's reader (a self-closed `<script/>` becomes an
+  ordinary start tag, and what follows up to its end tag goes), with six places where it
+  hides more: text that webmail hides by the style as sent or by nesting (above), text hidden by an element the sanitiser removes (below), the address of a link no part of which is seen (below), `<rp>` text is dropped (even with `style="display:inline"`, which webmail shows),
   quotes deeper than 10 are written 10 deep, and a body with the word `hidden` that the parser
   refuses (nested deeper than 512 elements) reads as "[This message could not be turned into
   text.]", for a read and for a reply's quote, where origin/main reads it as sent, hidden text
@@ -565,8 +566,8 @@ and `body`.
   masked only if what is left reads as one link: a sender who hides the start or the middle of a
   link shows them. A path segment is a token from 20 characters, so one that only hidden text right
   after the link made that long is shown, as it is with nothing after it. A link no part
-  of which is seen, for a hidden visibility or a zero font size such an element gives it, is read
-  without its address; one with an image in it keeps it at a zero font size. `dialog` and `datalist` with nothing that hides them, which
+  of which is seen, whatever hides it and in any body, is read
+  without its address, with a space in its place so that nothing joins across it; one with an image in it keeps it at a zero font size. `dialog` and `datalist` with nothing that hides them, which
   a browser's own style sheet hides, are read as Postbox's reader shows them. The copy is
   parsed within compose's work budget: past it the text is left out and the body is marked
   `body_cut`, as is a body past the budget with its hidden text in place, whose digits are all
