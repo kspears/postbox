@@ -366,6 +366,103 @@ for (const mode of ['rich', 'plain'] as const) {
   }
 }
 
+/** Whether leaving the page would ask first. */
+async function asksToLeave(page: Page): Promise<boolean> {
+  return page.evaluate(() => !dispatchEvent(new Event('beforeunload', { cancelable: true })));
+}
+
+test('a save that failed before a send does not save again over the message sent', async ({ page }) => {
+  const subject = `Retry and send ${Date.now()}`;
+  const composer = await draftWithFile(page, subject);
+  let release = (): void => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  const asked = page.waitForRequest('**/api/drafts');
+  await page.route('**/api/drafts', async (route) => {
+    await held;
+    await refuse(route);
+  }, { times: 1 });
+  await page.route('**/api/send', loseAnswer, { times: 1 });
+  await page.route('**/api/send?**', (route) => route.abort('connectionrefused'));
+  await typeMore(composer, ' And gloves.');
+  await asked;
+  await composer.getByRole('button', { name: 'Send' }).press('Enter');
+  await page.getByRole('button', { name: 'Compose', exact: true }).click();
+  await expect(composer).toBeHidden();
+  let saves = 0;
+  page.on('request', (r) => (saves += r.url().endsWith('/api/drafts') ? 1 : 0));
+  release();
+  // The first retry would come after five seconds, within the send's undo window.
+  await page.waitForTimeout(8_000);
+  await page.unroute('**/api/send?**');
+  await expect.poll(() => count('bob@example.test', 'INBOX', subject), { timeout: 20_000 }).toBe(1);
+  expect(await fetchBySubject('bob@example.test', 'INBOX', subject, 'BODY.PEEK[]')).toContain('Bring this. And gloves.');
+  await expect.poll(() => count(writer, 'Drafts', subject)).toBe(0);
+  expect(saves).toBe(0);
+});
+
+test('a half-typed recipient does not keep the text from being saved when another composer opens', async ({ page }) => {
+  const subject = `Half typed ${Date.now()}`;
+  const composer = await draftWithFile(page, subject);
+  await composer.getByLabel('To', { exact: true }).fill('bob@example.test, car');
+  await typeMore(composer, ' And gloves.');
+  await page.getByRole('button', { name: 'Compose', exact: true }).click();
+  await expect(composer).toBeHidden();
+  await expectOneDraft(subject, 'Bring this. And gloves.');
+  expect(await fetchBySubject(writer, 'Drafts', subject, 'BODY.PEEK[]')).toMatch(/^To: .*bob@example\.test/m);
+  expect(await asksToLeave(page)).toBe(false);
+});
+
+test('leaving the page asks first until a save that failed after another composer opened has worked', async ({ page }) => {
+  const subject = `Leaving ${Date.now()}`;
+  const composer = await draftWithFile(page, subject);
+  let release = (): void => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  const asked = page.waitForRequest('**/api/drafts');
+  await page.route('**/api/drafts', async (route) => {
+    await held;
+    await refuse(route);
+  }, { times: 1 });
+  await typeMore(composer, ' And gloves.');
+  await asked;
+  await page.getByRole('button', { name: 'Compose', exact: true }).click();
+  await expect(composer).toBeHidden();
+  release();
+  await expect(page.getByRole('status').filter({ hasText: failed })).toBeVisible();
+  expect(await asksToLeave(page)).toBe(true);
+  await expectOneDraft(subject, 'Bring this. And gloves.');
+  await expect.poll(() => asksToLeave(page)).toBe(false);
+});
+
+test('a save refused for good after another composer opened is not tried again', async ({ page }) => {
+  const subject = `Refused ${Date.now()}`;
+  const composer = await draftWithFile(page, subject);
+  let saves = 0;
+  await page.route('**/api/drafts', async (route) => {
+    saves++;
+    await route.fulfill({ status: 400, json: { error: 'bad_request' } });
+  });
+  await typeMore(composer, ' And gloves.');
+  await page.getByRole('button', { name: 'Compose', exact: true }).click();
+  await expect(page.getByRole('status').filter({ hasText: failed })).toBeVisible();
+  await page.waitForTimeout(7_000);
+  expect(saves).toBe(1);
+  expect(await asksToLeave(page)).toBe(false);
+});
+
+test('opening a draft whose composer is open keeps what it has not saved', async ({ page }) => {
+  const subject = `Opened twice ${Date.now()}`;
+  const composer = await draftWithFile(page, subject);
+  await page.getByRole('navigation', { name: 'Folders' }).getByRole('button', { name: /^Drafts/ }).click();
+  const row = page.getByRole('region', { name: 'Conversations' }).getByRole('listitem').filter({ hasText: subject });
+  await expect(row).toBeVisible();
+  await typeMore(composer, ' And gloves.');
+  await row.getByRole('link').click();
+  await expect(composer.getByLabel('Message')).toContainText('Bring this. And gloves.');
+  await expectOneDraft(subject, 'Bring this. And gloves.');
+  await typeMore(composer, ' And a rope.');
+  await expectOneDraft(subject, 'Bring this. And gloves. And a rope.');
+});
+
 test('text typed while Close waits for a save is saved', async ({ page }) => {
   const subject = `Closing ${Date.now()}`;
   const composer = await draftWithFile(page, subject);

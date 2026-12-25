@@ -105,6 +105,7 @@
   // --- writing ---
   // problem: why the last attempt to send this message failed.
   let composing = $state<{ view: ComposerView; problem?: string } | null>(null);
+  let composer = $state<ReturnType<typeof Composer>>();
   // Outcomes of earlier sends the person has not been told, from before this page loaded.
   let pageNotices = $state<SendStatus[]>([]);
 
@@ -488,8 +489,10 @@
 
   // Opens a conversation in folder; a draft opens in the composer, not the reading pane.
   function openItem(folder: string, id: number, latest?: number): void {
-    if (folderNamed(folder)?.role === 'drafts') void compose('draft', folder, latest);
-    else openMessage(folder, id);
+    if (folderNamed(folder)?.role === 'drafts') {
+      // Opened again, it would lack what its composer has not saved yet.
+      if (!composer?.isDraft(latest)) void compose('draft', folder, latest);
+    } else openMessage(folder, id);
   }
 
   const folderNamed = (name: string): Folder | undefined => folderList.find((f) => f.name === name);
@@ -1012,6 +1015,7 @@
   {#key composing}
     {@const view = composing.view}
     <Composer
+      bind:this={composer}
       {view}
       account={account.account}
       {preferences}

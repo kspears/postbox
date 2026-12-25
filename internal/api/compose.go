@@ -394,10 +394,8 @@ func (a *apiHandler) undoSend(w http.ResponseWriter, r *http.Request, s *session
 		writeError(w, http.StatusBadRequest, errBadRequest)
 		return
 	}
+	settledSaves.add(s.Account, req.ID) // as when dismissed
 	send, err := a.Outbox.Undo(r.Context(), s.Account, req.ID)
-	if err == nil {
-		settledSaves.add(s.Account, req.ID)
-	}
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		writeError(w, http.StatusNotFound, errNotFound)

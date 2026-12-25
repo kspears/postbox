@@ -25,6 +25,7 @@ const knownErrors = [
   'password_too_short',
   'password_too_long',
   'password_not_allowed',
+  'bad_request',
   'internal',
 ] as const;
 export type ErrorCode = (typeof knownErrors)[number];

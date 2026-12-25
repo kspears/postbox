@@ -154,7 +154,9 @@
     const people: Person[][] = [];
     for (const field of [to, cc, bcc]) {
       const l = parseAddresses(field);
-      if (!l.ok) {
+      // Once another composer has taken this one's place nobody can correct it: what there is
+      // is saved without it.
+      if (!l.ok && !closed) {
         problem = strings.compose.badAddress(l.bad);
         return null;
       }
@@ -181,6 +183,11 @@
       attachments: files.map((a) => ({ ...a, inline: a.inline && !removed(a) })),
     };
     return { draft, files };
+  }
+
+  /** Whether this is the draft that has this uid in Drafts. */
+  export function isDraft(n: number | undefined): boolean {
+    return n !== undefined && uid === n;
   }
 
   // Saves the draft a little after typing stops, and whenever asked. One save at a time; a change
@@ -240,11 +247,14 @@
   }
 
   /** Says why the draft was not saved. Once another composer has taken this one's place nobody
-   * can save it by hand, so it is tried again until that works or cannot. */
+   * can save it by hand, so it is tried again until that works or cannot; but not while a send
+   * or discard is under way, which does so itself if it fails. */
   function notSaved(error: ErrorCode): void {
-    if (retries === 0) onError(error);
-    if (!closed) return;
-    if (error === 'internal' || error === 'unreachable') {
+    const again = closed && (error === 'internal' || error === 'unreachable');
+    if (!again || retries === 0) onError(error);
+    if (!closed || busy) return;
+    if (again) {
+      addEventListener('beforeunload', warn);
       timer = setTimeout(() => void persist(), Math.min(5000 * 2 ** retries++, 300_000));
     } else removeEventListener('beforeunload', warn);
   }
@@ -318,7 +328,7 @@
     const lost = await settle();
     if (lost) {
       busy = false;
-      dirty = true;
+      changed();
       onError(lost);
       return;
     }
