@@ -246,9 +246,9 @@ func TestReplyLongHeader(t *testing.T) {
 // origin/main's server gives, which is what render.HTML shows unless a comment says otherwise.
 func TestBodyTextHeadLeftOpen(t *testing.T) {
 	for _, tt := range []struct{ file, want string }{
-		// "Hello", as on main: a body with the hidden attribute is rewritten through an HTML
-		// parser (unhideAttribute), which closes the head; Postbox's reader shows nothing.
-		{"30-head-unclosed-body", "Hello"},
+		// main "Hello": a body with the hidden attribute is rewritten through an HTML parser
+		// (unhideAttribute), which closes the head. Postbox's reader shows nothing.
+		{"30-head-unclosed-body", ""},
 		{"31-head-unclosed-p", ""}, // main ""
 		{"32-head-meta-style", ""}, // main ""
 		// The rendering shows "Hello" (the self-closed script and style do not open the head's
@@ -357,8 +357,9 @@ func TestHiddenTextLikeMain(t *testing.T) {
 			`Card [card ••6467] charged.`},
 		{`<p hidden>a</p>card 4539 1488<script/>x</script> 0343 6467`,
 			`card [card ••6467]`},
-		{`<a style="display:none" href="https://x.test/">A<a hidden>B</a>SECRET</a>Z`,
-			`SECRETZ`},
+		// main "SECRETZ": webmail hides SECRET, as its sanitiser removes the inner link.
+		{`<a style="display:none" href="https://x.test/">A<a hidden>B</a>SECRET</a> Z`,
+			`Z`},
 		{`<p>SSN 212-67<font hidden>x</font>-4038 on file.</p>`,
 			`SSN [ssn] on file.`},
 		{`<p>Your verification code is<a hidden> aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa </a> 482913</p>`,

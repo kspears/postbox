@@ -19,7 +19,7 @@ func TestVisibleText(t *testing.T) {
 <div class="x"><p>nested under complex</p></div>
 <p style="font-size:10px">Also shown</p>`
 	css := `.sneaky{display:none}#secret{visibility:hidden}span{font-size:0}@media all{.other{display:none}}div p{display:none}`
-	got, _ := VisibleText(html, css)
+	got, _, _ := VisibleText(html, css)
 	for _, gone := range []string{"inline none", "inline hidden", "zero size", "zero important", "by class", "by id", "by tag"} {
 		if strings.Contains(got, gone) {
 			t.Errorf("%q left in: %q", gone, got)
@@ -65,7 +65,7 @@ func TestVisibleTextHides(t *testing.T) {
 		{`<p>Hello<ruby><rp>x</rp></ruby></p>`, ""},
 		{`<rp>x</rp>`, ""},
 	} {
-		if got, _ := VisibleText(c.html, c.css); strings.Contains(got, "x") {
+		if got, _, _ := VisibleText(c.html, c.css); strings.Contains(got, "x") {
 			t.Errorf("%s with %q: kept %q", c.html, c.css, got)
 		}
 	}
@@ -87,7 +87,7 @@ func TestVisibleTextKeeps(t *testing.T) {
 		{`<p style="font:12px/1.5 Arial">x</p>`, ""},
 		{`<p style="font: 700 14px serif">x</p>`, ""},
 	} {
-		if got, _ := VisibleText(c.html, c.css); !strings.Contains(got, "x") {
+		if got, _, _ := VisibleText(c.html, c.css); !strings.Contains(got, "x") {
 			t.Errorf("%s with %q: dropped, got %q", c.html, c.css, got)
 		}
 	}
@@ -106,7 +106,7 @@ func TestVisibleTextLargeStyleSheet(t *testing.T) {
 	}
 	html += `<p class="` + classes.String() + `a">gone</p>`
 	start := time.Now()
-	got, _ := VisibleText(html, css)
+	got, _, _ := VisibleText(html, css)
 	if d := time.Since(start); d > 5*time.Second {
 		t.Fatalf("took %v", d)
 	}
@@ -124,7 +124,7 @@ func TestVisibleTextLongValue(t *testing.T) {
 		"attribute": {strings.Repeat(`<p style="font-size:`+value[:2000]+`">x`, 4000), ""},
 	} {
 		start := time.Now()
-		got, _ := VisibleText(doc[0], doc[1])
+		got, _, _ := VisibleText(doc[0], doc[1])
 		if d := time.Since(start); d > 5*time.Second {
 			t.Errorf("%s: took %v", name, d)
 		}
@@ -145,7 +145,7 @@ func TestVisibleTextCraftedStyleSheet(t *testing.T) {
 		"media list":                   "@media print,\n  screen{p{display:none}}",
 	} {
 		start := time.Now()
-		got, _ := VisibleText("<p>text</p>", css)
+		got, _, _ := VisibleText("<p>text</p>", css)
 		if d := time.Since(start); d > 2*time.Second {
 			t.Errorf("%s: took %v", name, d)
 		}

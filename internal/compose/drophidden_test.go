@@ -12,7 +12,7 @@ import (
 func dropHidden(doc string) (string, bool) {
 	res := render.HTML(doc, render.Options{})
 	visible, cut := DropHidden(doc, res.CSS)
-	text, full := VisibleText(render.HTML(visible, render.Options{}).HTML, res.CSS)
+	text, full, _ := VisibleText(render.HTML(visible, render.Options{}).HTML, res.CSS)
 	text = strings.TrimSpace(strings.ReplaceAll(text, Dropped, ""))
 	return blankRuns.ReplaceAllString(text, "\n\n"), cut || full
 }
@@ -122,7 +122,7 @@ func FuzzDropHidden(f *testing.F) {
 	}
 	f.Fuzz(func(t *testing.T, doc string) {
 		res := render.HTML(doc, render.Options{})
-		before, cut := VisibleText(res.HTML, res.CSS)
+		before, cut, _ := VisibleText(res.HTML, res.CSS)
 		after, _ := dropHidden(doc)
 		if cut {
 			return

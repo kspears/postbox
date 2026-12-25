@@ -214,7 +214,7 @@ func TestBudgetFormattingCopies(t *testing.T) {
 	doc := fonts(400, 20_000)
 	var text string
 	var cut bool
-	mem := allocated(func() { text, cut = VisibleText(doc, "") })
+	mem := allocated(func() { text, cut, _ = VisibleText(doc, "") })
 	if !cut || !strings.Contains(text, "x") {
 		t.Errorf("visible text: cut %v, %d bytes", cut, len(text))
 	}
@@ -424,7 +424,7 @@ func TestBudgetCopyCost(t *testing.T) {
 	} {
 		var text, plain string
 		var cut bool
-		mem := allocated(func() { text, cut = VisibleText(doc, ".c{display:none}") })
+		mem := allocated(func() { text, cut, _ = VisibleText(doc, ".c{display:none}") })
 		mem2 := allocated(func() { plain = HTMLToText(doc) })
 		t.Logf("%s, %d KB: visible %d KB cut %v, %d MB; text %d KB, %d MB", name, len(doc)>>10, len(text)>>10, cut, mem>>20, len(plain)>>10, mem2>>20)
 		if mem > 64<<20 || mem2 > 64<<20 {
@@ -451,7 +451,7 @@ func TestTextOutputCap(t *testing.T) {
 	// the document; nested in an open link that every block copies, the copies' addresses
 	// are not.
 	doc := `<p><a href="https://x.test/` + strings.Repeat("y", 10<<10) + `">x` + strings.Repeat("<p>z", 150)
-	text, cut := VisibleText(doc, "")
+	text, cut, _ := VisibleText(doc, "")
 	if len(text) > 9*len(doc)+(64<<10) {
 		t.Errorf("%d bytes of text from %d", len(text), len(doc))
 	}

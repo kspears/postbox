@@ -136,7 +136,7 @@ func TestLongStyleSheetShowsTheSameText(t *testing.T) {
 			doc := "<style>" + fill(before) + show + "</style>" + body + "<style>" + fill(700<<10) + "</style>"
 			read, _, _, ok := bodyText(doc[:maxSourceBytes], true)
 			page := render.HTML(doc, render.Options{})
-			shown, _ := compose.VisibleText(page.HTML, page.CSS)
+			shown, _, _ := compose.VisibleText("<!doctype html>"+page.HTML, page.CSS)
 			if !ok || !render.StyleCut(doc) || !strings.Contains(shown, "Hello") {
 				t.Fatalf("%s after %d bytes: read %v, cut %v, webmail shows %q", show, before, ok, render.StyleCut(doc), shown)
 			}
@@ -154,7 +154,7 @@ func TestStyleCutOnlyInWebmail(t *testing.T) {
 		doc := "<p hidden>z</p><svg><![CDATA[ ><style>" + strings.Repeat("\x00", nuls) + "{}</style> ]]></svg>" +
 			`<style>.x{display:block!important}</style><p>Hello</p><p class="x" style="display:none">SECRET</p>`
 		page := render.HTML(doc, render.Options{})
-		if shown, _ := compose.VisibleText(page.HTML, page.CSS); strings.Contains(shown, "SECRET") != read {
+		if shown, _, _ := compose.VisibleText("<!doctype html>"+page.HTML, page.CSS); strings.Contains(shown, "SECRET") != read {
 			t.Fatalf("%d NULs: webmail shows %q", nuls, shown)
 		}
 		got, _, _, ok := bodyText(doc, true)
@@ -184,11 +184,185 @@ func TestHiddenRewriteKeepsStyle(t *testing.T) {
 	} {
 		doc := "<p hidden>z</p><p>Hello</p>" + tt.doc
 		page := render.HTML(doc, render.Options{})
-		if shown, _ := compose.VisibleText(page.HTML, page.CSS); strings.Contains(shown, "SECRET") != tt.webmail {
+		if shown, _, _ := compose.VisibleText("<!doctype html>"+page.HTML, page.CSS); strings.Contains(shown, "SECRET") != tt.webmail {
 			t.Errorf("%s: webmail shows %q", name, shown)
 		}
 		if got, cut, _, ok := bodyText(doc, true); !ok || cut || !strings.Contains(got, "Hello") || strings.Contains(got, "SECRET") {
 			t.Errorf("%s: read %q, cut %v, ok %v", name, got, cut, ok)
+		}
+	}
+}
+
+// The rewrite of hidden attributes also settles how tags nest, as a browser would, and webmail's
+// sanitiser leaves them otherwise. What webmail then hides or drops is not read.
+func TestHiddenRewriteNesting(t *testing.T) {
+	const none = ` style="display:none">`
+	for _, doc := range []string{
+		`<button><div` + none + `x<button>SECRET</button></div></button>`,
+		`<main><div` + none + `x</main>SECRET</div>`,
+		`<p` + none + `x<form>SECRET</form></p>`,
+		`<a href="https://x.test/"` + none + `x<a>SECRET</a></a>`,
+		`<svg><p>SECRET</p></svg>`,
+		`<math><b>SECRET</b></math>`,
+		`<svg><style><b>SECRET</b></style></svg>`,
+		`<svg><![CDATA[x]]><p>SECRET ]]></p></svg>`,
+		`<svg><p><a href="https://x.test/SECRET">x</a></p></svg>`,
+		`<head><p>SECRET</p>`,
+	} {
+		doc = "<p>Hello</p><p hidden>z</p>" + doc
+		page := render.HTML(doc, render.Options{})
+		if shown, _, _ := compose.VisibleText("<!doctype html>"+page.HTML, page.CSS); strings.Contains(shown, "SECRET") {
+			t.Errorf("%s: webmail shows %q", doc, shown)
+		}
+		r := job{Source: doc, HTML: true}.run()
+		if r.Failed || strings.Contains(r.Text, "SECRET") || !r.Cut && !strings.Contains(r.Text, "Hello") {
+			t.Errorf("%s: %+v", doc, r)
+		}
+	}
+}
+
+// A drawing's style in a CDATA section, as drawing programs write it, costs nothing of the text.
+func TestHiddenRewriteKeepsDrawings(t *testing.T) {
+	doc := `<div hidden>Preheader</div><p>Hello</p><svg><style><![CDATA[ .a{fill:#fff} ]]></style><text class="a">Logo</text></svg>` +
+		`<!--[if mso]><b>x</b><![endif]--><p>Bye ]]> <a href="https://x.test/">now</a></p>`
+	if r := (job{Source: doc, HTML: true}).run(); r.Cut || r.Text != "Hello\nBye ]]> now <https://x.test/>" {
+		t.Errorf("%+v", r)
+	}
+}
+
+// An address that is not read still parts what stood around it: glued to a word, a link's token
+// would not be masked.
+func TestHiddenLinkAddressLeavesSpace(t *testing.T) {
+	const link = `Go<a href="https://x.test/"></a>https://x.test/?k=qwerty`
+	for _, doc := range []string{link, link + "<label hidden>x</label>", `<label style="display:none">x</label>` + link} {
+		if r := (job{Source: doc, HTML: true, Redact: true}).run(); r.Text != "Go https://x.test/?[…]" {
+			t.Errorf("%s: %+v", doc, r)
+		}
+	}
+}
+
+// Leaving an address out shows nothing that was masked with it there: a number it parted, or one
+// it was the code word of. The words around it stay.
+func TestHiddenLinkAddressKeepsMasks(t *testing.T) {
+	const link = `<a href="https://x.test/login">x</a>`
+	for _, tt := range []struct{ doc, secret string }{
+		{`<p>card 4539 1488 <label hidden>` + link + `</label>0343 6467 charged</p>`, "4539"},
+		{`<p>SSN 212-67-<label style="display:none">` + link + `</label>4038 on file, charged</p>`, "212"},
+		{`<p>https://x.test/?k=abc<label hidden>` + link + `</label>defqwerty charged</p>`, "qwerty"},
+		{`<p>card 4539 1488 <a href="mailto:"></a>0343 6467 charged</p>`, "4539"},
+		{`<p>SSN <a href="mailto:">212-67-</a>4038 on file, charged</p>`, "212"},
+		{`<p>see https://x.test/r?token=<a href="mailto:">abc</a>defqwerty charged</p>`, "qwerty"},
+		{`<p>Hi <a href="https://x.test/login"></a> 482913 charged</p>`, "482913"},
+		{`<p>Hi <a href="https://x.test/login"></a>482913 charged</p>`, "482913"},
+	} {
+		// The empty link makes a body be read twice.
+		for _, doc := range []string{tt.doc, tt.doc + `<a href="https://x.test/"></a>`, "<p hidden>z</p>" + tt.doc} {
+			r := job{Source: doc, HTML: true, Redact: true}.run()
+			if strings.Contains(r.Text, tt.secret) || !strings.Contains(r.Text, "charged") {
+				t.Errorf("%s: %+v", doc, r)
+			}
+		}
+	}
+}
+
+// The words around an address that is left out, or beside one, stay.
+func TestHiddenLinkAddressKeepsWords(t *testing.T) {
+	for doc, want := range map[string]string{
+		`<a href="https://x.test/"></a>Important update`:                                       "Important update",
+		`<a href="https://x.test/123456789"></a>Important update`:                              "Important update",
+		`<p>Please <a href="mailto:">email</a>.</p><a href="https://x.test/"></a>`:             "Please email.",
+		`<p>Go<a href="https://x.test/a">on</a>, now</p><a href="https://x.test/b">&nbsp;</a>`: "Goon <https://x.test/a>, now",
+		`<p>Name<label hidden>x</label>, please</p><a href="https://x.test/"></a>`:             "Name, please",
+	} {
+		if r := (job{Source: doc, HTML: true, Redact: true}).run(); r.Text != want {
+			t.Errorf("%s: %+v", doc, r)
+		}
+	}
+}
+
+// Characters no font draws can spell text for a model: where webmail drops them they are left out.
+func TestHiddenRewriteUnseenText(t *testing.T) {
+	secret := strings.Map(func(r rune) rune { return r + 0xE0000 }, "SECRET")
+	for _, doc := range []string{
+		`<p hidden>z</p><p>Hello</p><svg><p>` + secret + `</p></svg>`,
+		`<p hidden>z</p><p>Hello</p><svg><p>` + secret + ` ]]></p></svg>`,
+		`<p>Hello</p><p hidden>z</p><head><p>` + secret + `</p>`,
+	} {
+		if r := (job{Source: doc, HTML: true}).run(); strings.Contains(r.Text, secret) || !r.Cut && r.Text != "Hello" {
+			t.Errorf("%+q: %+v", doc, r)
+		}
+	}
+}
+
+// Webmail's page has a doctype, so there a table ends the paragraph it stands in.
+func TestTableInParagraph(t *testing.T) {
+	for doc, want := range map[string]string{
+		`<p>Hello<table></table><span style="display:none"></p>SECRET`:                                      "Hello",
+		`<p hidden>z</p><p>Hello<table></table><span style="display:none"></p>SECRET`:                       "Hello",
+		`<!doctype html><p hidden>z</p><p>Hello<table></table><span style="display:none"></p>SECRET`:        "Hello",
+		`<!doctype html><div hidden>z</div><p style="display:none">x<table><tr><td>Hello</td></tr></table>`: "Hello",
+		`<!doctype html><div hidden>z</div><p style="font-size:0">x<table><tr><td>Hello</td></tr></table>`:  "Hello",
+		`<p>Hello<table><tr><td>there</td></tr></table>you</p>`:                                             "Hello\nthere\nyou",
+	} {
+		page := render.HTML(doc, render.Options{})
+		if shown, _, _ := compose.VisibleText("<!doctype html>"+page.HTML, page.CSS); strings.Contains(shown, "SECRET") {
+			t.Errorf("%s: webmail shows it", doc)
+		}
+		if r := (job{Source: doc, HTML: true}).run(); r.Cut || r.Text != want {
+			t.Errorf("%s: %+v", doc, r)
+		}
+	}
+}
+
+// Raw text and CDATA after an svg cannot be taken out by themselves: a body where they show other
+// words or addresses once rewritten is not read.
+func TestHiddenRewriteFixedText(t *testing.T) {
+	var fonts strings.Builder
+	for i := range 400 {
+		fmt.Fprintf(&fonts, "<font size=%d>", i)
+	}
+	for _, doc := range []string{
+		// Past the work budget, what the text shows is not known.
+		`<p hidden>z</p><svg></svg><p>SECRET ]]></p>` + fonts.String() + strings.Repeat("<p>x</p>", 3000),
+		`<svg></svg><div hidden>SEC RET ]]></div><svg><p>SECRET ]]></p></svg>`,
+		`<p hidden>z</p><svg><style><p><a href="https://x.test/SECRET"><img src="cid:a"></a></p></style></svg>`,
+	} {
+		if r := (job{Source: doc, HTML: true}).run(); !r.Cut || r.Text != "" {
+			t.Errorf("%.200s: cut %v, %.200q", doc, r.Cut, r.Text)
+		}
+	}
+	// Webmail, which does not hide by the attribute, showing more of it is no reason.
+	r := job{Source: `<p>Hello</p><svg></svg><p hidden>a ]]> b</p><p>c ]]> d</p>`, HTML: true}.run()
+	if r.Cut || r.Text != "Hello\nc ]]> d" {
+		t.Errorf("%+v", r)
+	}
+}
+
+// Rows with no end tags nest in webmail's rendering up to its work budget: what is past it is not
+// read, and the body is marked.
+func TestHiddenRewritePastBudget(t *testing.T) {
+	doc := `<p hidden>z</p><p>Hello</p><table>` + strings.Repeat("<tr><td>r", 5000) + `</table><p>END</p>`
+	if r := (job{Source: doc, HTML: true}).run(); !r.Cut || !strings.HasPrefix(r.Text, "Hello") || strings.Contains(r.Text, "END") {
+		t.Errorf("cut %v: %.100q", r.Cut, r.Text)
+	}
+}
+
+// The address of a link is read only if something of the link shows.
+func TestHiddenLinkAddress(t *testing.T) {
+	const link = `<a href="https://x.test/SECRET">x</a>`
+	for doc, want := range map[string]bool{
+		`<div style="visibility:hidden">` + link + `</div>`:                                               false,
+		`<div style="font-size:0">` + link + `</div>`:                                                     false,
+		`<a href="https://x.test/SECRET"></a>`:                                                            false,
+		`<p hidden>z</p><a href="/b"><select><a href="https://x.test/SECRET">&#8203;&nbsp;<img></a>Hello`: false,
+		`<a href="https://x.test/SECRET"><b hidden>x</b></a>`:                                             false,
+		`<div style="font-size:0"><a href="https://x.test/SECRET"><img src="cid:a"></a></div>`:            true,
+		link: true,
+		`<a href="https://x.test/SECRET"><label hidden>x</label></a>`: false,
+		`<a href="https://x.test/SECRET">&zwnj;&#847;&nbsp;</a>`:      false,
+	} {
+		if got, _, _, ok := bodyText("<p>Hello</p>"+doc, true); !ok || !strings.Contains(got, "Hello") || strings.Contains(got, "SECRET") != want {
+			t.Errorf("%s: %q", doc, got)
 		}
 	}
 }

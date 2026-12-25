@@ -67,10 +67,11 @@ type reading struct {
 // sanitiser drops the attribute and the text would show; that rewrite runs only in the
 // conversion helper (see convert), whose memory limit bounds the tree it builds.
 //
-// The rewrite can change what the body's style means: a style element moves, or its text is
-// escaped. The first reading leaves out what the style as rewritten hides. If webmail's, the
-// style as sent, hides more, a second reading leaves out what either hides, and shows no word more
-// often than the first (see keepShown).
+// The rewrite can change what the body's style means, as a style element moves or its text is
+// escaped, and how its tags nest. The first reading is of the body as rewritten. A second is made
+// when webmail, which renders the body as sent, in a page of its own, hides more (see
+// compose.DropUnseen), or when the first has the address of a link no part of which is seen. It leaves that out too, and shows no
+// word more often than the first (see keepShown).
 //
 // ok is false when the hidden attributes could not be rewritten, or the style sheet was cut for
 // its length (render.MaxStyleSheet): the body is then not read at all, because its hidden text
@@ -95,18 +96,18 @@ func readings(source string, html bool) (rs []reading, ok bool) {
 	if doc != source {
 		sent = render.StyleSheet(source)
 	}
-	raw, cut := compose.VisibleText(res.HTML, res.CSS)
+	raw, cut, unsure := compose.VisibleText(res.HTML, res.CSS)
 	// source, not doc: a tree written back out does not always parse to the same tree.
 	visible, dropCut := compose.DropHidden(source, res.CSS)
 	first := reading{text: raw, cut: cut}
 	// read converts what DropHidden left. The sheets stay the whole body's: their text can be
 	// among what was dropped.
-	read := func(visible string, more ...string) (string, bool, bool) {
+	read := func(visible string, more ...string) (text string, cut, ok bool) {
 		doc, ok := unhide(visible)
 		if !ok {
 			return "", false, false
 		}
-		text, cut := compose.VisibleText(render.HTML(doc, render.Options{}).HTML, res.CSS, more...)
+		text, cut, unsure = compose.VisibleText(render.HTML(doc, render.Options{}).HTML, res.CSS, more...)
 		return text, cut, true
 	}
 	if visible != source {
@@ -118,20 +119,32 @@ func readings(source string, html bool) (rs []reading, ok bool) {
 		// what masks a number can be past it.
 		first = reading{text: closeGaps(raw), cut: cut || again || dropCut, was: first.text}
 	}
-	if sent == res.CSS {
+	seen, seenCut := source, false
+	if doc != source || unsure {
+		seen, seenCut = compose.DropUnseen(source, unhide, res.CSS, sent)
+	}
+	more := seen != source || sent != res.CSS
+	if !more && !unsure {
 		return []reading{first}, true
 	}
-	visible, dropCut = compose.DropHidden(source, res.CSS, sent)
+	if more {
+		visible, dropCut = compose.DropHidden(seen, res.CSS, sent)
+	}
 	text, again, ok := read(visible, sent)
 	if !ok {
 		return nil, false
 	}
-	cut = first.cut || again || dropCut
+	cut = first.cut || again || dropCut || seenCut
 	if text == raw && cut == first.cut {
-		return []reading{first}, true // the style as sent hides nothing more
+		return []reading{first}, true // webmail hides nothing more
 	}
-	// A space, so that what stood before and after a gap does not become one word.
-	text = closeGaps(strings.ReplaceAll(text, compose.Dropped, compose.Dropped+" "))
+	// A space, so that what stood before and after a gap the first does not have does not become
+	// one word.
+	const parted = compose.Dropped + " "
+	if more {
+		text = strings.ReplaceAll(text, compose.Dropped, parted)
+	}
+	text = closeGaps(strings.ReplaceAll(text, compose.Gap, parted))
 	return []reading{first, {text: text, cut: cut}}, true
 }
 
@@ -149,7 +162,9 @@ func keepShown(s, first string) string {
 	})
 }
 
-var word = regexp.MustCompile(`[^\s\p{Z}]+`)
+// word is a link's address, which can stand against the word after it and have a mask with a space
+// in it, or any other word.
+var word = regexp.MustCompile(`<(?:\[\w+ ••\d+\]|[^\s\p{Z}>])+>|[^\s\p{Z}]+`)
 
 var goneLine = regexp.MustCompile(`(?m)^[ \t]*` + compose.Dropped + `[ \t` + compose.Dropped + `]*(?:\n|\z)`)
 
