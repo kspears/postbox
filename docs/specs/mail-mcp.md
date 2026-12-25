@@ -522,9 +522,9 @@ and `body`.
   `&#34;`, and the text after a self-closed `<style/>` becomes a sheet. Webmail uses the style as
   sent. Where the two sheets differ, a text is read only if it shows with each of them. If
   the one as sent hides more, the body is read twice, with the rewritten sheet and with both, and a
-  word of the second reading that the first, once redacted and with its quotes out where they are
-  taken out, does not show is "[…]": the text gone can be what masked a link's token or marked a
-  quote. Known limit, as on origin/main: the rewrite also
+  word that the second reading shows more often than the first, once redacted and with its quotes
+  out where they are taken out, is "[…]": the text gone can be what masked a number or a link's
+  token, or marked a quote. Known limit, as on origin/main: the rewrite also
   settles how tags nest, so in a body with a `hidden` attribute, text that webmail hides only for
   where its sanitiser leaves it is read. The parser can end a hidden element sooner than webmail's
   reader does, for example a paragraph, a link, or a block inside a `button` or `main`, and can

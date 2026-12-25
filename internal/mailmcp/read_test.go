@@ -204,6 +204,8 @@ func TestHiddenRewriteKeepsMasks(t *testing.T) {
 		"space before a link": {`<p>Go` + x + ` to </span><span class="y"> now </span>https://x.test/?k=qwerty</p>`, "qwerty"},
 		"start of a link":     {`<p>` + x + `https://x.test/</span>?k=qwerty</p>`, "qwerty"},
 		"end of a token":      {`<p>https://x.test/qwerty8Kx9Lm` + x + `2Pq4Rt6Vw8Yz</span></p>`, "qwerty"},
+		"number in pieces":    {`<p>Rooms 48, 29, 4829 and 13 are free.</p><p>` + strings.Repeat("word ", 60) + `</p><p>Your code is 48` + x + `</span>29` + x + `</span>13</p>`, "48 29"},
+		"token in pieces":     {`<p>Tokens: qw, er, ty, z.</p><p>https://x.test/r?k=qw` + x + `</span>er` + x + `</span>ty</p>`, "er ty"},
 		"start of a quote":    {`<div>` + x + `From: Bob</span></div><div>Sent: Monday</div><div>Subject: Plan</div><p>qwerty</p>`, "qwerty"},
 	} {
 		r := job{Source: rewritten + tt.doc, HTML: true, Redact: true, Strip: true}.run()

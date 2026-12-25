@@ -1,7 +1,6 @@
 package mailmcp
 
 import (
-	"index/suffixarray"
 	"regexp"
 	"strings"
 	"unicode"
@@ -70,8 +69,8 @@ type reading struct {
 //
 // The rewrite can change what the body's style means: a style element moves, or its text is
 // escaped. The first reading leaves out what the style as rewritten hides. If webmail's, the
-// style as sent, hides more, a second reading leaves out what either hides, and shows no word that
-// the first does not (see keepShown).
+// style as sent, hides more, a second reading leaves out what either hides, and shows no word more
+// often than the first (see keepShown).
 //
 // ok is false when the hidden attributes could not be rewritten, or the style sheet was cut for
 // its length (render.MaxStyleSheet): the body is then not read at all, because its hidden text
@@ -136,14 +135,16 @@ func readings(source string, html bool) (rs []reading, ok bool) {
 	return []reading{first, {text: text, cut: cut}}, true
 }
 
-// keepShown is s, a second reading, with each word that first, the first one, does not show as
-// "[…]": a hidden text can be what masked a link's token, or what made a quote be left out.
+// keepShown is s, a second reading, with each word it shows more often than first, the first one,
+// as "[…]": a hidden text can be what masked a link's token or a number, or what made a quote be
+// left out. Whole words, as a gap can part a masked one into pieces that stand in others.
 func keepShown(s, first string) string {
-	shown := suffixarray.New([]byte(first))
+	left := count(word, first)
 	return word.ReplaceAllStringFunc(s, func(w string) string {
-		if shown.Lookup([]byte(w), 1) == nil {
+		if left[w] == 0 {
 			return "[…]"
 		}
+		left[w]--
 		return w
 	})
 }
