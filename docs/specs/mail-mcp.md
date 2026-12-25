@@ -479,14 +479,15 @@ and `body`.
   attribute over 64 KiB (not counting a `display:none;` it starts with) hides nothing: Postbox's sanitiser drops it whole, so what it would
   hide shows in Postbox's reader and is read here too. Of a message's style blocks, taken
   together, the sanitiser uses the first 512 KiB, in Postbox's reader and here. A body whose
-  blocks are cut so is not read here at all: it is "[This message could not be turned into
+  blocks are cut here is not read at all: it is "[This message could not be turned into
   text.]", marked `body_cut`, so no text that the rest of them hides is read. The server reads no
   more than 512 KiB of a body, so only a sheet that grows while it is read gets there: each NUL in
   it becomes three bytes, and the rewrite of `hidden` attributes (below) writes some characters of
-  a style element inside an `svg` as several. The body is measured as sent and as rewritten. So
-  webmail uses every rule found here, and the limit takes none that shows text from webmail alone;
-  it can leave out a later one that undoes a hiding rule past the first 512 KiB of the body, which
-  this server does not read either way (below). The `hidden` attribute hides whatever the
+  a style element inside an `svg` as several. The body is measured as sent and as rewritten, so, but
+  for what that rewrite itself changes, webmail uses every rule found here. In a longer body the
+  limit can leave out of webmail a later rule that shows text which something not followed here
+  hides (a hiding rule past the first 512 KiB of the body, or one of the ways below). Without
+  that later rule the same text was read here and hidden in webmail before the limit too. The `hidden` attribute hides whatever the
   length of the style beside it. Inside an
   `@media` whose type is `screen`, `all`, absent or negated, only declarations that hide count,
   and its conditions are not read: a rule there may hide more from Claude than a person sees,
