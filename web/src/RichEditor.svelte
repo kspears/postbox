@@ -82,13 +82,19 @@
     return t.innerHTML;
   }
 
-  /** The body as it is saved and sent: images as cid:<contentId>. */
-  export function html(): string {
+  /** The body as it is saved and sent: images as cid:<contentId>, leaving out those with one of
+   * the Content-IDs in without. */
+  export function html(without: string[] = []): string {
     if (!editor || editor.isEmpty) return '';
     const t = document.createElement('template');
     t.innerHTML = editor.getHTML();
     for (const img of Array.from(t.content.querySelectorAll('img[data-cid]'))) {
-      img.setAttribute('src', `cid:${img.getAttribute('data-cid')}`);
+      const id = img.getAttribute('data-cid')!;
+      if (without.includes(contentId(id))) {
+        img.remove();
+        continue;
+      }
+      img.setAttribute('src', `cid:${id}`);
       img.removeAttribute('data-cid');
     }
     return t.innerHTML;
@@ -102,16 +108,6 @@
       if (node.attrs.cid) ids.push(contentId(node.attrs.cid));
     });
     return ids;
-  }
-
-  /** Takes the images with this Content-ID out of the body. */
-  export function removeImage(id: string): void {
-    if (!editor) return;
-    const tr = editor.state.tr;
-    editor.state.doc.descendants((node, pos) => {
-      if (node.attrs.cid && contentId(node.attrs.cid) === id) tr.delete(tr.mapping.map(pos), tr.mapping.map(pos + node.nodeSize));
-    });
-    editor.view.dispatch(tr);
   }
 
   /** Replaces the signature with signature (HTML), or adds it below the person's own words

@@ -14,19 +14,21 @@ import (
 	"github.com/kspears/postbox/internal/session"
 )
 
-// When the mail server goes away partway through a file, the browser must not take what came
-// for the whole file. A file with a fault in its encoding still downloads, up to the fault.
+// When the mail server fails or goes away partway through a file, the browser must not take
+// what came for the whole file. A file with a fault in its encoding still downloads, up to it.
 func TestAttachmentCutOff(t *testing.T) {
 	tests := []struct {
 		name, content string
-		missing       int // bytes announced but never sent
+		missing       int    // bytes announced but never sent
+		status        string // the server's word on the fetch
 		want          string
 		whole         bool
 	}{
-		{"whole", "SGVsbG8=", 0, "Hello", true},
-		{"a footer after the end", "SGVsbG8=\r\n____\r\nA list", 0, "Hello", true},
-		{"padding left out", "SGVsbG8hSGk", 0, "Hello!", true},
-		{"cut off", "SGVsbG8h", 72, "", false},
+		{"whole", "SGVsbG8=", 0, "OK", "Hello", true},
+		{"a footer after the end", "SGVsbG8=\r\n____\r\nA list", 0, "OK", "Hello", true},
+		{"padding left out", "SGVsbG8hSGk", 0, "OK", "Hello!", true},
+		{"cut off", "SGVsbG8h", 72, "", "", false},
+		{"failed", "SGVsbG8h", 0, "NO", "", false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -41,7 +43,7 @@ func TestAttachmentCutOff(t *testing.T) {
 					if tt.missing > 0 {
 						return reply, true
 					}
-					return reply + ")\r\n" + tag + " OK done\r\n", false
+					return reply + ")\r\n" + tag + " " + tt.status + " done\r\n", false
 				}
 				return tag + " OK\r\n", false
 			})

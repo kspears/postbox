@@ -219,7 +219,6 @@ test('an image that did not load is listed, and stays with the draft until remov
   expect(await partBase64('writer@example.test', 'Drafts', subject, '1.2')).toBe(png);
 
   await files.getByRole('button', { name: 'Remove dot.png' }).click();
-  await expect(body.locator('img')).toHaveCount(0);
   await expectDraft(subject, (structure) => expect(structure).not.toContain('"png"'));
   expect(await partText('writer@example.test', subject, '1.2', 'Drafts')).not.toContain('cid:');
 });

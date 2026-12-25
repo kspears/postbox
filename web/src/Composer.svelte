@@ -77,6 +77,9 @@
   // Images that did not load. The body shows them empty and nothing here could bring them back,
   // so they are listed with the files, and only taking them off that list removes them.
   const unloaded = new SvelteSet<DraftAttachment>();
+  // The Content-IDs of those taken off: the body may still have the empty image, or undo bring
+  // it back.
+  const gone: string[] = [];
   // Images already in a reopened draft are fetched before the editor shows them.
   const imagesReady = Promise.all(
     untrack(() => attachments)
@@ -125,7 +128,7 @@
     problem = '';
     const [t = [], c = [], b = []] = people;
     // Until the editor has loaded, the body is still what it started as.
-    const html = mode === 'rich' ? (editor ? editor.html() : richStart) : '';
+    const html = mode === 'rich' ? (editor ? editor.html(gone) : richStart) : '';
     // Images taken out of the body are not sent; one that did not load goes as a file.
     const shown = mode === 'rich' ? editor?.shownImages() : undefined;
     const removed = (a: DraftAttachment) => !!(shown && a.inline && a.contentId && !shown.includes(a.contentId));
@@ -314,8 +317,7 @@
 
   function removeFile(file: DraftAttachment): void {
     attachments = attachments.filter((a) => a !== file);
-    // One that did not load leaves an empty image in the body.
-    if (unloaded.has(file) && !attachments.some((a) => a.contentId === file.contentId)) editor?.removeImage(file.contentId!);
+    if (unloaded.has(file) && !attachments.some((a) => a.contentId === file.contentId)) gone.push(file.contentId!);
     changed();
   }
 

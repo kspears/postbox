@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"html/template"
 	"mime"
 	"net/http"
@@ -182,8 +183,10 @@ func (a *apiHandler) attachment(w http.ResponseWriter, r *http.Request, s *sessi
 		}, w)
 		if started && err != nil {
 			// Headers are gone already. A fault in the file's encoding ends the answer where the
-			// file stops being readable; a lost mail server must not look like that.
-			cutOff = c.Noop().Wait() != nil
+			// file stops being readable; a mail server that failed or went away must not look
+			// like that.
+			var status *imap.Error
+			cutOff = errors.As(err, &status) || c.Noop().Wait() != nil
 			return nil
 		}
 		return err
