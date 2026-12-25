@@ -512,7 +512,7 @@ and `body`.
   read, so a long value costs its length once, not once per element it styles. A `head` left
   open hides what follows, in Postbox's reader and for the assistant alike, as Postbox's
   sanitiser drops a head's content up to its end tag (fixtures 31 and 32 of `testdata/hostile`
-  read as nothing), except in a body with the word `hidden` (below), whose parse closes the head
+  read as nothing), except in a body with a `hidden` attribute (below), whose parse closes the head
   (fixture 30 reads "Hello", as on origin/main); making the reader show what a browser shows
   there is a separate change. Before the sanitiser, a body whose source holds the word `hidden`
   goes through origin/main's own code, unchanged: it is parsed as HTML, each element with the
@@ -521,7 +521,8 @@ and `body`.
   out in front of a table with the `svg` around it, a quote in the style of an `svg` is written as
   `&#34;`, and the text after a self-closed `<style/>` becomes a sheet. Webmail uses the style as
   sent. Where the two sheets differ, a text is read only if it shows with each of them, and a number
-  masked with the rewritten one alone stays masked. Known limit, as on origin/main: the rewrite also
+  masked with the rewritten one alone stays masked. A quote whose first line or whose reply above
+  it only the style as sent hides is read as text, as webmail shows it. Known limit, as on origin/main: the rewrite also
   settles how tags nest, so text that webmail hides only for where its sanitiser leaves it (in a
   `head`, `svg` or `math` that the parser closes earlier, or in a hidden paragraph or link that it
   ends sooner) is read in a body with a `hidden` attribute. So an uncut HTML body reads as origin/main reads it,
