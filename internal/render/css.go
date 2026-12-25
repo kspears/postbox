@@ -7,7 +7,6 @@ import (
 	"io"
 	"regexp"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/tdewolff/parse/v2"
 	"github.com/tdewolff/parse/v2/css"
@@ -110,11 +109,8 @@ const MaxStyleSheet = 512 << 10
 // declaration outside the allow list or with a URL in it. It reads MaxStyleSheet bytes at most.
 func FilterStyleSheet(sheet string) string {
 	if len(sheet) > MaxStyleSheet {
-		end := MaxStyleSheet
-		for end > MaxStyleSheet-utf8.UTFMax && !utf8.RuneStart(sheet[end]) {
-			end-- // to the start of the character
-		}
-		sheet = sheet[:end]
+		// Not within a value: the start of opacity:0.5 hides what the whole of it shows.
+		sheet = sheet[:strings.LastIndexAny(sheet[:MaxStyleSheet], ";{}")+1]
 	}
 	p := css.NewParser(parse.NewInputString(sheet), false)
 	var b strings.Builder

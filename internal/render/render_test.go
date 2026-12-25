@@ -6,7 +6,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-	"unicode/utf8"
 )
 
 func TestHTMLRemovesActiveContent(t *testing.T) {
@@ -190,11 +189,13 @@ func TestLongStyleSheetIsCut(t *testing.T) {
 			}
 		}
 	}
-	// It is cut between characters, and nothing before the cut changes.
-	for n := range 4 {
-		got := FilterStyleSheet("p\xff{color:red}" + strings.Repeat(" ", MaxStyleSheet-26-n) + "p{color:€€€}")
-		if want := "p\xff{color:red;}p{color:"; !strings.HasPrefix(got, want) || !utf8.ValidString(got[len(want):]) {
-			t.Errorf("%d: got %q", n, got)
+	// No declaration is cut short, wherever the limit falls in it, and nothing before it changes.
+	for _, decl := range []string{"opacity:0.5", "font-size:calc(0px + 12px)", "display:nonesuch", "font-family:€€€"} {
+		for n := range len(decl) + 1 {
+			got := FilterStyleSheet("p\xff{color:red}" + strings.Repeat(" ", MaxStyleSheet-25-n) + "p{color:red;" + decl + "}")
+			if want := "p\xff{color:red;}p{color:red;}"; got != want {
+				t.Errorf("%s, cut after %d bytes: got %q", decl, n, got)
+			}
 		}
 	}
 	for name, sheet := range map[string]string{
