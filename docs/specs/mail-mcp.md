@@ -445,7 +445,9 @@ turn only as long as it lasts, and a batch's share is given back however it ends
 included. This limit is the server's alone: webmail, which shares the reading code, reads
 as many at once as it is asked to, as before. A batch the mail server refuses is read again one message at a time,
 and a message it still refuses is shown with no header fields, and in `read_conversation` with
-the body "[This message could not be read.]" and `body_cut`. The unsubscribe
+the body "[This message could not be read.]" and `body_cut`. A message whose structure the
+server gives in a form that cannot be parsed has the same body, but keeps its header fields. For
+both, `list_conversations` and `search` have that line as the snippet. The unsubscribe
 headers are read the same way, up to 32 KiB, never from a header over 1 MiB; a message whose
 header passes 1 MiB, or whose unsubscribe and signature fields reach 32 KiB, offers no
 unsubscribe, since a second `List-Unsubscribe` or signature could lie past the cut. Nor does

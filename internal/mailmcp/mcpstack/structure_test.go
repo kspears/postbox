@@ -98,8 +98,27 @@ func TestUnusualStructures(t *testing.T) {
 		if unsub.Result != "could_not" {
 			t.Errorf("%s: unsubscribe %q", subject, unsub.Result)
 		}
-		if res := move(t, cs, []imap.UID{uid}, "trash", "Not needed"); len(res) != 1 || res[0].Result != "moved" {
+		res := move(t, cs, []imap.UID{uid}, "trash", "Not needed")
+		if len(res) != 1 || res[0].Result != "moved" {
 			t.Errorf("%s: move %+v", subject, res)
+			continue
 		}
+		var back struct {
+			Results []struct {
+				Result string `json:"result"`
+			} `json:"results"`
+		}
+		call(t, cs, "restore", map[string]any{"entries": []string{res[0].ID}}, &back)
+		if len(back.Results) != 1 || back.Results[0].Result != "put_back" {
+			t.Errorf("%s: restore %+v", subject, back)
+		}
+		uid, _ = find(t, draftBox, "INBOX", subject)
+		if res := move(t, cs, []imap.UID{uid}, "trash", "Not needed"); len(res) != 1 || res[0].Result != "kept" {
+			t.Errorf("%s: move after restore %+v", subject, res)
+		}
+	}
+	var summary summaryResult
+	if call(t, cs, "file_summary", map[string]any{"note": "Odd mail."}, &summary); !summary.Filed {
+		t.Errorf("file_summary: %+v", summary)
 	}
 }

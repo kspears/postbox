@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/kspears/postbox/internal/mail"
@@ -18,12 +19,17 @@ func TestUnreadableMessage(t *testing.T) {
 		`("text" 5)`: true,
 		`("application" "pdf" NIL NIL NIL "7bit" 5 NIL NIL NIL NIL)`: false,
 	} {
+		var logins, whole atomic.Int32
 		deps := newDeps(t)
 		addr := mailtest.Listen(t, "* OK ready\r\n", func(tag, verb, line string) (string, bool) {
 			answer := ""
 			switch {
+			case verb == "LOGIN" || verb == "AUTHENTICATE":
+				logins.Add(1)
 			case verb == "SELECT":
 				answer = "* 1 EXISTS\r\n"
+			case strings.Contains(line, "BODY.PEEK[]"):
+				whole.Add(1)
 			case strings.Contains(line, " THREAD "):
 				answer = "* THREAD (7)\r\n"
 			case strings.Contains(line, "BODYSTRUCTURE"):
@@ -38,12 +44,28 @@ func TestUnreadableMessage(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		r := httptest.NewRequest("GET", "/api/conversation?folder=INBOX&id=7", nil)
-		r.AddCookie(cookie)
-		w := httptest.NewRecorder()
-		NewHandler(dist, deps).ServeHTTP(w, r)
-		if body := w.Body.String(); w.Code != http.StatusOK || !strings.Contains(body, `"subject":"Hi"`) || strings.Contains(body, `"unreadable":true`) != want {
-			t.Errorf("%s: %d %s", structure, w.Code, body)
+		h := NewHandler(dist, deps)
+		get := func(path string) (int, string) {
+			r := httptest.NewRequest("GET", path, nil)
+			r.AddCookie(cookie)
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, r)
+			return w.Code, w.Body.String()
+		}
+		if code, body := get("/api/conversation?folder=INBOX&id=7"); code != http.StatusOK || !strings.Contains(body, `"subject":"Hi"`) || strings.Contains(body, `"unreadable":true`) != want {
+			t.Errorf("%s: %d %s", structure, code, body)
+		}
+		if !want {
+			continue
+		}
+		for _, mode := range []string{"forward", "draft"} {
+			if code, body := get("/api/compose?folder=INBOX&uid=7&mode=" + mode); code != http.StatusUnprocessableEntity {
+				t.Errorf("%s: %d %s", mode, code, body)
+			}
+		}
+		// Neither costs the connection, or reads the message.
+		if logins.Load() != 1 || whole.Load() != 0 {
+			t.Errorf("%d logins, %d whole messages fetched", logins.Load(), whole.Load())
 		}
 	}
 }
