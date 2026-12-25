@@ -315,6 +315,7 @@ func (d *draftsServer) respond(tag, verb, line string) (string, bool) {
 // draftsStack is a Postbox in front of a draftsServer, and post, which sends it a request.
 func draftsStack(t *testing.T) (*draftsServer, func(method, path, body string) *httptest.ResponseRecorder) {
 	t.Helper()
+	settledSaves.at = map[string]time.Time{} // the tests share ids
 	server := &draftsServer{drafts: map[int]string{7: "<first@example.test>"}}
 	deps := newDeps(t)
 	addr := mailtest.Listen(t, "* OK [CAPABILITY IMAP4rev1 UIDPLUS] ready\r\n", server.respond)
@@ -438,4 +439,53 @@ func TestStatusWaitsForTheSend(t *testing.T) {
 		t.Errorf("status: %d", code)
 	}
 	do("POST", "/api/send/undo", `{"id":"`+saveID+`"}`)
+}
+
+// A request that arrives after the composer was told it had not, or after its send was undone or
+// its outcome dismissed, is refused: the message may have been saved or sent again since.
+func TestLateRequestIsRefused(t *testing.T) {
+	for name, tt := range map[string]struct {
+		path  string
+		first [][3]string // requests answered before it
+	}{
+		"save, after find":       {"/api/drafts", [][3]string{{"POST", "/api/drafts/find", draftBody(saveID, 7)}}},
+		"send, after its status": {"/api/send", [][3]string{{"GET", "/api/send?id=" + saveID, ""}}},
+		"send, after undo": {"/api/send", [][3]string{
+			{"POST", "/api/send", draftBody(saveID, 7)}, {"POST", "/api/send/undo", `{"id":"` + saveID + `"}`}}},
+		"send, after its notice": {"/api/send", [][3]string{{"POST", "/api/notices/dismiss", `{"id":"` + saveID + `"}`}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			server, do := draftsStack(t)
+			for _, r := range tt.first {
+				do(r[0], r[1], r[2])
+			}
+			before := server.uids()
+			if w := do("POST", tt.path, draftBody(saveID, 7)); w.Code != 409 {
+				t.Errorf("late request: %d %s", w.Code, w.Body)
+			}
+			if got := server.uids(); !slices.Equal(got, before) {
+				t.Errorf("drafts %v, were %v", got, before)
+			}
+			if w := do("POST", "/api/drafts", draftBody(otherID, before[0])); w.Code != 200 {
+				t.Errorf("the next save: %d %s", w.Code, w.Body)
+			}
+		})
+	}
+}
+
+// A page left open from another account changes nothing in the one signed in now.
+func TestDraftOfAnotherAccountIsRefused(t *testing.T) {
+	server, do := draftsStack(t)
+	body := strings.Replace(draftBody(saveID, 7), "{", `{"account":"b@example.test",`, 1)
+	for _, path := range []string{"/api/drafts", "/api/send", "/api/drafts/find", "/api/drafts/discard"} {
+		if w := do("POST", path, body); w.Code != 400 {
+			t.Errorf("%s: %d %s", path, w.Code, w.Body)
+		}
+	}
+	if got := server.uids(); !slices.Equal(got, []int{7}) {
+		t.Errorf("drafts %v", got)
+	}
+	if w := do("POST", "/api/drafts", strings.Replace(body, "b@", "a@", 1)); w.Code != 200 {
+		t.Errorf("own account: %d %s", w.Code, w.Body)
+	}
 }

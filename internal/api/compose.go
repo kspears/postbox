@@ -3,11 +3,13 @@ package api
 import (
 	"context"
 	"errors"
+	"maps"
 	"net/http"
 	netmail "net/mail"
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/emersion/go-imap/v2"
@@ -142,6 +144,9 @@ type draftRequest struct {
 	// stored and is the id of the send, so when the answer is an error or never arrives, the
 	// composer can ask what became of the request. Empty from a page loaded before there was one.
 	Save string `json:"save"`
+	// Account is whose message it is. A page can outlive its session, and the browser may be
+	// signed in to another account by the time it saves. Empty as Save is.
+	Account string `json:"account"`
 }
 
 var validSave = regexp.MustCompile(`^[0-9a-f-]{36}$`)
@@ -149,6 +154,62 @@ var validSave = regexp.MustCompile(`^[0-9a-f-]{36}$`)
 // saving has each account save and send one draft at a time. A question about a save or send
 // waits its turn as well, so the answer cannot be "no" while the request is still at work.
 var saving = slots.Slots{Size: 1 << 10}
+
+// settledSaves are the ids of saves and sends whose fate a composer has been told, or that the
+// person has undone or been told the outcome of. A request that arrives after that, held up on
+// its way, is refused: the composer has saved or sent the message again by then.
+var settledSaves = settled{at: map[string]time.Time{}}
+
+type settled struct {
+	mu sync.Mutex
+	at map[string]time.Time
+}
+
+const (
+	settledFor = time.Hour
+	settledMax = 100_000 // about 15 MB; more are not remembered
+)
+
+func (l *settled) add(account, id string) {
+	if !validSave.MatchString(id) {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	now := time.Now()
+	if len(l.at) >= settledMax {
+		maps.DeleteFunc(l.at, func(_ string, t time.Time) bool { return now.Sub(t) > settledFor })
+	}
+	if len(l.at) < settledMax {
+		l.at[account+" "+id] = now
+	}
+}
+
+func (l *settled) has(account, id string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	t, ok := l.at[account+" "+id]
+	return ok && time.Since(t) <= settledFor
+}
+
+// takeTurn waits until account may save or send d, and returns how to end its turn. It answers
+// the request itself when d's id has been settled without it.
+func (a *apiHandler) takeTurn(w http.ResponseWriter, r *http.Request, s *session.Session, d *draftRequest) (leave func(), ok bool) {
+	leave, err := saving.Acquire(r.Context(), s.Account)
+	if err != nil {
+		internalError(w, r, err)
+		return nil, false
+	}
+	if settledSaves.has(s.Account, d.Save) {
+		leave()
+		writeError(w, http.StatusConflict, errTooLate)
+		return nil, false
+	}
+	return leave, true
+}
+
+// ofAnother reports whether account, as a composer names it, is not the one signed in.
+func ofAnother(account string, s *session.Session) bool { return account != "" && account != s.Account }
 
 // readDraft reads a composer's content from the request and makes it the account's own: the
 // sender is one of the account's identities, and the rest is checked for size and for
@@ -165,7 +226,7 @@ func (a *apiHandler) readDraft(w http.ResponseWriter, r *http.Request, s *sessio
 		return nil, false
 	}
 	d.From = sender(ids, d.From)
-	ok := (d.Save == "" || validSave.MatchString(d.Save)) && len(d.Subject) <= 1000 && len(d.To)+len(d.Cc)+len(d.Bcc) <= 500
+	ok := !ofAnother(d.Account, s) && (d.Save == "" || validSave.MatchString(d.Save)) && len(d.Subject) <= 1000 && len(d.To)+len(d.Cc)+len(d.Bcc) <= 500
 	for _, p := range slices.Concat(d.To, d.Cc, d.Bcc) {
 		parsed, err := netmail.ParseAddress(p.Email)
 		ok = ok && err == nil && parsed.Address == p.Email && parsed.Name == ""
@@ -220,9 +281,8 @@ func (a *apiHandler) saveDraftHandler(w http.ResponseWriter, r *http.Request, s 
 	}
 	// Once the draft has arrived, a lost connection must not stop it from being saved whole.
 	r = r.WithContext(context.WithoutCancel(r.Context()))
-	leave, err := saving.Acquire(r.Context(), s.Account)
-	if err != nil {
-		internalError(w, r, err)
+	leave, ok := a.takeTurn(w, r, s, d)
+	if !ok {
 		return
 	}
 	defer leave()
@@ -240,7 +300,7 @@ func (a *apiHandler) findDraft(w http.ResponseWriter, r *http.Request, s *sessio
 	if !decodeUpTo(w, r, &d, 8<<20) {
 		return
 	}
-	if !validSave.MatchString(d.Save) {
+	if !validSave.MatchString(d.Save) || ofAnother(d.Account, s) {
 		writeError(w, http.StatusBadRequest, errBadRequest)
 		return
 	}
@@ -255,6 +315,7 @@ func (a *apiHandler) findDraft(w http.ResponseWriter, r *http.Request, s *sessio
 		folder, uid, err = c.FindDraft(d.Save, imap.UID(d.UID))
 		return err
 	}) {
+		settledSaves.add(s.Account, d.Save)
 		writeJSON(w, http.StatusOK, map[string]any{"uid": uid, "attachments": compose.Saved(&d.Draft, folder, uint32(uid))})
 	}
 }
@@ -262,9 +323,13 @@ func (a *apiHandler) findDraft(w http.ResponseWriter, r *http.Request, s *sessio
 // discardDraft answers POST /api/drafts/discard {"uid"}.
 func (a *apiHandler) discardDraft(w http.ResponseWriter, r *http.Request, s *session.Session) {
 	var req struct {
-		UID imap.UID `json:"uid"`
+		UID     imap.UID `json:"uid"`
+		Account string   `json:"account"` // as in draftRequest
 	}
-	if !decode(w, r, &req) || req.UID == 0 {
+	if !decode(w, r, &req) {
+		return
+	}
+	if req.UID == 0 || ofAnother(req.Account, s) {
 		writeError(w, http.StatusBadRequest, errBadRequest)
 		return
 	}
@@ -287,9 +352,8 @@ func (a *apiHandler) send(w http.ResponseWriter, r *http.Request, s *session.Ses
 		writeError(w, http.StatusBadRequest, errBadRequest)
 		return
 	}
-	leave, err := saving.Acquire(r.Context(), s.Account)
-	if err != nil {
-		internalError(w, r, err)
+	leave, ok := a.takeTurn(w, r, s, d)
+	if !ok {
 		return
 	}
 	defer leave()
@@ -326,6 +390,9 @@ func (a *apiHandler) undoSend(w http.ResponseWriter, r *http.Request, s *session
 		return
 	}
 	send, err := a.Outbox.Undo(r.Context(), s.Account, req.ID)
+	if err == nil {
+		settledSaves.add(s.Account, req.ID)
+	}
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		writeError(w, http.StatusNotFound, errNotFound)
@@ -348,7 +415,9 @@ func (a *apiHandler) sendStatus(w http.ResponseWriter, r *http.Request, s *sessi
 		if waitErr != nil {
 			return // the browser went away
 		}
-		send, err = a.Outbox.Status(r.Context(), s.Account, id)
+		if send, err = a.Outbox.Status(r.Context(), s.Account, id); errors.Is(err, store.ErrNotFound) {
+			settledSaves.add(s.Account, id)
+		}
 		leave()
 	}
 	switch {
@@ -383,6 +452,7 @@ func (a *apiHandler) dismissNotice(w http.ResponseWriter, r *http.Request, s *se
 		writeError(w, http.StatusBadRequest, errBadRequest)
 		return
 	}
+	settledSaves.add(s.Account, req.ID) // the record goes, and with it what stops a second send
 	if err := a.Store.DeleteSend(r.Context(), s.Account, req.ID); err != nil {
 		internalError(w, r, err)
 		return

@@ -14,6 +14,7 @@
     type Person,
     type Preferences,
     type SavedDraft,
+    type SendStatus,
   } from './api';
   import { untrack } from 'svelte';
   import { SvelteMap, SvelteSet } from 'svelte/reactivity';
@@ -25,14 +26,17 @@
 
   interface Props {
     view: ComposerView;
+    // Whose message it is. Another tab may sign in to another account meanwhile.
+    account: string;
     preferences: Preferences;
     // Why the last attempt to send this message failed.
     problem?: string;
-    onSent: (id: string) => void;
+    // inWindow: its undo window may still be open.
+    onSent: (id: string, inWindow: boolean) => void;
     onClose: () => void;
     onError: (error: ErrorCode) => void;
   }
-  const { view, preferences, problem: sendProblem, onSent, onClose, onError }: Props = $props();
+  const { view, account, preferences, problem: sendProblem, onSent, onClose, onError }: Props = $props();
 
   // The fields the person edits. Addresses are text until sent or saved.
   // svelte-ignore state_referenced_locally
@@ -111,7 +115,7 @@
   let refused = $state('');
   let saving = $state(false);
   let saved = $state(false);
-  // While a message is being sent, or it is not known whether it was, it cannot be changed: it
+  // While a message is being discarded or sent, or it is not known whether it was, it cannot be changed: it
   // may be on its way as it is.
   let busy = $state(false);
   let checking = $state(false);
@@ -147,6 +151,7 @@
     const from = identity(fromId);
     const draft: Draft = {
       ...start,
+      account,
       uid,
       from: from ? { name: from.name, email: from.email } : start.from,
       to: t,
@@ -192,7 +197,18 @@
 
   // The save or send that failed last, until it is known whether it stored the draft: it may have
   // failed after that, or only its answer was lost.
-  let unsettled: (Snapshot & { save: string }) | undefined;
+  let unsettled: { draft: Draft; files: DraftAttachment[]; save: string } | undefined;
+
+  // The message as it was last read, until it is stored. Once another composer has taken this
+  // one's place its editor is gone, and this is the last whole message there is.
+  let kept: Snapshot | undefined;
+
+  /** A message read earlier, as it is to be saved or sent now: its uid and its files are where
+   * the draft has since gone. */
+  function located(now: Snapshot): Draft {
+    const attachments = now.files.map((a, i) => ({ ...a, inline: now.draft.attachments[i]!.inline }));
+    return { ...now.draft, uid, attachments };
+  }
 
   /** The draft is in a new copy, and so are its files; the one they pointed into is gone. Any
    * added or removed meanwhile keep their place. */
@@ -207,27 +223,17 @@
   /** Finds out where the draft is, if a save or send left that open, and reports whether it is
    * known. */
   async function settle(): Promise<boolean> {
-    if (!unsettled) return true;
-    const found = await findDraft(unsettled.draft, unsettled.save);
+    const last = unsettled;
+    if (!last) return true;
+    const found = await findDraft(last.draft, last.save);
     if (!found.ok) {
       onError(found.error);
       return false;
     }
-    if (found.value.uid) moved(found.value, unsettled.files);
+    if (unsettled !== last) return true;
+    if (found.value.uid) moved(found.value, last.files);
     unsettled = undefined;
     return true;
-  }
-
-  /** Makes sure Drafts holds what the save or send that failed carried. For a composer that has
-   * closed: its editor is gone, and that is the last whole message it has. */
-  async function rescue(): Promise<boolean> {
-    const last = unsettled;
-    if (!last) return true;
-    if (!(await settle())) return false;
-    if (uid !== last.draft.uid) return true;
-    const result = await saveDraft(last.draft, crypto.randomUUID());
-    if (!result.ok) onError(result.error);
-    return result.ok;
   }
 
   // Saves what changed, if anything, and reports whether the draft on the server is now current.
@@ -235,22 +241,27 @@
     clearTimeout(timer);
     const result = running.then(async () => {
       if (!dirty) return true;
-      if (closed && unsettled) return rescue();
-      if (!(await settle())) return false;
-      const now = current();
+      const now = closed && kept ? kept : current();
       if (!now) return false;
+      kept = now;
       dirty = false;
+      if (!(await settle())) {
+        dirty = true;
+        return false;
+      }
       saving = true;
       const save = crypto.randomUUID();
       const held = await holdRemoved(now.files);
-      const result = held ? await saveDraft(now.draft, save) : ({ ok: false, error: 'internal' } as const);
+      const draft = located(now);
+      const result = held ? await saveDraft(draft, save) : ({ ok: false, error: 'internal' } as const);
       saving = false;
       if (!result.ok) {
         dirty = true;
-        if (held) unsettled = { ...now, save };
+        if (held) unsettled = { draft, files: now.files, save };
         onError(result.error);
         return false;
       }
+      if (kept === now) kept = undefined; // not one read since, to be sent
       moved(result.value, now.files);
       saved = true;
       return true;
@@ -286,25 +297,27 @@
   async function discard(): Promise<void> {
     clearTimeout(timer);
     dirty = false;
+    busy = true;
     await running;
     // A save that failed meanwhile is not to be tried again, but the copy it stored is to go.
     if (!(await settle())) {
+      busy = false;
       dirty = true;
       return;
     }
     dirty = false;
-    if (uid) await discardDraft(uid);
+    if (uid) await discardDraft(uid, account);
     onClose();
   }
 
-  /** Whether the message sent under save is on its way, though the request failed. Asks until
-   * Postbox answers. */
-  async function wasSent(save: string): Promise<boolean> {
+  /** What has become of the message sent under save, if the request that failed queued it. Asks
+   * until Postbox answers. */
+  async function queued(save: string): Promise<SendStatus | null> {
     for (;;) {
       const status = await sendStatus(save);
-      if (status.ok) return true;
+      if (status.ok) return status.value;
       // Signed out, the person has to start from Drafts.
-      if (['not_found', 'signed_out', 'password_changed'].includes(status.error)) return false;
+      if (['not_found', 'signed_out', 'password_changed'].includes(status.error)) return null;
       checking = true;
       await new Promise((resolve) => setTimeout(resolve, 2000));
     }
@@ -313,40 +326,49 @@
   async function submit(event: SubmitEvent): Promise<void> {
     event.preventDefault();
     clearTimeout(timer);
-    busy = true;
-    // A save in flight changes where the draft is; send from there.
-    await running;
-    if (!(await settle())) {
-      busy = false;
-      return;
-    }
+    // What is sent is the message as it was when "Send" was pressed.
     const now = current();
     if (!now || now.draft.to.length + now.draft.cc.length + now.draft.bcc.length === 0) {
       if (now) problem = strings.compose.noRecipients;
+      return;
+    }
+    kept = now;
+    busy = true;
+    // A save in flight changes where the draft is, and one that failed may have; send from there.
+    await running;
+    if (!(await settle())) {
       busy = false;
+      dirty = true;
+      if (closed) void persist();
       return;
     }
     dirty = false;
     const save = crypto.randomUUID();
-    const result = await send(now.draft, save);
-    if (!result.ok) {
+    const draft = located(now);
+    const result = await send(draft, save);
+    let id: string = save;
+    let inWindow = true;
+    if (result.ok) {
+      id = result.value.id;
+    } else {
       dirty = true;
       // It may have replaced the draft and failed after that.
       await holdRemoved(now.files);
-      unsettled = { ...now, save };
-      const sent = await wasSent(save);
+      unsettled = { draft, files: now.files, save };
+      const status = await queued(save);
       busy = false;
       checking = false;
-      if (!sent) {
+      if (!status) {
         // Another composer may have taken this one's place meanwhile.
-        if (closed) void rescue();
+        if (closed) void persist();
         else changed();
         onError(result.error);
         return;
       }
+      inWindow = status.state === 'waiting';
     }
     dirty = false;
-    if (result.ok || !closed) onSent(result.ok ? result.value.id : save);
+    onSent(id, inWindow);
   }
 
   // Changing From swaps the signature for the new identity's.

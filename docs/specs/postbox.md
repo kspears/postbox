@@ -241,7 +241,7 @@ In Postbox's SQLite file, `postbox.db` in the state directory:
 - Sessions, each with the account password encrypted under a key that only the browser's
   session cookie holds.
 - A record of each message in its undo-send window, of each send that failed, so the failure
-  notice can be shown later, and for a day of each message sent, so a composer that lost the
+  notice can be shown later, and for up to a day of each message sent, so a composer that lost the
   answer can still learn of it. The message itself is in Drafts, not in the database.
 
 Deleting `postbox.db` loses settings, passkeys, and sessions. It never loses mail.
@@ -385,7 +385,12 @@ Sending:
 - When saving or sending fails, or its answer never arrives whole, the draft may have been stored
   or the message queued all the same. The composer asks which before it saves again, so one draft
   remains and it still has its files. A message found to be queued shows "Sending…" with "Undo" as
-  usual, and is not sent twice.
+  usual, or its outcome once that window has passed, and is not sent twice. A request that arrives
+  after the composer was told that it had not is refused.
+- The composer saves and sends the message as it was before it asked, also when another composer has
+  taken its place meanwhile.
+- A page left open after the browser signed in to another account can save, send and discard
+  nothing there.
 - From pressing "Send" until it is known whether the message was queued, the message can be read
   and copied but not changed, discarded or closed. While Postbox cannot be reached to say, the
   composer shows "Can't reach Postbox. Checking whether this message was sent…" and keeps asking.

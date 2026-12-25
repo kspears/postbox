@@ -164,6 +164,89 @@ test('a lost save does not remove the copy another tab saved of the same draft',
   expect(await count(writer, 'Drafts', subject)).toBe(2);
 });
 
+/** Holds requests to url until the returned function is called. */
+async function hold(page: Page, url: string): Promise<{ asked: Promise<unknown>; release: () => void }> {
+  let release = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  const asked = page.waitForRequest(url);
+  await page.route(url, async (route) => {
+    await held;
+    await route.continue();
+  });
+  return { asked, release };
+}
+
+test('opening another composer while a lost save is being looked up keeps the text typed since', async ({ page }) => {
+  const subject = `Closed while looking ${Date.now()}`;
+  const composer = await draftWithFile(page, subject);
+  await page.route('**/api/drafts', loseAnswer, { times: 1 });
+  await typeMore(composer, ' And gloves.');
+  await expect(page.getByRole('status').filter({ hasText: failed })).toBeVisible({ timeout: 10_000 });
+  const { asked, release } = await hold(page, '**/api/drafts/find');
+  await typeMore(composer, ' And a rope.');
+  await asked;
+  await page.getByRole('button', { name: 'Compose', exact: true }).click();
+  await expect(composer).toBeHidden();
+  const saved = page.waitForResponse('**/api/drafts');
+  release();
+  await saved;
+  await expectOneDraft(subject, 'And gloves. And a rope.');
+});
+
+test('a message is sent as it was when another composer opens while a lost save is being looked up', async ({ page }) => {
+  const subject = `Sent while looking ${Date.now()}`;
+  const composer = await draftWithFile(page, subject);
+  await page.route('**/api/drafts', loseAnswer, { times: 1 });
+  await typeMore(composer, ' And gloves.');
+  await expect(page.getByRole('status').filter({ hasText: failed })).toBeVisible({ timeout: 10_000 });
+  const { asked, release } = await hold(page, '**/api/drafts/find');
+  await typeMore(composer, ' And a rope.');
+  await composer.getByRole('button', { name: 'Send' }).press('Enter');
+  await asked;
+  await page.getByRole('button', { name: 'Compose', exact: true }).click();
+  await expect(composer).toBeHidden();
+  const sent = page.waitForResponse('**/api/send');
+  release();
+  expect((await sent).status()).toBe(200);
+  await expect(page.getByRole('status').filter({ hasText: 'Sent.' })).toBeVisible({ timeout: 20_000 });
+  // The other composer is still there.
+  await expect(page.getByRole('region', { name: 'New message' })).toBeVisible();
+  const raw = await fetchBySubject('bob@example.test', 'INBOX', subject, 'BODY.PEEK[]');
+  expect(raw).toContain('Bring this. And gloves. And a rope.');
+  expect(raw).toContain(Buffer.from('the ladder').toString('base64'));
+  expect(await count(writer, 'Drafts', subject)).toBe(0);
+});
+
+test('text typed through several failed saves is kept when another composer opens', async ({ page }) => {
+  const subject = `Outage ${Date.now()}`;
+  const composer = await draftWithFile(page, subject);
+  await page.route(/\/api\/drafts(\/find)?$/, (route) => route.abort('connectionrefused'));
+  for (const text of [' And gloves.', ' And a rope.']) {
+    const asked = page.waitForEvent('requestfailed', (r) => r.url().includes('/api/drafts'));
+    await typeMore(composer, text);
+    await asked;
+  }
+  await page.unroute(/\/api\/drafts(\/find)?$/);
+  await page.getByRole('button', { name: 'Compose', exact: true }).click();
+  await expect(composer).toBeHidden();
+  await expectOneDraft(subject, 'And gloves. And a rope.');
+});
+
+test('a send found to have gone out offers no Undo', async ({ page }) => {
+  const subject = `Found sent ${Date.now()}`;
+  const composer = await draftWithFile(page, subject);
+  await page.route('**/api/send', loseAnswer, { times: 1 });
+  await page.route('**/api/send?**', (route) => route.abort('connectionrefused'));
+  await composer.getByRole('button', { name: 'Send' }).click();
+  await expect(composer.getByRole('status').filter({ hasText: 'Checking' })).toBeVisible();
+  await expect.poll(() => count('bob@example.test', 'INBOX', subject), { timeout: 20_000 }).toBe(1);
+  await page.unroute('**/api/send?**');
+  await expect(composer).toBeHidden({ timeout: 10_000 });
+  await expect(page.getByRole('button', { name: 'Undo' })).toBeHidden();
+  await expect(page.getByRole('status').filter({ hasText: 'Sent.' })).toBeVisible({ timeout: 10_000 });
+  expect(await count('bob@example.test', 'INBOX', subject)).toBe(1);
+});
+
 /** The server refuses the request before doing anything. */
 async function refuse(route: Route): Promise<void> {
   await route.fulfill({ status: 500, json: { error: 'internal' } });

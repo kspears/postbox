@@ -293,6 +293,8 @@ export interface DraftAttachment {
 }
 
 export interface Draft {
+  // Whose it is, when saved or sent: Postbox refuses it once the browser is signed in to another.
+  account?: string;
   uid?: number;
   from: Person;
   to: Person[];
@@ -393,8 +395,8 @@ export function findDraft(draft: Draft, save: string): Promise<Result<SavedDraft
   return call('POST', '/api/drafts/find', { ...draft, text: '', html: '', attachments, save });
 }
 
-export function discardDraft(uid: number): Promise<Result<void>> {
-  return call('POST', '/api/drafts/discard', { uid });
+export function discardDraft(uid: number, account: string): Promise<Result<void>> {
+  return call('POST', '/api/drafts/discard', { uid, account });
 }
 
 /** Sends the draft; save is an id for this request alone, and the id of the send. */
