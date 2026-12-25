@@ -6,7 +6,8 @@ import (
 	"fmt"
 	"io"
 	"mime"
-	"reflect"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -33,15 +34,60 @@ func draft() *Draft {
 	}
 }
 
+// readBack reads a message Build wrote as the mail server and Read do together: its text, its
+// HTML and the parts beside them, by part number.
+func readBack(t *testing.T, raw []byte, folder string, uid uint32) *Original {
+	t.Helper()
+	header, _, _ := bytes.Cut(raw, []byte("\r\n\r\n"))
+	entity, err := message.Read(bytes.NewReader(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var text, html string
+	var files []Attachment
+	err = entity.Walk(func(path []int, p *message.Entity, err error) error {
+		if err != nil || p.MultipartReader() != nil {
+			return err
+		}
+		var number []string
+		for _, n := range path {
+			number = append(number, strconv.Itoa(n+1))
+		}
+		mediaType, _, _ := p.Header.ContentType()
+		disposition, params, _ := p.Header.ContentDisposition()
+		body, err := io.ReadAll(p.Body)
+		switch {
+		case err != nil:
+			return err
+		case disposition == "" && mediaType == "text/plain":
+			text = strings.ReplaceAll(string(body), "\r\n", "\n")
+		case disposition == "" && mediaType == "text/html":
+			html = string(body)
+		default:
+			a := Attachment{Folder: folder, UID: uid, Part: strings.Join(number, "."), Name: params["filename"], Type: mediaType, Size: int64(len(body))}
+			if disposition == "inline" {
+				a.Inline, a.ContentID = true, strings.Trim(p.Header.Get("Content-Id"), "<>")
+			}
+			files = append(files, a)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	o, err := Read(append(header, "\r\n\r\n"...), text, html, files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return o
+}
+
 func TestBuildAndReadBack(t *testing.T) {
 	raw, err := Build(draft(), when, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := FromDraft(raw, "Drafts", 7)
-	if err != nil {
-		t.Fatal(err)
-	}
+	got := FromDraft(readBack(t, raw, "Drafts", 7), 7)
 	if got.Subject != "Café plans" || got.From.Email != "alice@example.test" || len(got.To) != 1 || len(got.Cc) != 1 || len(got.Bcc) != 1 {
 		t.Errorf("headers: %+v", got)
 	}
@@ -85,10 +131,7 @@ func TestBuildHasTextAndHTML(t *testing.T) {
 	if strings.Join(types, " ") != want {
 		t.Errorf("structure %q, want %q", strings.Join(types, " "), want)
 	}
-	o, err := Parse(raw, "Drafts", 1)
-	if err != nil {
-		t.Fatal(err)
-	}
+	o := readBack(t, raw, "Drafts", 1)
 	if !strings.Contains(o.HTML, "<blockquote") || !strings.Contains(o.HTML, `<a href="https://example.org/plan">`) {
 		t.Errorf("the HTML part does not quote or link: %s", o.HTML)
 	}
@@ -148,9 +191,9 @@ func TestBuildFetchesServerParts(t *testing.T) {
 	}
 }
 
-func TestParseOriginal(t *testing.T) {
-	raw := []byte("From: Bob <bob@example.test>\r\nReply-To: lists@example.test\r\nTo: alice@example.test\r\nSubject: Re: Plans\r\nMessage-ID: <m2@example.test>\r\nReferences: <m1@example.test>\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<p>Hello <b>there</b></p><p>Second</p>")
-	o, err := Parse(raw, "INBOX", 9)
+func TestRead(t *testing.T) {
+	header := []byte("From: Bob <bob@example.test>\r\nReply-To: lists@example.test\r\nTo: alice@example.test\r\nSubject: Re: Plans\r\nMessage-ID: <m2@example.test>\r\nReferences: <m1@example.test>\r\n\r\n")
+	o, err := Read(header, "", "<p>Hello <b>there</b></p><p>Second</p>", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -159,116 +202,36 @@ func TestParseOriginal(t *testing.T) {
 	}
 }
 
-// nested is a message of depth multiparts, each the only part of the one around it, with a PDF
-// in the innermost. No boundary starts with another: Dovecot would take the longer for both.
-func nested(depth int) string {
-	var b strings.Builder
-	b.WriteString("From: a@example.test\r\nTo: b@example.test\r\nSubject: Deep\r\nMIME-Version: 1.0\r\n")
-	for i := range depth {
-		fmt.Fprintf(&b, "Content-Type: multipart/mixed; boundary=b%05d\r\n\r\n--b%05d\r\n", i, i)
+// A line that is no field, and what continues it, does not keep a message from being answered.
+func TestReadLeavesOutBrokenHeaderLines(t *testing.T) {
+	header := "From bob@example.test Mon Nov 16\r\nFrom: bob@example.test\r\nno field\r\n continued\r\nSubject: Plans\r\n for lunch\r\n\r\n"
+	o, err := Read([]byte(header), "Hi", "", nil)
+	if err != nil {
+		t.Fatal(err)
 	}
-	b.WriteString("Content-Type: application/pdf\r\nContent-Disposition: attachment; filename=x.pdf\r\n" +
-		"Content-Transfer-Encoding: base64\r\n\r\nSGVsbG8=\r\n")
-	for i := depth - 1; i >= 0; i-- {
-		fmt.Fprintf(&b, "--b%05d--\r\n", i)
+	if len(o.From) != 1 || o.From[0].Email != "bob@example.test" || o.Subject != "Plans for lunch" || o.Text != "Hi" {
+		t.Errorf("got %+v", o)
 	}
-	return b.String()
 }
 
-// Parse goes 100 multipart levels down, the message's own included, as Dovecot 2.4 does, and takes
-// the multipart at the last of them for one file. 16,000 levels took 6 s, or 42 s when boundaries
-// start alike.
-func TestParseStopsAtLastLevel(t *testing.T) {
-	deepest := strings.TrimSuffix(strings.Repeat("1.", maxNesting-1), ".")
-	for _, depth := range []int{maxNesting - 1, maxNesting, 16_000} {
-		raw := nested(depth)
-		want := Attachment{Folder: "INBOX", UID: 9, Part: deepest, Name: "x.pdf", Type: "application/pdf", Size: 5}
-		if depth >= maxNesting {
-			// From the last level's first delimiter to its closing one.
-			_, inside, _ := strings.Cut(raw, "boundary=b00099\r\n\r\n")
-			inside, _, _ = strings.Cut(inside, "\r\n--b00098--")
-			want.Part, want.Name, want.Type, want.Size = "", "attachment", "application/octet-stream", int64(len(inside))
-		}
-		start := time.Now()
-		o, err := Parse([]byte(raw), "INBOX", 9)
-		took := time.Since(start)
+// A browser gives a saved web page a multipart type. Written with it, the file would be lost.
+func TestBuildKeepsMultipartTypedFile(t *testing.T) {
+	for _, mediaType := range []string{"multipart/related", "Multipart/Mixed; boundary=x"} {
+		d := draft()
+		content := "--x\r\nContent-Type: text/html\r\n\r\n<p>Saved</p>\r\n--x--\r\n"
+		d.Attachments = []Attachment{{Name: "page.mhtml", Type: mediaType, Data: []byte(content)}}
+		raw, err := Build(d, when, nil)
 		if err != nil {
-			t.Fatalf("%d levels: %v", depth, err)
+			t.Fatal(err)
 		}
-		if len(o.Attachments) != 1 || !reflect.DeepEqual(o.Attachments[0], want) {
-			t.Errorf("%d levels: attachments %+v, want %+v", depth, o.Attachments, want)
-		}
-		if took > 5*time.Second {
-			t.Errorf("%d levels took %v", depth, took)
+		o := readBack(t, raw, "Drafts", 1)
+		if len(o.Attachments) != 1 || o.Attachments[0].Name != "page.mhtml" || o.Attachments[0].Type != "application/octet-stream" || o.Attachments[0].Size != int64(len(content)) {
+			t.Errorf("%s: %+v", mediaType, o.Attachments)
 		}
 	}
 }
 
-// Once a message reaches the last level, none of its attachments has a part number, whatever its
-// own depth and however the multipart there is written, and all of them are files, which the
-// composer lists. Before that, all keep their numbers.
-func TestParseLastLevelGivesNoPartNumbers(t *testing.T) {
-	const last = "Content-Type: multipart/mixed; boundary=b00099\r\n" // the multipart at the last level
-	image := "--b00000\r\nContent-Type: image/png\r\nContent-ID: <i@example.test>\r\n\r\nx\r\n--b00000\r\n"
-	for name, header := range map[string]string{
-		"as written":         last,
-		"with a comment":     "Content-Type: multipart/mixed (note); boundary=b00099\r\n",
-		"a malformed type":   "Content-Type: multipart/mixed; x=1; x=2; boundary=b00099\r\n",
-		"with a Content-ID":  last + "Content-ID: <x@example.test>\r\n",
-		"declared as base64": last + "Content-Transfer-Encoding: base64\r\n",
-	} {
-		for _, depth := range []int{maxNesting - 1, maxNesting, maxNesting + 5} {
-			raw := strings.Replace(nested(depth), "--b00000\r\n", image, 1)
-			o, err := Parse([]byte(strings.Replace(raw, last, header, 1)), "INBOX", 9)
-			if err != nil {
-				t.Fatalf("%s, %d levels: %v", name, depth, err)
-			}
-			if len(o.Attachments) != 2 {
-				t.Fatalf("%s, %d levels: %+v", name, depth, o.Attachments)
-			}
-			for _, a := range o.Attachments {
-				if deep := depth >= maxNesting; (a.Part == "") != deep || deep && (a.Inline || a.ContentID != "") {
-					t.Errorf("%s, %d levels: %+v", name, depth, a)
-				}
-			}
-		}
-	}
-}
-
-// A message that does not reach the last level is read exactly as message.Entity.Walk reads it.
-func TestWalkIsEntityWalk(t *testing.T) {
-	type visit struct {
-		path []int
-		kind string
-		body string
-	}
-	for _, raw := range []string{
-		nested(1), nested(maxNesting - 1), "Subject: x\r\n\r\nplain",
-		strings.ReplaceAll(nested(4), "--b00002--\r\n", "--b00002\r\n\r\ntext\r\n--b00002\r\nContent-Type: text/plain; charset=nope\r\n\r\nx\r\n--b00002--\r\n"),
-		strings.ReplaceAll(nested(4), "--b00001--", ""),
-	} {
-		visits := func(walk func(*message.Entity, message.WalkFunc) error) (all []visit, err error) {
-			e, _ := message.Read(strings.NewReader(raw))
-			err = walk(e, func(path []int, part *message.Entity, err error) error {
-				v := visit{append([]int{}, path...), part.Header.Get("Content-Type"), fmt.Sprint(err)}
-				if part.MultipartReader() == nil {
-					b, _ := io.ReadAll(part.Body)
-					v.body += string(b)
-				}
-				all = append(all, v)
-				return nil
-			})
-			return all, err
-		}
-		got, err := visits(walk)
-		want, wantErr := visits((*message.Entity).Walk)
-		if !reflect.DeepEqual(got, want) || fmt.Sprint(err) != fmt.Sprint(wantErr) {
-			t.Errorf("%.80q: visited %+v (%v), want %+v (%v)", raw, got, err, want, wantErr)
-		}
-	}
-}
-
-// ParseHeader gives what Parse gives from the header, the Message-ID whole however long.
+// ParseHeader keeps the Message-ID whole, however long.
 func TestParseHeader(t *testing.T) {
 	id := strings.Repeat("x", 300) + "@example.test"
 	header := "From: Bob <bob@example.test>\r\nTo: alice@example.test\r\nSubject: =?utf-8?q?Caf=C3=A9?=\r\n" +
@@ -277,13 +240,8 @@ func TestParseHeader(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	whole, err := Parse([]byte(header+"body"), "INBOX", 9)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if o.Subject != "Café" || o.MessageID != id || o.References[0] != "m1@example.test" || o.From[0] != whole.From[0] ||
-		o.Subject != whole.Subject || o.MessageID != whole.MessageID || o.Text != "" {
-		t.Errorf("got %+v, Parse gives %+v", o, whole)
+	if o.Subject != "Café" || o.MessageID != id || o.References[0] != "m1@example.test" || o.From[0].Email != "bob@example.test" || o.Text != "" {
+		t.Errorf("got %+v", o)
 	}
 	d := Respond(o, ModeReply, []Person{{Email: "alice@example.test"}})
 	if d.InReplyTo != id || d.References[len(d.References)-1] != id {
@@ -343,9 +301,8 @@ func TestBuildKeepsHeaderValuesOnOneLine(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	o, err := Parse(raw, "Drafts", 1)
-	if err != nil || len(o.Attachments) != 1 || o.Attachments[0].Name != "a b.txt" {
-		t.Errorf("got %+v, %v", o, err)
+	if o := readBack(t, raw, "Drafts", 1); len(o.Attachments) != 1 || o.Attachments[0].Name != "a b.txt" {
+		t.Errorf("got %+v", o)
 	}
 }
 
@@ -371,10 +328,7 @@ func TestRichDraft(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := FromDraft(raw, "Drafts", 3)
-	if err != nil {
-		t.Fatal(err)
-	}
+	got := FromDraft(readBack(t, raw, "Drafts", 3), 3)
 	if got.HTML != `<p>Hi <b>Bob</b></p><div data-signature=""><p>Alice</p></div>` {
 		t.Errorf("html %q", got.HTML)
 	}
@@ -383,15 +337,42 @@ func TestRichDraft(t *testing.T) {
 	}
 }
 
-// A draft is whatever sits in the Drafts folder, so its HTML is cleaned before the editor loads it.
-func TestDraftHTMLIsSanitised(t *testing.T) {
-	raw := []byte("From: alice@example.test\r\nTo: bob@example.test\r\nSubject: x\r\n" +
-		"Content-Type: text/html; charset=utf-8\r\n\r\n" +
-		"<html><body><p>Hi</p><img src=x onerror=alert(1)><script>alert(1)</script></body></html>")
-	got, err := FromDraft(raw, "Drafts", 1)
+func TestReadKeepsBccAfterAnMboxLine(t *testing.T) {
+	o, err := Read([]byte("From alice Mon Jan  1 00:00:00 2026\r\nBcc : carol@example.test\r\nSubject: x\r\n\r\n"), "", "", nil)
+	if err != nil || len(o.Bcc) != 1 {
+		t.Errorf("%+v, %v", o, err)
+	}
+}
+
+// The composer hides an image the body shows, and drops it once the body does not: every other
+// file with a Content-ID is listed.
+func TestDraftListsFilesTheBodyDoesNotShow(t *testing.T) {
+	file := func(part, id string) Attachment { return Attachment{Part: part, Inline: true, ContentID: id} }
+	o, err := Read([]byte("From: alice@example.test\r\n\r\n"), "",
+		`<p>cid:text</p><img src="cid:shown"><img src="cid:a&amp;b"><img src="cid:c%40d">`,
+		[]Attachment{file("2", "shown"), file("3", "show"), file("4", "text"), file("5", "shown"), file("6", "a&b"), file("7", "c@d")})
 	if err != nil {
 		t.Fatal(err)
 	}
+	var inline []string
+	for _, a := range FromDraft(o, 1).Attachments {
+		if a.Inline {
+			inline = append(inline, a.Part)
+		}
+	}
+	if !slices.Equal(inline, []string{"2", "6", "7"}) {
+		t.Errorf("inline parts %v", inline)
+	}
+}
+
+// A draft is whatever sits in the Drafts folder, so its HTML is cleaned before the editor loads it.
+func TestDraftHTMLIsSanitised(t *testing.T) {
+	o, err := Read([]byte("From: alice@example.test\r\n\r\n"), "",
+		"<html><body><p>Hi</p><img src=x onerror=alert(1)><script>alert(1)</script></body></html>", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := FromDraft(o, 1)
 	if !strings.Contains(got.HTML, "<p>Hi</p>") || strings.Contains(got.HTML, "onerror") || strings.Contains(got.HTML, "script") || strings.Contains(got.HTML, "alert") {
 		t.Errorf("html %q", got.HTML)
 	}
@@ -426,10 +407,7 @@ func TestInlineImageIsAnInlinePart(t *testing.T) {
 	if !bytes.Contains(raw, []byte("Content-Id: <dot@postbox>")) {
 		t.Errorf("no Content-ID:\n%s", raw)
 	}
-	o, err := Parse(raw, "Drafts", 1)
-	if err != nil {
-		t.Fatal(err)
-	}
+	o := readBack(t, raw, "Drafts", 1)
 	// The image sits with the HTML in a related part; the file follows it.
 	if len(o.Attachments) != 2 || !o.Attachments[0].Inline || o.Attachments[0].ContentID != "dot@postbox" || o.Attachments[0].Name != "dot.png" || o.Attachments[0].Part != "1.2" || o.Attachments[1].Part != "2" {
 		t.Errorf("attachments %+v", o.Attachments)

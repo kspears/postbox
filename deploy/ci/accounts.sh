@@ -9,7 +9,8 @@
 # postfix does not know them; nor collector, which has only a Sent folder written by seed.sh;
 # nor signer, which only sends (identities). Of the accounts for the App passwords and Change
 # password sections of Settings (appkeeper, applimit, appconfirm, pwchanger, pwrevoker and
-# pwforms), only pwchanger receives mail. deep receives one message, nested 16,000 parts deep.
+# pwforms), only pwchanger receives mail. deep receives a message nested 16,000 parts deep, and
+# malformed ones.
 # The mail MCP server's accounts (mcp*) receive none either: the stack tests write their mail
 # straight into dovecot.
 set -euo pipefail

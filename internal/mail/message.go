@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/emersion/go-imap/v2"
 	"github.com/emersion/go-imap/v2/imapclient"
@@ -424,24 +425,11 @@ func (c *Conn) FetchBody(folder string, uid imap.UID, remoteImages bool) (*Unren
 // bodyLayout selects folder and plans what uid's structure says to show. It reports
 // ErrNotFound when the message is gone.
 func (c *Conn) bodyLayout(folder string, uid imap.UID) (layout, error) {
-	if _, err := c.Client.Select(folder, nil).Wait(); err != nil {
-		return layout{}, err
-	}
-	// A structure holds the envelope of every attached message, as much as a batch of
-	// headlines may cost, so it is read under the same weight (see headerReading).
-	release, err := c.weigh(maxStructureCost)
+	bs, err := c.structure(folder, uid)
 	if err != nil {
 		return layout{}, err
 	}
-	defer release()
-	bufs, err := c.Fetch(imap.UIDSetNum(uid), &imap.FetchOptions{UID: true, BodyStructure: &imap.FetchItemBodyStructure{Extended: true}}).Collect()
-	if err != nil {
-		return layout{}, err
-	}
-	if len(bufs) == 0 {
-		return layout{}, ErrNotFound
-	}
-	return plan(bufs[0].BodyStructure), nil
+	return plan(bs), nil
 }
 
 // decodeBody decodes a fetched body part to valid UTF-8.
@@ -455,6 +443,18 @@ func decodeBody(raw []byte, part *imap.BodyStructureSinglePart) string {
 func decodeText(raw []byte, part *imap.BodyStructureSinglePart) (string, bool) {
 	text, err := io.ReadAll(textDecoder(bytes.NewReader(raw), part))
 	return strings.ToValidUTF8(string(text), "�"), err != nil
+}
+
+// cutText is the start of s, limit bytes at most and ending with a whole character, and whether
+// anything was cut.
+func cutText(s string, limit int) (string, bool) {
+	if len(s) <= limit {
+		return s, false
+	}
+	for limit > 0 && !utf8.RuneStart(s[limit]) {
+		limit--
+	}
+	return s[:limit], true
 }
 
 // decoder undoes a part's Content-Transfer-Encoding.
@@ -479,17 +479,33 @@ func textDecoder(r io.Reader, part *imap.BodyStructureSinglePart) io.Reader {
 	return r
 }
 
-// stripSpace drops the line breaks and spaces base64 bodies are wrapped with.
-type stripSpace struct{ r io.Reader }
+// encoded reports whether decoder undoes an encoding, and so may find a fault.
+func encoded(encoding string) bool {
+	return strings.EqualFold(encoding, "base64") || strings.EqualFold(encoding, "quoted-printable")
+}
+
+// stripSpace drops the line breaks and spaces base64 bodies are wrapped with. It fails on what
+// follows the padding, which base64.NewDecoder reads or refuses by how the data was cut up.
+type stripSpace struct {
+	r      io.Reader
+	padded bool
+}
+
+var errAfterPadding = errors.New("base64 goes on after its end")
 
 func (s *stripSpace) Read(p []byte) (int, error) {
 	for {
 		n, err := s.r.Read(p)
 		kept := p[:0]
 		for _, c := range p[:n] {
-			if c != '\r' && c != '\n' && c != ' ' && c != '\t' {
-				kept = append(kept, c)
+			if c == '\r' || c == '\n' || c == ' ' || c == '\t' {
+				continue
 			}
+			if s.padded && c != '=' {
+				return len(kept), errAfterPadding
+			}
+			s.padded = c == '='
+			kept = append(kept, c)
 		}
 		if len(kept) > 0 || err != nil {
 			return len(kept), err
@@ -500,19 +516,16 @@ func (s *stripSpace) Read(p []byte) (int, error) {
 // Attachment streams one decoded part of a message to w, after calling start with the part's
 // details so the caller can send headers first.
 func (c *Conn) Attachment(folder string, uid imap.UID, part string, start func(Attachment), w io.Writer) error {
-	if _, err := c.Client.Select(folder, nil).Wait(); err != nil {
-		return err
-	}
-	bufs, err := c.Fetch(imap.UIDSetNum(uid), &imap.FetchOptions{UID: true, BodyStructure: &imap.FetchItemBodyStructure{Extended: true}}).Collect()
+	bs, err := c.structure(folder, uid)
 	if err != nil {
 		return err
 	}
-	if len(bufs) == 0 {
+	if bs == nil {
 		return ErrNotFound
 	}
 	var found *partAt
 	var att Attachment
-	bufs[0].BodyStructure.Walk(func(path []int, s imap.BodyStructure) bool {
+	bs.Walk(func(path []int, s imap.BodyStructure) bool {
 		single, ok := s.(*imap.BodyStructureSinglePart)
 		if ok && partName(path) == part {
 			found = &partAt{path: slices.Clone(path), part: single}
@@ -524,18 +537,16 @@ func (c *Conn) Attachment(folder string, uid imap.UID, part string, start func(A
 		return ErrNotFound
 	}
 
-	cmd := c.Fetch(imap.UIDSetNum(uid), &imap.FetchOptions{UID: true, BodySection: []*imap.FetchItemBodySection{{Part: found.path, Peek: true}}})
+	section := &imap.FetchItemBodySection{Part: found.path, Peek: true}
+	cmd := c.Fetch(imap.UIDSetNum(uid), &imap.FetchOptions{UID: true, BodySection: []*imap.FetchItemBodySection{section}})
 	defer cmd.Close()
 	msg := cmd.Next()
 	if msg == nil {
 		return cmp.Or(cmd.Close(), ErrNotFound)
 	}
-	for {
-		item := msg.Next()
-		if item == nil {
-			return ErrNotFound
-		}
-		if data, ok := item.(imapclient.FetchItemDataBodySection); ok {
+	for item := msg.Next(); item != nil; item = msg.Next() {
+		// Without content the server has no such part, which is not an empty file.
+		if data, ok := item.(imapclient.FetchItemDataBodySection); ok && data.Literal != nil {
 			start(att)
 			if _, err := io.Copy(w, decoder(data.Literal, found.part.Encoding)); err != nil {
 				return err
@@ -543,6 +554,7 @@ func (c *Conn) Attachment(folder string, uid imap.UID, part string, start func(A
 			return cmd.Close()
 		}
 	}
+	return ErrNotFound
 }
 
 // MarkRead sets \Seen on uids in folder.

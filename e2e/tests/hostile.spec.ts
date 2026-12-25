@@ -1,5 +1,5 @@
-import { expect, test } from '@playwright/test';
-import { deliver, expectInbox, fromIP, imap, seedPassword, signIn, subjectsIn } from '../helpers';
+import { expect, test, type Page } from '@playwright/test';
+import { deliver, expectInbox, fromIP, imap, seedPassword, signIn } from '../helpers';
 
 // Criterion 13: every message of the hostile corpus (testdata/hostile) is opened. None may run
 // a script, and the page may make no request but Postbox's own for the message and its parts.
@@ -41,15 +41,12 @@ test('criterion 13: the hostile corpus runs no script and makes no outside reque
   expect(outside).toEqual([]);
 });
 
-// A message nested 16,000 multiparts deep (1.1 MB), delivered as mail from outside is. Opening
-// it to reply or forward used to read every level, for 6 s or more each time; Postbox now goes 100
-// levels down, as Dovecot does, so both open at once. The forward lists the part the reading pane lists, but a
-// message that deep cannot be taken apart with certainty, so a forward or draft with its
-// attachments is refused, saying why, and the draft it came from stays.
-test('a message nested 16,000 parts deep opens at once, and its attachments are refused', async ({ page, baseURL }) => {
+// A message nested 16,000 multiparts deep (1.1 MB), delivered as mail from outside is. Dovecot goes
+// 100 levels down and serves the multipart there as one part. A forward and a draft carry that part
+// whole, however often they are saved, and open at once: Postbox takes no part of it apart itself.
+test('a message nested 16,000 parts deep is forwarded whole', async ({ page, baseURL }) => {
   const account = 'deep@example.test';
-  const subject = 'Nested 16,000 parts deep';
-  const refusal = "This draft can't be saved or sent: it has attachments from a message nested too deeply.";
+  const subject = `Nested 16,000 parts deep ${Date.now()}`;
   const depth = 16_000;
   const boundary = (i: number) => `b${String(i).padStart(5, '0')}`;
   const lines: string[] = [];
@@ -59,61 +56,242 @@ test('a message nested 16,000 parts deep opens at once, and its attachments are 
       'Content-Transfer-Encoding: base64\r\n\r\nSGVsbG8=',
   );
   for (let i = depth - 1; i >= 0; i--) lines.push(`--${boundary(i)}--`);
-  await deliver(account, subject, lines.join('\r\n'), ['MIME-Version: 1.0', `Content-Type: multipart/mixed; boundary=${boundary(0)}`]);
-  await expect.poll(() => subjectsIn(account, 'INBOX')).toContain(subject);
-  const only = async (folder: string) =>
-    /^\* SEARCH (\d+)\s*$/m.exec(await imap(account, [`SELECT ${folder}`, `UID SEARCH SUBJECT "${subject}"`]))?.[1];
-  const uid = await only('INBOX');
-  expect(uid).toBeTruthy();
+  const body = lines.join('\r\n');
+  await deliver(account, subject, body, ['MIME-Version: 1.0', `Content-Type: multipart/mixed; boundary=${boundary(0)}`]);
+  const uid = await arrived(account, 'INBOX', subject);
+  // What is inside the multipart at level 100.
+  const inside = body.slice(body.indexOf(`--${boundary(99)}\r\n`), body.indexOf(`\r\n--${boundary(98)}--`));
 
   await signIn(page, account, seedPassword());
   await expectInbox(page);
-  type Part = { name: string; type: string };
-  const listed = (list: Part[]) => list.map(({ name, type }) => ({ name, type }));
   const started = Date.now();
-  const reply = await page.request.get(`/api/compose?mode=reply&folder=INBOX&uid=${uid}`);
-  expect(reply.status()).toBe(200);
-  const forward = await page.request.get(`/api/compose?mode=forward&folder=INBOX&uid=${uid}`);
-  expect(forward.status()).toBe(200);
+  expect((await page.request.get(`/api/compose?mode=reply&folder=INBOX&uid=${uid}`)).status()).toBe(200);
+  const forward = await open(page, 'forward', 'INBOX', uid);
   expect(Date.now() - started).toBeLessThan(10_000);
-  const { draft } = (await forward.json()) as { draft: { attachments: Part[] } };
   const { messages } = (await (await page.request.get(`/api/conversation?folder=INBOX&id=${uid}`)).json()) as {
     messages: { attachments: Part[] }[];
   };
-  expect(listed(draft.attachments)).toEqual([{ name: 'attachment', type: 'application/octet-stream' }]);
-  expect(listed(draft.attachments)).toEqual(listed(messages[0]!.attachments));
+  expect(names(forward.attachments)).toEqual(['attachment']);
+  expect(names(forward.attachments)).toEqual(names(messages[0]!.attachments));
 
-  // The message as a draft: neither saved again nor sent, and still there.
   await imap(account, ['SELECT INBOX', `UID COPY ${uid} Drafts`]);
-  const at = await only('Drafts');
-  const reopened = (await (await page.request.get(`/api/compose?mode=draft&uid=${at}`)).json()) as { draft: { attachments: Part[] } };
-  expect(listed(reopened.draft.attachments)).toEqual(listed(draft.attachments));
-  for (const path of ['/api/drafts', '/api/send']) {
-    const data = { ...reopened.draft, to: [{ name: '', email: account }] };
-    const answer = await page.request.post(path, { headers: { Origin: baseURL! }, data });
-    expect(answer.status(), path).toBe(422);
-    expect(await answer.json(), path).toEqual({ error: 'nested_too_deep' });
+  const reopened = await open(page, 'draft', 'Drafts', await arrived(account, 'Drafts', subject));
+  for (const draft of [forward, reopened]) {
+    let saved = await save(page, baseURL!, draft);
+    saved = await save(page, baseURL!, saved);
+    expect((await contents(page, saved.attachments)).map(([, content]) => content)).toEqual([inside]);
   }
-  expect(await only('Drafts')).toBe(at);
+});
 
-  // What the person sees, for a forward: the refusal, until the attachment is removed.
+type Part = { folder?: string; uid?: number; part?: string; name: string };
+type Draft = { uid?: number; messageId?: string; subject: string; text: string; html?: string; to: { name: string; email: string }[]; attachments: Part[] };
+
+const names = (parts: Part[]) => parts.map((p) => p.name);
+
+/** The UID of the one message with subject in its Subject, in a folder, once it is there. */
+async function arrived(account: string, folder: string, subject: string): Promise<string> {
+  let uid: string | undefined;
+  await expect
+    .poll(async () => {
+      uid = /^\* SEARCH (\d+)\s*$/m.exec(await imap(account, [`SELECT ${folder}`, `UID SEARCH HEADER SUBJECT "${subject}"`]))?.[1];
+      return uid;
+    }, { timeout: 30_000 })
+    .toBeTruthy();
+  return uid!;
+}
+
+async function open(page: Page, mode: string, folder: string, uid: string): Promise<Draft> {
+  const answer = await page.request.get(`/api/compose?mode=${mode}&folder=${folder}&uid=${uid}`);
+  expect(answer.status(), `${mode} ${uid}`).toBe(200);
+  return ((await answer.json()) as { draft: Draft }).draft;
+}
+
+async function save(page: Page, origin: string, draft: Draft): Promise<Draft> {
+  const answer = await page.request.post('/api/drafts', { headers: { Origin: origin }, data: draft });
+  expect(answer.status(), draft.subject).toBe(200);
+  return { ...draft, ...((await answer.json()) as Partial<Draft>) };
+}
+
+/** The name and content of each part, as downloaded. */
+async function contents(page: Page, parts: Part[]): Promise<[string, string][]> {
+  const out: [string, string][] = [];
+  for (const p of parts) {
+    const answer = await page.request.get(`/api/attachment?folder=${p.folder}&uid=${p.uid}&part=${p.part}`);
+    expect(answer.status(), p.name).toBe(200);
+    out.push([p.name, (await answer.body()).toString('utf8')]);
+  }
+  return out;
+}
+
+const file = (name: string, content: string) =>
+  `Content-Type: application/pdf; name=${name}\r\nContent-Disposition: attachment; filename=${name}\r\n` +
+  `Content-Transfer-Encoding: base64\r\n\r\n${Buffer.from(content).toString('base64')}\r\n`;
+const text = 'Content-Type: text/plain\r\n\r\nHello\r\n';
+const [a, b] = [file('a.pdf', 'The first file.'), file('b.pdf', 'The second file.')];
+
+// Malformed mail Postbox and Dovecot used to take apart at different places: a forward, or a draft
+// saved again, had a file missing or with another's content, and saving the draft deleted the
+// original. Every file is now carried as Dovecot serves it.
+test('files of malformed mail keep their names and contents when forwarded, saved and sent', async ({ page, baseURL }) => {
+  test.setTimeout(90_000);
+  const account = 'writer@example.test';
+  const run = Date.now();
+  const shapes: Record<string, [type: string, body: string]> = {
+    'Comment in the type': ['Multipart/Mixed (note); boundary=b', `--b\r\n${text}--b\r\n${a}--b\r\n${b}--b--`],
+    'Comment in an inner type': [
+      'multipart/mixed; boundary=b',
+      `--b\r\n${text}--b\r\nContent-Type: Multipart/Mixed (note); boundary=i\r\n\r\n--i\r\n${a}--i--\r\n--b\r\n${b}--b--`,
+    ],
+    'Boundary starting another': [
+      'multipart/mixed; boundary=b',
+      `--b\r\n${text}--b\r\nContent-Type: multipart/mixed; boundary="b--"\r\n\r\n--b--\r\n${a}--b----\r\n--b\r\n${b}--b--`,
+    ],
+  };
+  const want = [
+    ['a.pdf', 'The first file.'],
+    ['b.pdf', 'The second file.'],
+  ];
+  await signIn(page, account, seedPassword());
+  await expectInbox(page);
+  const sent: string[] = [];
+  for (const [shape, [type, body]] of Object.entries(shapes)) {
+    const subject = `${shape} ${run}`;
+    await deliver(account, subject, body, ['MIME-Version: 1.0', `Content-Type: ${type}`]);
+    const uid = await arrived(account, 'INBOX', subject);
+    await imap(account, ['SELECT INBOX', `UID COPY ${uid} Drafts`]);
+    for (const [mode, folder, original] of [
+      ['draft', 'Drafts', await arrived(account, 'Drafts', subject)],
+      ['forward', 'INBOX', uid],
+    ] as const) {
+      const draft = await open(page, mode, folder, original);
+      expect(names(draft.attachments), `${subject}, ${mode}`).toEqual(['a.pdf', 'b.pdf']);
+      const copy = await save(page, baseURL!, { ...draft, to: [{ name: '', email: account }], subject: `${mode}: ${subject}` });
+      expect(await contents(page, copy.attachments), `${subject}, ${mode}`).toEqual(want);
+      const answer = await page.request.post('/api/send', { headers: { Origin: baseURL! }, data: copy });
+      expect(answer.status(), `${subject}, ${mode}`).toBe(200);
+      sent.push(copy.subject);
+    }
+  }
+  for (const subject of sent) {
+    const uid = Number(await arrived(account, 'INBOX', subject));
+    const conversation = (await (await page.request.get(`/api/conversation?folder=INBOX&id=${uid}`)).json()) as {
+      messages: { folder: string; uid: number; attachments: Part[] }[];
+    };
+    const { folder, attachments } = conversation.messages.find((m) => m.folder === 'INBOX' && m.uid === uid)!;
+    expect(await contents(page, attachments.map((p) => ({ ...p, folder, uid }))), subject).toEqual(want);
+  }
+});
+
+// Mail Dovecot serves without one of its files, or with one emptied or cut: it is not opened as a
+// forward or a draft, the person is told, and the original stays. A reply still works.
+test('mail whose files cannot be told apart is not forwarded or opened as a draft', async ({ page }) => {
+  test.setTimeout(90_000);
+  const account = 'deep@example.test';
+  const run = Date.now();
+  const shapes: Record<string, string> = {
+    'File after the last line': `--b\r\n${text}--b\r\n${a}--b--\r\n--b\r\n${b}--b--`,
+    'File before the first line': `--bx\r\n${a}--b\r\n${text}--b\r\n${b}--b--`,
+    'Line starting as the boundary': `--b\r\n${text.replace('Hello', 'Hello\r\n--bee\r\nthere')}--b\r\n${a}--b--`,
+    'No empty line after a header': `--b\r\n${text}--b\r\n${a.replace('\r\n\r\n', '\r\n')}--b\r\n${b}--b--`,
+    'Another boundary': `--c\r\n${text}--c\r\n${a}--c--`,
+    'Damaged file': `--b\r\n${text}--b\r\n${a.replace(/=*\r\n$/, '!\r\n')}--b--`,
+    'No parts, then one': `--b--\r\n--b\r\n${a}`,
+  };
+  await signIn(page, account, seedPassword());
+  await expectInbox(page);
+  for (const [shape, body] of Object.entries(shapes)) {
+    const subject = `${shape} ${run}`;
+    await deliver(account, subject, body, ['MIME-Version: 1.0', 'Content-Type: multipart/mixed; boundary=b']);
+    const uid = await arrived(account, 'INBOX', subject);
+    await imap(account, ['SELECT INBOX', `UID COPY ${uid} Drafts`]);
+    const draft = await arrived(account, 'Drafts', subject);
+    for (const query of [`forward&folder=INBOX&uid=${uid}`, `draft&uid=${draft}`]) {
+      const answer = await page.request.get(`/api/compose?mode=${query}`);
+      expect(answer.status(), `${subject}, ${query}`).toBe(422);
+      expect(await answer.json()).toEqual({ error: 'parts_unclear' });
+    }
+    expect((await page.request.get(`/api/compose?mode=reply&folder=INBOX&uid=${uid}`)).status(), subject).toBe(200);
+    expect(await arrived(account, 'Drafts', subject)).toBe(draft);
+  }
+
+  // What the person sees.
+  const subject = `File after the last line ${run}`;
   await page.getByRole('link', { name: subject }).click();
-  await page.getByRole('region', { name: 'Reading pane' }).getByRole('button', { name: 'Forward' }).click();
-  const composer = page.getByRole('region', { name: `Fwd: ${subject}` });
-  await composer.getByLabel('To', { exact: true }).fill(account);
-  await expect(composer.getByRole('alert')).toHaveText(refusal);
-  await composer.getByRole('button', { name: 'Send' }).click();
-  await expect(composer.getByRole('alert')).toHaveText(refusal);
-  await composer.getByRole('button', { name: 'Remove attachment' }).click();
-  await expect(composer.getByText('Draft saved')).toBeVisible();
-  await expect(composer.getByRole('alert')).toHaveCount(0);
-  await composer.getByRole('button', { name: 'Discard' }).click();
-  await expect(composer).toHaveCount(0);
+  const pane = page.getByRole('region', { name: 'Reading pane' });
+  await pane.getByRole('button', { name: 'Forward' }).click();
+  const notice = page.getByRole('status');
+  await expect(notice.filter({ hasText: "This message can't be forwarded: parts of it can't be read reliably." })).toBeVisible();
+  await page.getByRole('navigation', { name: 'Folders' }).getByRole('button', { name: /^Drafts/ }).click();
+  await page.getByRole('link', { name: subject }).click();
+  await expect(notice.filter({ hasText: "This draft can't be opened: parts of it can't be read reliably." })).toBeVisible();
+  await expect(page.getByRole('region', { name: subject })).toHaveCount(0);
+});
 
-  // Another composer opening in its place saves it first; the refusal then shows as a notice.
-  await page.getByRole('region', { name: 'Reading pane' }).getByRole('button', { name: 'Forward' }).click();
-  await composer.getByLabel('To', { exact: true }).fill(account);
-  await page.getByRole('button', { name: 'Compose', exact: true }).click();
-  await expect(page.getByRole('region', { name: 'New message' })).toBeVisible();
-  await expect(page.getByRole('status').filter({ hasText: refusal })).toBeVisible();
+// A Content-ID alone does not put a file in the body: one the body does not show is listed, and
+// stays when the draft is edited.
+test('a file the body of a draft does not show is listed and kept', async ({ page }) => {
+  const account = 'deep@example.test';
+  const subject = `Unseen file ${Date.now()}`;
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+  const image = (name: string, id: string) => `Content-Type: image/png; name=${name}\r\nContent-ID: <${id}>\r\nContent-Transfer-Encoding: base64\r\n\r\n${png}\r\n`;
+  const html = 'Content-Type: text/html\r\n\r\n<p>Hello cid:unseen@x</p><img src="cid:dot%40x"><img src="cid:two%40x"><p>End</p>\r\n';
+  const unseen = a.replace('\r\n\r\n', '\r\nContent-ID: <unseen@x>\r\n\r\n').replace(/Content-Disposition: [^\r]*\r\n/, '');
+  await signIn(page, account, seedPassword());
+  await expectInbox(page);
+  await deliver(account, subject, `--b\r\n${html}--b\r\n${image('dot.png', 'dot@x')}--b\r\n${image('two.png', 'two%40x')}--b\r\n${unseen}--b--`, ['MIME-Version: 1.0', 'Content-Type: multipart/related; boundary=b']);
+  await imap(account, ['SELECT INBOX', `UID COPY ${await arrived(account, 'INBOX', subject)} Drafts`]);
+  const before = await arrived(account, 'Drafts', subject);
+
+  await page.getByRole('navigation', { name: 'Folders' }).getByRole('button', { name: /^Drafts/ }).click();
+  await page.getByRole('link', { name: subject }).click();
+  const composer = page.getByRole('region', { name: subject });
+  await expect(composer.getByText('a.pdf')).toBeVisible();
+  await expect(composer.getByText(/(dot|two)\.png/)).toHaveCount(0);
+  await composer.getByRole('textbox', { name: 'Message' }).press('End');
+  await page.keyboard.type(' and more');
+  await expect(async () => expect(await arrived(account, 'Drafts', subject)).not.toBe(before)).toPass({ timeout: 20_000 });
+  const saved = await open(page, 'draft', 'Drafts', await arrived(account, 'Drafts', subject));
+  expect(names(saved.attachments).sort()).toEqual(['a.pdf', 'dot.png', 'two.png']);
+  expect(saved.html).toContain('cid:dot%40x');
+  expect(saved.html).toContain('cid:two%40x');
+
+  // The editor waits for the image. Changing to plain text before it has loaded keeps the body.
+  let release = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  await page.route('**/api/attachment?**', async (route) => {
+    await held;
+    await route.continue();
+  });
+  await page.reload();
+  await page.getByRole('link', { name: subject }).click();
+  await composer.getByRole('button', { name: 'Plain text' }).click();
+  await expect(composer.getByRole('textbox', { name: 'Message' })).toHaveValue(/Hello cid:unseen@x/);
+  release();
+});
+
+// Text beside the message was lost: a saved draft kept one of the two, a forward quoted the other.
+test('text that is not the message travels as a file', async ({ page, baseURL }) => {
+  const account = 'writer@example.test';
+  const subject = `Text beside HTML ${Date.now()}`;
+  const body =
+    '--b\r\nContent-Type: text/html\r\n\r\n<p>The message</p>\r\n' +
+    '--b\r\nContent-Type: text/plain; charset=iso-8859-1; name="my notes.txt"\r\nContent-Disposition: inline; filename=my notes.txt\r\n\r\nThe notes\r\n' +
+    '--b\r\nContent-Type: text/plain; charset=iso-8859-1\r\n\r\nThe footer\r\n--b--';
+  await signIn(page, account, seedPassword());
+  await expectInbox(page);
+  await deliver(account, subject, body, ['MIME-Version: 1.0', 'Content-Type: multipart/mixed; boundary=b']);
+  const uid = await arrived(account, 'INBOX', subject);
+  await imap(account, ['SELECT INBOX', `UID COPY ${uid} Drafts`]);
+  for (const [mode, folder, original] of [
+    ['draft', 'Drafts', await arrived(account, 'Drafts', subject)],
+    ['forward', 'INBOX', uid],
+  ] as const) {
+    const draft = await open(page, mode, folder, original);
+    expect(draft.text, mode).toContain('The message');
+    const saved = await save(page, baseURL!, { ...draft, subject: `${mode}: ${subject}` });
+    expect(await contents(page, saved.attachments), mode).toEqual([
+      ['my notes.txt', 'The notes'],
+      ['attachment', 'The footer'],
+    ]);
+  }
 });

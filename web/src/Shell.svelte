@@ -112,6 +112,7 @@
     const result = await fetchComposer(mode, folder, uid);
     if (!result.ok) {
       if (result.error === 'sending') notice = { text: strings.compose.inWindow };
+      else if (result.error === 'parts_unclear') notice = { text: mode === 'draft' ? strings.compose.draftUnclear : strings.compose.forwardUnclear };
       else failed(result.error);
       return;
     }
@@ -554,7 +555,7 @@
 
   function failed(error: ErrorCode): void {
     if (handle(error) === null) return;
-    notice = { text: error === 'nested_too_deep' ? strings.compose.nestedTooDeep : strings.actions.failed };
+    notice = { text: strings.actions.failed };
     refreshList();
     loadFolders(true);
   }

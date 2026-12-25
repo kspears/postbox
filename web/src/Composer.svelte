@@ -114,7 +114,8 @@
     // Until the editor has loaded, the body is still what it started as.
     const html = mode === 'rich' ? (editor ? editor.html() : richStart) : '';
     // Images taken out of the body are not sent.
-    const kept = attachments.filter((a) => !(mode === 'rich' && a.inline && a.contentId && !html.includes(`cid:${a.contentId}`)));
+    const shown = mode === 'rich' ? editor?.shownImages() : undefined;
+    const kept = attachments.filter((a) => !(shown && a.inline && a.contentId && !shown.includes(a.contentId)));
     const from = identity(fromId);
     return {
       ...start,
@@ -158,7 +159,7 @@
       saving = false;
       if (!result.ok) {
         dirty = true;
-        notDone(result.error);
+        onError(result.error);
         return false;
       }
       uid = result.value.uid;
@@ -177,14 +178,6 @@
     return result;
   }
 
-  // Says why a save or send failed: here when only changing the draft helps, else, or once this
-  // composer is closed, as a notice.
-  let closed = false;
-  function notDone(error: ErrorCode): void {
-    if (error === 'nested_too_deep' && !closed) problem = strings.compose.nestedTooDeep;
-    else onError(error);
-  }
-
   // Leaving the page with unsaved changes asks first; closing the composer some other way (a new
   // one opening in its place) saves them.
   $effect(() => {
@@ -195,7 +188,6 @@
     return () => {
       removeEventListener('beforeunload', warn);
       clearTimeout(timer);
-      closed = true;
       if (dirty && !busy) void persist();
     };
   });
@@ -235,7 +227,7 @@
     busy = false;
     if (!result.ok) {
       changed();
-      notDone(result.error);
+      onError(result.error);
       return;
     }
     // Sent: anything typed since is not saved over the draft the outbox is about to send.
@@ -268,9 +260,15 @@
     return [lines.slice(0, at).join('\n').trimEnd(), sig, '', ...lines.slice(at)].join('\n');
   }
 
+  // A file the body does not show once it has loaded is listed: it was not taken out by the person.
+  function listHidden(shown: string[]): void {
+    attachments = attachments.map((a) => (a.inline && !(a.contentId && shown.includes(a.contentId)) ? { ...a, inline: false } : a));
+  }
+
   function switchMode(): void {
     if (mode === 'rich') {
-      text = htmlToText(editor?.html() ?? '');
+      // Until the editor has loaded, the body is still what it started as.
+      text = htmlToText(editor ? editor.html() : richStart);
       // Plain text cannot show images; they stay with the message as attachments.
       attachments = attachments.map((a) => (a.inline ? { ...a, inline: false } : a));
       mode = 'plain';
@@ -417,6 +415,7 @@
             content={richStart}
             label={strings.compose.body}
             {images}
+            onReady={listHidden}
             onChange={changed}
             onImages={(files) => attach(files, true)}
             onFiles={(files) => void attach(files)}

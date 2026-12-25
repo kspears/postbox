@@ -3,16 +3,16 @@ package compose
 import (
 	"bufio"
 	"bytes"
-	"io"
-	"mime"
-	"slices"
-	"strconv"
+	"net/url"
+	"regexp"
 	"strings"
 
 	"github.com/emersion/go-message"
 	_ "github.com/emersion/go-message/charset"
 	gomail "github.com/emersion/go-message/mail"
 	"github.com/emersion/go-message/textproto"
+	nethtml "golang.org/x/net/html"
+	"golang.org/x/net/html/atom"
 
 	"github.com/kspears/postbox/internal/render"
 )
@@ -27,138 +27,49 @@ type Original struct {
 	References                 []string
 	Text                       string // the readable text, from the plain part or the HTML one
 	HTML                       string
-	// Attachments are the parts a forward carries, by part number. In a message nested to
-	// maxNesting they have none, and cannot be saved or sent.
-	Attachments []Attachment
+	Attachments                []Attachment // what a forward carries
 }
 
-// Parse reads a message as reply, forward and an opened draft need it. folder and uid say where it
-// is, so its attachments can refer to their parts there.
-func Parse(raw []byte, folder string, uid uint32) (*Original, error) {
-	entity, err := message.Read(bytes.NewReader(raw))
-	if err != nil && !message.IsUnknownCharset(err) && !message.IsUnknownEncoding(err) {
-		return nil, err
-	}
-	o := fromHeader(gomail.Header{Header: entity.Header})
-	deep := false
-	err = walk(entity, func(path []int, part *message.Entity, err error) error {
-		if err != nil && !message.IsUnknownCharset(err) && !message.IsUnknownEncoding(err) {
-			return nil // a broken part is skipped, not fatal
-		}
-		mediaType, params, _ := mime.ParseMediaType(part.Header.Get("Content-Type"))
-		if lastLevel(path) && part.MultipartReader() != nil {
-			deep = true
-			mediaType = "application/octet-stream" // as Dovecot has it: one part, not taken apart
-		}
-		if strings.HasPrefix(mediaType, "multipart/") {
-			return nil
-		}
-		if mediaType == "" {
-			mediaType = "text/plain"
-		}
-		disposition, dparams, _ := mime.ParseMediaType(part.Header.Get("Content-Disposition"))
-		name := dparams["filename"]
-		if name == "" {
-			name = params["name"]
-		}
-		attached := disposition == "attachment" || (name != "" && !strings.HasPrefix(mediaType, "text/"))
-		body, _ := io.ReadAll(io.LimitReader(part.Body, 8<<20))
-		if strings.HasPrefix(mediaType, "text/") {
-			body = bytes.ReplaceAll(body, []byte("\r\n"), []byte("\n"))
-		}
-		switch {
-		case !attached && mediaType == "text/plain" && o.Text == "":
-			o.Text = string(body)
-		case !attached && mediaType == "text/html" && o.HTML == "":
-			o.HTML = string(body)
-		case mediaType == "message/rfc822" || attached || len(path) > 0:
-			if name == "" {
-				name = "attachment"
-			}
-			a := Attachment{Folder: folder, UID: uid, Part: partName(path), Name: name, Type: mediaType, Size: int64(len(body))}
-			if id := strings.Trim(part.Header.Get("Content-ID"), "<> "); id != "" && disposition != "attachment" {
-				a.Inline, a.ContentID = true, id
-			}
-			o.Attachments = append(o.Attachments, a)
-		}
-		return nil
-	})
+// Read puts together an original from its parts as the mail server gives them.
+func Read(header []byte, text, html string, attachments []Attachment) (*Original, error) {
+	o, err := ParseHeader(header)
 	if err != nil {
-		return nil, err
-	}
-	if deep {
-		// Files, too, for the composer to list them all: an image of the body is not listed there.
-		for i := range o.Attachments {
-			a := &o.Attachments[i]
-			a.Part, a.Inline, a.ContentID = "", false, ""
+		// A line that is no field, as mbox files put before a message, is left out.
+		if o, err = ParseHeader(fieldsOnly(header)); err != nil {
+			return nil, err
 		}
 	}
+	o.Text, o.HTML, o.Attachments = text, html, attachments
 	if o.Text == "" && o.HTML != "" {
 		o.Text = HTMLToText(o.HTML)
 	}
 	return o, nil
 }
 
-// maxNesting is how many multipart levels Dovecot takes apart, the message's own included (its
-// default limit on nested MIME parts). To Dovecot the multipart at the last level is one part
-// holding all that is inside it, and Parse goes no further either: go-message reads every byte
-// through one reader per level, so 16,000 levels took up to 42 seconds.
-//
-// Dovecot and go-message can take crafted mail apart at different lines, so a part number can
-// name another part than the one Parse read, or one cut short. A copy made by such numbers can
-// lose a file, and saving a draft again deletes the one that has it. Above the last level that
-// is as it was before this limit; for a message that reaches it, no attachment gets a number, and
-// a draft that has one of them is neither saved nor sent.
-const maxNesting = 100
+var headerField = regexp.MustCompile(`^[!-9;-~]+[ \t]*:`)
 
-// lastLevel reports whether a multipart at path is at the last of maxNesting levels.
-func lastLevel(path []int) bool { return len(path) == maxNesting-1 }
-
-// walk is message.Entity.Walk, but for the multipart at the last of maxNesting levels, which
-// fn is given as one part, without the parts inside it.
-func walk(e *message.Entity, fn message.WalkFunc) error {
-	var readers []message.MultipartReader
-	var path []int
-	part := e
-	for {
-		var err error
-		if part == nil {
-			if len(readers) == 0 {
-				return nil
-			}
-			part, err = readers[len(readers)-1].NextPart()
-			if err == io.EOF {
-				readers, path = readers[:len(readers)-1], path[:len(path)-1]
-				continue
-			}
-			if err != nil && !message.IsUnknownEncoding(err) && !message.IsUnknownCharset(err) {
-				return err
-			}
-			path[len(path)-1]++
+// fieldsOnly is header without the lines that are neither a field nor the rest of one.
+func fieldsOnly(header []byte) []byte {
+	var out []byte
+	kept := false
+	for line := range bytes.Lines(header) {
+		if line[0] != ' ' && line[0] != '\t' {
+			kept = headerField.Match(line)
 		}
-		if err := fn(slices.Clone(path), part, err); err != nil {
-			return err
+		if kept {
+			out = append(out, line...)
 		}
-		if !lastLevel(path) {
-			if mr := part.MultipartReader(); mr != nil {
-				readers, path = append(readers, mr), append(path, -1)
-			}
-		}
-		part = nil
 	}
+	return append(out, "\r\n"...)
 }
 
-// ParseHeader reads a message's header alone, as a reply needs it: everything Parse gives but
-// the text and attachments.
+// ParseHeader reads a message's header alone: an Original without text, HTML or attachments.
 func ParseHeader(header []byte) (*Original, error) {
-	h, err := textproto.ReadHeader(bufio.NewReader(bytes.NewReader(header)))
+	fields, err := textproto.ReadHeader(bufio.NewReader(bytes.NewReader(header)))
 	if err != nil {
 		return nil, err
 	}
-	return fromHeader(gomail.Header{Header: message.Header{Header: h}}), nil
-}
-
-func fromHeader(h gomail.Header) *Original {
+	h := gomail.Header{Header: message.Header{Header: fields}}
 	o := &Original{
 		From:    people(h, "From"),
 		ReplyTo: people(h, "Reply-To"),
@@ -176,20 +87,7 @@ func fromHeader(h gomail.Header) *Original {
 	if len(o.References) == 0 && o.InReplyTo != "" {
 		o.References = []string{o.InReplyTo}
 	}
-	return o
-}
-
-// partName is the IMAP part number for a go-message walk path, which counts from 0 where IMAP
-// counts from 1; a message that is not multipart is part 1.
-func partName(path []int) string {
-	if len(path) == 0 {
-		return "1"
-	}
-	parts := make([]string, len(path))
-	for i, n := range path {
-		parts[i] = strconv.Itoa(n + 1)
-	}
-	return strings.Join(parts, ".")
+	return o, nil
 }
 
 func people(h gomail.Header, key string) []Person {
@@ -207,11 +105,7 @@ func people(h gomail.Header, key string) []Person {
 // FromDraft turns a saved draft back into the composer's content. A draft written as plain text
 // comes back without HTML (its HTML part was made from the text); one written as rich text, or
 // in another mail app, keeps its HTML body for the rich-text editor.
-func FromDraft(raw []byte, folder string, uid uint32) (*Draft, error) {
-	o, err := Parse(raw, folder, uid)
-	if err != nil {
-		return nil, err
-	}
+func FromDraft(o *Original, uid uint32) *Draft {
 	d := NewDraft(Person{})
 	d.UID, d.To, d.Cc, d.Bcc, d.Subject, d.Text = uid, o.To, o.Cc, o.Bcc, o.Subject, o.Text
 	d.MessageID, d.InReplyTo, d.References = o.MessageID, o.InReplyTo, o.References
@@ -222,7 +116,36 @@ func FromDraft(raw []byte, folder string, uid uint32) (*Draft, error) {
 	if body := innerBody(o.HTML); body != "" && body != TextToHTML(o.Text) {
 		d.HTML = render.Composed(body)
 	}
-	return d, nil
+	// The composer does not list an image the body shows, and leaves it out once the body does not
+	// show it. Any other file with a Content-ID has to be listed, or it would be lost unseen.
+	shown := imageIDs(d.HTML)
+	for i := range d.Attachments {
+		a := &d.Attachments[i]
+		if a.Inline && !shown[a.ContentID] {
+			a.Inline, a.ContentID = false, ""
+		}
+		delete(shown, a.ContentID) // a second file with the same one is not what the body shows
+	}
+	return d
+}
+
+// imageIDs are the Content-IDs of the images doc shows.
+func imageIDs(doc string) map[string]bool {
+	ids := map[string]bool{}
+	z := nethtml.NewTokenizer(strings.NewReader(doc))
+	for z.Next() != nethtml.ErrorToken {
+		if t := z.Token(); t.DataAtom == atom.Img {
+			for _, a := range t.Attr {
+				if id, ok := strings.CutPrefix(a.Val, "cid:"); ok && a.Key == "src" {
+					ids[id] = true
+					if id, err := url.PathUnescape(id); err == nil {
+						ids[id] = true
+					}
+				}
+			}
+		}
+	}
+	return ids
 }
 
 // innerBody is what is between <body> and </body>, or the whole when there is no body element.

@@ -68,9 +68,8 @@ Upstream master and the latest release, v0.18.2, still have the quadratic line (
 ## Not fixed here
 
 go-message's multipart reader nests in time that grows with the square of the depth: a message
-2,000 parts deep took 0.58 s to read, 8,000 deep 9.6 s. Only webmail's reply, forward and opened
-draft take a message's parts apart, through `compose.Parse`, which goes 100 levels down and no
-further.
+2,000 parts deep took 0.58 s to read, 8,000 deep 9.6 s. Nothing in Postbox takes received mail apart
+with it: the mail server does.
 
 ## Tests
 

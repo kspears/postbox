@@ -22,9 +22,8 @@ const (
 	errTooLate = "too_late"
 	// errSending: the draft is in its undo window; "Undo" is the way back to it.
 	errSending = "sending"
-	// errNestedTooDeep: an attachment comes from a message nested so deep that compose.Parse gave
-	// its parts no number.
-	errNestedTooDeep = "nested_too_deep"
+	// errPartsUnclear: a copy of the message could lose a file (see mail.ErrUnclear).
+	errPartsUnclear = "parts_unclear"
 )
 
 // What a composer opens with.
@@ -73,7 +72,7 @@ func (a *apiHandler) composer(w http.ResponseWriter, r *http.Request, s *session
 	if mode == "new" {
 		view.Draft = compose.NewDraft(people(ids)[0])
 	} else {
-		var raw []byte
+		var src *mail.FetchedOriginal
 		if !a.withMessage(w, r, s, func(c *mail.Conn) error {
 			if mode == "draft" && folder == "" {
 				var err error
@@ -92,11 +91,11 @@ func (a *apiHandler) composer(w http.ResponseWriter, r *http.Request, s *session
 				}
 			}
 			var err error
-			raw, err = c.Raw(folder, uid)
+			src, err = c.FetchOriginal(folder, uid, mode == "draft" || compose.CarriesFiles(mode))
 			return err
 		}, func() error {
 			var err error
-			view.Draft, err = opened(raw, mode, folder, uint32(uid), ids)
+			view.Draft, err = opened(src, mode, folder, uint32(uid), ids)
 			return err
 		}) {
 			return
@@ -108,19 +107,26 @@ func (a *apiHandler) composer(w http.ResponseWriter, r *http.Request, s *session
 
 var errDraftSending = errors.New("the draft is being sent")
 
-// opened is the draft a composer opens with for raw, a saved draft or the message answered.
-func opened(raw []byte, mode, folder string, uid uint32, ids []store.Identity) (*compose.Draft, error) {
-	if mode == "draft" {
-		d, err := compose.FromDraft(raw, folder, uid)
-		if err != nil {
-			return nil, err
-		}
-		d.From = sender(ids, d.From)
-		return d, nil
-	}
-	original, err := compose.Parse(raw, folder, uid)
+// opened is the draft a composer opens with for fetched, a saved draft or the message answered.
+func opened(fetched *mail.FetchedOriginal, mode, folder string, uid uint32, ids []store.Identity) (*compose.Draft, error) {
+	src, err := fetched.Read(mode == "draft")
 	if err != nil {
 		return nil, err
+	}
+	var files []compose.Attachment
+	for _, f := range src.Files {
+		files = append(files, compose.Attachment{
+			Folder: folder, UID: uid, Part: f.Part, Name: f.Name, Type: f.Type, Size: f.Size, Inline: f.Inline, ContentID: f.ContentID,
+		})
+	}
+	original, err := compose.Read(src.Header, src.Text, src.HTML, files)
+	if err != nil {
+		return nil, err
+	}
+	if mode == "draft" {
+		d := compose.FromDraft(original, uid)
+		d.From = sender(ids, d.From)
+		return d, nil
 	}
 	return compose.Respond(original, mode, people(ids)), nil
 }
@@ -145,20 +151,11 @@ func (a *apiHandler) readDraft(w http.ResponseWriter, r *http.Request, s *sessio
 		parsed, err := netmail.ParseAddress(p.Email)
 		ok = ok && err == nil && parsed.Address == p.Email && parsed.Name == ""
 	}
-	deep := false
 	for _, at := range d.Attachments {
-		if at.Data == nil && at.Folder != "" && at.UID != 0 && at.Part == "" {
-			deep = true
-			continue
-		}
 		ok = ok && (at.Data != nil || (at.Folder != "" && at.UID != 0 && validPart(at.Part)))
 	}
 	if !ok {
 		writeError(w, http.StatusBadRequest, errBadRequest)
-		return nil, false
-	}
-	if deep {
-		writeError(w, http.StatusUnprocessableEntity, errNestedTooDeep)
 		return nil, false
 	}
 	return &d, true

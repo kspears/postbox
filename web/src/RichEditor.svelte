@@ -42,18 +42,32 @@
     label: string;
     // Where each image part shows from, by Content-ID.
     images: Map<string, string>;
+    // The body has loaded, showing the images with these Content-IDs.
+    onReady?: (shown: string[]) => void;
     onChange: () => void;
     // Images dropped or pasted into the body; the answer is those accepted, to place inline.
     onImages: (files: File[]) => Promise<{ contentId: string; url: string }[]>;
     // Other files dropped into the body, to attach.
     onFiles: (files: File[]) => void;
   }
-  const { content, label, images, onChange, onImages, onFiles }: Props = $props();
+  const { content, label, images, onReady, onChange, onImages, onFiles }: Props = $props();
 
   let element = $state<HTMLDivElement>();
   let editor = $state<Editor>();
   // Bumped on every change, so the toolbar follows the selection.
   let tick = $state(0);
+
+  /** The Content-ID a cid: address means: it as written, or percent-decoded when only that is
+   * the ID of an image. */
+  function contentId(address: string): string {
+    if (images.has(address)) return address;
+    try {
+      const decoded = decodeURIComponent(address);
+      return images.has(decoded) ? decoded : address;
+    } catch {
+      return address;
+    }
+  }
 
   function forEditor(html: string): string {
     const t = document.createElement('template');
@@ -63,7 +77,7 @@
       if (!src.startsWith('cid:')) continue;
       const id = src.slice(4);
       img.setAttribute('data-cid', id);
-      img.setAttribute('src', images.get(id) ?? '');
+      img.setAttribute('src', images.get(contentId(id)) ?? '');
     }
     return t.innerHTML;
   }
@@ -78,6 +92,16 @@
       img.removeAttribute('data-cid');
     }
     return t.innerHTML;
+  }
+
+  /** The Content-IDs of the images the body shows, or nothing until it has loaded. */
+  export function shownImages(): string[] | undefined {
+    if (!editor) return undefined;
+    const ids: string[] = [];
+    editor.state.doc.descendants((node) => {
+      if (node.attrs.cid) ids.push(contentId(node.attrs.cid));
+    });
+    return ids;
   }
 
   /** Replaces the signature with signature (HTML), or adds it below the person's own words
@@ -154,6 +178,7 @@
       onTransaction: () => tick++,
     }));
     editor = e;
+    untrack(() => onReady?.(shownImages()!));
     return () => e.destroy();
   });
 
