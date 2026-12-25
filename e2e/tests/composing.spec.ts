@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { expectInbox, fetchBySubject, fromIP, openSettings, seedPassword, signIn, structureOf, writeMessage } from '../helpers';
+import { expectInbox, fetchBySubject, fromIP, openSettings, seedPassword, signIn, structureOf, subjectsIn, writeMessage } from '../helpers';
 
 // Milestone 7: rich text, files, identities and signatures, and addresses offered as you type.
 test.use(fromIP('203.0.113.140'));
@@ -33,8 +33,8 @@ async function drop(target: Locator, files: DropFile[]): Promise<void> {
 }
 
 /** A part fetched over IMAP, with its quoted-printable encoding undone. */
-async function partText(account: string, subject: string, part: string): Promise<string> {
-  const raw = await fetchBySubject(account, 'INBOX', subject, `BODY.PEEK[${part}]`);
+async function partText(account: string, subject: string, part: string, folder = 'INBOX'): Promise<string> {
+  const raw = await fetchBySubject(account, folder, subject, `BODY.PEEK[${part}]`);
   return raw.replace(/=\r?\n/g, '').replace(/=([0-9A-F]{2})/g, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)));
 }
 
@@ -86,6 +86,164 @@ test('criterion 22: dropped files attach, dropped images go inline, and too-larg
   // The HTML sits with its image in a related part.
   expect(structure).toContain('"related"');
   expect(await partText('bob@example.test', subject, '1.1.2')).toContain('<img src="cid:');
+});
+
+/** Reopens a saved draft whose body shows dot.png, and returns its composer. */
+async function draftWithImage(page: Page, subject: string): Promise<Locator> {
+  await signIn(page, 'writer@example.test', seedPassword());
+  await expectInbox(page);
+  const composer = await writeMessage(page, 'bob@example.test', subject, 'A picture.');
+  await drop(composer.getByLabel('Message'), [{ name: 'dot.png', type: 'image/png', base64: png }]);
+  await expect(composer.getByLabel('Message').locator('img')).toHaveCount(1);
+  await composer.getByRole('button', { name: 'Close' }).click();
+  await expect(composer).toBeHidden();
+  await page.getByRole('navigation', { name: 'Folders' }).getByRole('button', { name: /^Drafts/ }).click();
+  await page.getByRole('region', { name: 'Conversations' }).getByRole('listitem').filter({ hasText: subject }).getByRole('link').click();
+  const reopened = page.getByRole('region', { name: subject });
+  await expect(reopened.getByLabel('Message').locator('img')).toHaveCount(1);
+  return reopened;
+}
+
+/** Deletes the image from the body and waits until the draft is saved without it. */
+async function deleteImage(composer: Locator, subject: string): Promise<void> {
+  await composer.getByLabel('Message').locator('img').click();
+  await composer.getByLabel('Message').press('Delete');
+  await expect(composer.getByLabel('Message').locator('img')).toHaveCount(0);
+  await expectDraft(subject, (structure) => expect(structure).not.toContain('"png"'));
+}
+
+/** Waits until Drafts holds one copy of the draft, with a structure that passes check. */
+async function expectDraft(subject: string, check: (structure: string) => void): Promise<void> {
+  await expect(async () => {
+    expect((await subjectsIn('writer@example.test', 'Drafts'))?.filter((s) => s === subject)).toHaveLength(1);
+    check(await structureOf('writer@example.test', 'Drafts', subject));
+  }).toPass({ timeout: 15_000 });
+}
+
+/** The content of a part in base64, as another IMAP client fetches it. */
+async function partBase64(account: string, folder: string, subject: string, part: string): Promise<string> {
+  const raw = await fetchBySubject(account, folder, subject, `BODY.PEEK[${part}]`);
+  return /\{\d+\}\r\n([A-Za-z0-9+/=\r\n]*)/.exec(raw)?.[1]?.replace(/\s/g, '') ?? '';
+}
+
+test('an image deleted from the body and brought back with undo is saved and sent', async ({ page }) => {
+  const subject = `Undone ${Date.now()}`;
+  const composer = await draftWithImage(page, subject);
+  const body = composer.getByLabel('Message');
+  // Twice: the second time, the image is in a copy this composer saved.
+  for (let round = 0; round < 2; round++) {
+    await deleteImage(composer, subject);
+    await body.press('ControlOrMeta+z');
+    await expect(body.locator('img')).toHaveCount(1);
+    await expectDraft(subject, (structure) => expect(structure).toMatch(/"image" "png".*"inline"/));
+    expect(await partBase64('writer@example.test', 'Drafts', subject, '1.2')).toBe(png);
+  }
+
+  await composer.getByRole('button', { name: 'Send' }).click();
+  await expect(page.getByRole('status')).toHaveText('Sent.', { timeout: 20_000 });
+  expect(await partText('bob@example.test', subject, '1.1.2')).toContain('<img src="cid:');
+  expect(await partBase64('bob@example.test', 'INBOX', subject, '1.2')).toBe(png);
+});
+
+test('changing to plain text after deleting an image attaches it, and the draft still saves', async ({ page }) => {
+  const subject = `Plain after delete ${Date.now()}`;
+  const composer = await draftWithImage(page, subject);
+  await deleteImage(composer, subject);
+  await composer.getByRole('button', { name: 'Plain text' }).click();
+  const body = composer.getByRole('textbox', { name: 'Message' });
+  await body.fill('Words alone.');
+  await expect(composer.getByText('Draft saved')).toBeVisible({ timeout: 10_000 });
+  await expect(composer.getByRole('list', { name: 'Attachments' })).toContainText('dot.png');
+  await expectDraft(subject, (structure) => expect(structure).toMatch(/"image" "png".*"attachment"/));
+  expect(await partBase64('writer@example.test', 'Drafts', subject, '2')).toBe(png);
+  expect(await fetchBySubject('writer@example.test', 'Drafts', subject, 'BODY.PEEK[1.1]')).toContain('Words alone.');
+});
+
+test('changing to plain text after undoing an image\'s deletion attaches the image', async ({ page }) => {
+  const subject = `Plain after undo ${Date.now()}`;
+  const composer = await draftWithImage(page, subject);
+  await deleteImage(composer, subject);
+  await composer.getByLabel('Message').press('ControlOrMeta+z');
+  await expect(composer.getByLabel('Message').locator('img')).toHaveCount(1);
+  await composer.getByRole('button', { name: 'Plain text' }).click();
+  await expect(composer.getByRole('list', { name: 'Attachments' })).toContainText('dot.png');
+  await expectDraft(subject, (structure) => expect(structure).toMatch(/"image" "png".*"attachment"/));
+  expect(await partBase64('writer@example.test', 'Drafts', subject, '2')).toBe(png);
+});
+
+test('changing to plain text while the draft is being saved keeps its image', async ({ page }) => {
+  const subject = `Plain while saving ${Date.now()}`;
+  const composer = await draftWithImage(page, subject);
+  let release = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  const saving = page.waitForRequest('**/api/drafts');
+  await page.route('**/api/drafts', async (route) => {
+    await held;
+    await route.continue();
+  });
+  await composer.getByLabel('Message').press('End');
+  await page.keyboard.type(' More.');
+  await saving;
+  await composer.getByRole('button', { name: 'Plain text' }).click();
+  await expect(composer.getByRole('list', { name: 'Attachments' })).toContainText('dot.png');
+  release();
+  await expectDraft(subject, (structure) => expect(structure).toMatch(/"image" "png".*"attachment"/));
+  expect(await partBase64('writer@example.test', 'Drafts', subject, '2')).toBe(png);
+});
+
+test('an image that did not load is listed, and stays with the draft until removed there', async ({ page }) => {
+  const subject = `Not loaded ${Date.now()}`;
+  await draftWithImage(page, subject);
+  await page.route('**/api/attachment?**', (route) => route.fulfill({ status: 404, json: { error: 'not_found' } }));
+  await page.reload();
+  await page.getByRole('region', { name: 'Conversations' }).getByRole('listitem').filter({ hasText: subject }).getByRole('link').click();
+  const composer = page.getByRole('region', { name: subject });
+  const body = composer.getByLabel('Message');
+  const files = composer.getByRole('list', { name: 'Attachments' });
+  await expect(body.locator('img')).toHaveCount(1);
+  await expect(files).toContainText('dot.png');
+  // Deleted from the body, it is a file like any other.
+  await body.press('ControlOrMeta+a');
+  await page.keyboard.type('Words alone.');
+  await expect(body.locator('img')).toHaveCount(0);
+  await expectDraft(subject, (structure) => expect(structure).toMatch(/"image" "png".*"attachment"/));
+  await expect(files).toContainText('dot.png');
+  expect(await partBase64('writer@example.test', 'Drafts', subject, '2')).toBe(png);
+
+  await expect(async () => {
+    await body.press('ControlOrMeta+z');
+    await expect(body.locator('img')).toHaveCount(1, { timeout: 100 });
+  }).toPass();
+  await expectDraft(subject, (structure) => expect(structure).toMatch(/"image" "png".*"inline"/));
+  expect(await partText('writer@example.test', subject, '1.1.2', 'Drafts')).toContain('<img src="cid:');
+  expect(await partBase64('writer@example.test', 'Drafts', subject, '1.2')).toBe(png);
+
+  await files.getByRole('button', { name: 'Remove dot.png' }).click();
+  await expectDraft(subject, (structure) => expect(structure).not.toContain('"png"'));
+  expect(await partText('writer@example.test', subject, '1.2', 'Drafts')).not.toContain('cid:');
+});
+
+test('an image deleted before a send that failed late can be brought back and sent', async ({ page, baseURL }) => {
+  const subject = `Failed send ${Date.now()}`;
+  const composer = await draftWithImage(page, subject);
+  const body = composer.getByLabel('Message');
+  await body.locator('img').click();
+  await body.press('Delete');
+  await expect(body.locator('img')).toHaveCount(0);
+  // The server replaces the draft, then fails.
+  await page.route('**/api/send', async (route) => {
+    expect((await route.fetch({ url: `${baseURL}/api/drafts` })).status()).toBe(200);
+    await route.fulfill({ status: 500, json: { error: 'internal' } });
+  }, { times: 1 });
+  await composer.getByRole('button', { name: 'Send' }).click();
+  await expect(page.getByRole('status').filter({ hasText: "Couldn't do that. Try again." })).toBeVisible();
+
+  await body.press('ControlOrMeta+z');
+  await expect(body.locator('img')).toHaveCount(1);
+  // By keyboard: the notice covers the button.
+  await composer.getByRole('button', { name: 'Send' }).press('Enter');
+  await expect(page.getByRole('status').filter({ hasText: 'Sent.' })).toBeVisible({ timeout: 20_000 });
+  expect(await partBase64('bob@example.test', 'INBOX', subject, '1.2')).toBe(png);
 });
 
 test('criterion 23: signatures follow the From identity, and a refused sender keeps the draft', async ({ page }) => {

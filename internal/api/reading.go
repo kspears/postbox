@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"html/template"
 	"mime"
 	"net/http"
@@ -170,7 +171,7 @@ func (a *apiHandler) attachment(w http.ResponseWriter, r *http.Request, s *sessi
 		writeError(w, http.StatusBadRequest, errBadRequest)
 		return
 	}
-	started := false
+	started, cutOff := false, false
 	a.withStream(w, r, s, func(c *mail.Conn) error {
 		err := c.Attachment(folder, uid, part, func(att mail.Attachment) {
 			started = true
@@ -181,11 +182,20 @@ func (a *apiHandler) attachment(w http.ResponseWriter, r *http.Request, s *sessi
 			h.Set("Cache-Control", "private, no-store")
 		}, w)
 		if started && err != nil {
-			// Headers are gone already; the browser sees a cut-off download.
+			// Headers are gone already. A fault in the file's encoding ends the answer where the
+			// file stops being readable; a mail server that failed or went away must not look
+			// like that.
+			var status *imap.Error
+			cutOff = errors.As(err, &status) || c.Noop().Wait() != nil
 			return nil
 		}
 		return err
 	})
+	if cutOff {
+		// Ending the answer as usual would pass the file's start off as all of it, and the
+		// composer would save that.
+		panic(http.ErrAbortHandler)
+	}
 }
 
 func validPart(p string) bool {

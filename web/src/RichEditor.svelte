@@ -82,13 +82,19 @@
     return t.innerHTML;
   }
 
-  /** The body as it is saved and sent: images as cid:<contentId>. */
-  export function html(): string {
+  /** The body as it is saved and sent: images as cid:<contentId>, leaving out those with one of
+   * the Content-IDs in without. */
+  export function html(without: string[] = []): string {
     if (!editor || editor.isEmpty) return '';
     const t = document.createElement('template');
     t.innerHTML = editor.getHTML();
     for (const img of Array.from(t.content.querySelectorAll('img[data-cid]'))) {
-      img.setAttribute('src', `cid:${img.getAttribute('data-cid')}`);
+      const id = img.getAttribute('data-cid')!;
+      if (without.includes(contentId(id))) {
+        img.remove();
+        continue;
+      }
+      img.setAttribute('src', `cid:${id}`);
       img.removeAttribute('data-cid');
     }
     return t.innerHTML;

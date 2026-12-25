@@ -13,7 +13,7 @@
     type Preferences,
   } from './api';
   import { untrack } from 'svelte';
-  import { SvelteMap } from 'svelte/reactivity';
+  import { SvelteMap, SvelteSet } from 'svelte/reactivity';
   import { formatAddresses, parseAddresses } from './addresses';
   import RecipientInput from './RecipientInput.svelte';
   import type RichEditor from './RichEditor.svelte';
@@ -40,7 +40,9 @@
   let cc = $state(formatAddresses(start.cc));
   let bcc = $state(formatAddresses(start.bcc));
   let subject = $state(start.subject);
-  let attachments = $state(start.attachments);
+  // Each file is one object for as long as the composer is open, changed in place, so a save
+  // finds the files it carried again, and contents its images.
+  let attachments = $state(start.attachments.map((a) => ({ ...a })));
   let showCopies = $state(start.cc.length + start.bcc.length > 0);
   let fromId = $state((identities.find((i) => i.email.toLowerCase() === start.from.email.toLowerCase()) ?? identities[0])?.id);
   const identity = (idNumber: number | undefined): Identity | undefined => identities.find((i) => i.id === idNumber);
@@ -70,16 +72,28 @@
 
   // Where each inline image shows from, by Content-ID; images added here are local files.
   const images = new SvelteMap<string, string>();
+  // What those images hold, by file, as two may share a Content-ID.
+  const contents = new WeakMap<DraftAttachment, Blob>();
+  // Images that did not load. The body shows them empty and nothing here could bring them back,
+  // so they are listed with the files, and only taking them off that list removes them.
+  const unloaded = new SvelteSet<DraftAttachment>();
+  // The Content-IDs of those taken off: the body may still have the empty image, or undo bring
+  // it back.
+  const gone: string[] = [];
   // Images already in a reopened draft are fetched before the editor shows them.
   const imagesReady = Promise.all(
-    start.attachments
+    untrack(() => attachments)
       .filter((a) => a.inline && a.contentId && a.folder && a.uid && a.part)
       .map(async (a) => {
         try {
           const response = await fetch(partURL(a.folder!, a.uid!, a.part!), { credentials: 'same-origin' });
-          if (response.ok) images.set(a.contentId!, URL.createObjectURL(new Blob([await response.blob()], { type: bitmapType(a.type) })));
+          if (!response.ok) throw new Error(String(response.status));
+          const content = new Blob([await response.blob()], { type: bitmapType(a.type) });
+          contents.set(a, content);
+          images.set(a.contentId!, URL.createObjectURL(content));
         } catch {
-          // The image shows empty; it is still sent.
+          unloaded.add(a);
+          if (!images.has(a.contentId!)) images.set(a.contentId!, '');
         }
       }),
   );
@@ -99,7 +113,9 @@
   let dragging = $state(false);
   let picker = $state<HTMLInputElement>();
 
-  function current(): Draft | null {
+  /** The message as it is now, which later changes do not touch, and the files it carries: what
+   * draft.attachments are copies of, in the same order. */
+  function current(): { draft: Draft; files: DraftAttachment[] } | null {
     const people: Person[][] = [];
     for (const field of [to, cc, bcc]) {
       const l = parseAddresses(field);
@@ -112,12 +128,13 @@
     problem = '';
     const [t = [], c = [], b = []] = people;
     // Until the editor has loaded, the body is still what it started as.
-    const html = mode === 'rich' ? (editor ? editor.html() : richStart) : '';
-    // Images taken out of the body are not sent.
+    const html = mode === 'rich' ? (editor ? editor.html(gone) : richStart) : '';
+    // Images taken out of the body are not sent; one that did not load goes as a file.
     const shown = mode === 'rich' ? editor?.shownImages() : undefined;
-    const kept = attachments.filter((a) => !(shown && a.inline && a.contentId && !shown.includes(a.contentId)));
+    const removed = (a: DraftAttachment) => !!(shown && a.inline && a.contentId && !shown.includes(a.contentId));
+    const files = attachments.filter((a) => !removed(a) || unloaded.has(a));
     const from = identity(fromId);
-    return {
+    const draft: Draft = {
       ...start,
       uid,
       messageId,
@@ -128,8 +145,9 @@
       subject,
       text: mode === 'plain' ? text : '',
       html,
-      attachments: kept,
+      attachments: files.map((a) => ({ ...a, inline: a.inline && !removed(a) })),
     };
+    return { draft, files };
   }
 
   // Saves the draft a little after typing stops, and whenever asked. One save at a time; a change
@@ -146,16 +164,31 @@
     if (!busy) timer = setTimeout(() => void persist(), 2000);
   }
 
+  /** Holds the images that a message with these files leaves out: taken out of the body, they are
+   * only in the copy on the server it replaces, and undo or "Plain text" can bring them back.
+   * Reports whether it could. */
+  async function holdRemoved(files: DraftAttachment[]): Promise<boolean> {
+    try {
+      for (const a of attachments) {
+        const content = contents.get(a);
+        if (content && a.data === undefined && !files.includes(a)) a.data = await read(content);
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   // Saves what changed, if anything, and reports whether the draft on the server is now current.
   function persist(): Promise<boolean> {
     clearTimeout(timer);
     const result = running.then(async () => {
       if (!dirty) return true;
-      const draft = current();
-      if (!draft) return false;
+      const now = current();
+      if (!now) return false;
       dirty = false;
       saving = true;
-      const result = await saveDraft(draft);
+      const result = (await holdRemoved(now.files)) ? await saveDraft(now.draft) : ({ ok: false, error: 'internal' } as const);
       saving = false;
       if (!result.ok) {
         dirty = true;
@@ -166,10 +199,9 @@
       messageId = result.value.messageId;
       // The attachments now live in the new copy; the one they pointed into is gone. Any added
       // or removed meanwhile keep their place.
-      const now = result.value.attachments;
-      attachments = attachments.map((a) => {
-        const i = draft.attachments.indexOf(a);
-        return i >= 0 ? (now[i] ?? a) : a;
+      result.value.attachments.forEach(({ folder, uid, part, size }, i) => {
+        const a = now.files[i];
+        if (a) Object.assign(a, { folder, uid, part, size, data: undefined });
       });
       saved = true;
       return true;
@@ -216,14 +248,16 @@
     busy = true;
     // A save in flight changes where the draft is; send from there.
     await running;
-    const draft = current();
-    if (!draft || draft.to.length + draft.cc.length + draft.bcc.length === 0) {
-      if (draft) problem = strings.compose.noRecipients;
+    const now = current();
+    if (!now || now.draft.to.length + now.draft.cc.length + now.draft.bcc.length === 0) {
+      if (now) problem = strings.compose.noRecipients;
       busy = false;
       return;
     }
     dirty = false;
-    const result = await send(draft);
+    const result = await send(now.draft);
+    // It may have replaced the draft and failed after that.
+    if (!result.ok) await holdRemoved(now.files);
     busy = false;
     if (!result.ok) {
       changed();
@@ -262,7 +296,7 @@
 
   // A file the body does not show once it has loaded is listed: it was not taken out by the person.
   function listHidden(shown: string[]): void {
-    attachments = attachments.map((a) => (a.inline && !(a.contentId && shown.includes(a.contentId)) ? { ...a, inline: false } : a));
+    for (const a of attachments) if (a.inline && !(a.contentId && shown.includes(a.contentId))) a.inline = false;
   }
 
   function switchMode(): void {
@@ -270,7 +304,7 @@
       // Until the editor has loaded, the body is still what it started as.
       text = htmlToText(editor ? editor.html() : richStart);
       // Plain text cannot show images; they stay with the message as attachments.
-      attachments = attachments.map((a) => (a.inline ? { ...a, inline: false } : a));
+      for (const a of attachments) if (a.inline) a.inline = false;
       mode = 'plain';
     } else {
       richStart = textToHtml(text);
@@ -281,13 +315,19 @@
 
   // --- files ---
 
+  function removeFile(file: DraftAttachment): void {
+    attachments = attachments.filter((a) => a !== file);
+    if (unloaded.has(file) && !attachments.some((a) => a.contentId === file.contentId)) gone.push(file.contentId!);
+    changed();
+  }
+
   // About how large the message will be once sent: attachments grow by a third in base64.
   function encodedSize(): number {
     const files = attachments.reduce((sum, a) => sum + a.size, 0);
     return Math.ceil((files * 4) / 3) + text.length + (editor?.html().length ?? 0);
   }
 
-  function read(file: File): Promise<string> {
+  function read(file: Blob): Promise<string> {
     return new Promise((resolve, reject) => {
       const r = new FileReader();
       r.onload = () => resolve(String(r.result).replace(/^data:[^,]*,/, ''));
@@ -306,13 +346,16 @@
         refused = strings.compose.tooLarge(fileSize(view.sizeLimit));
         continue;
       }
+      let content: Blob;
       let data: string;
       try {
-        data = await read(file);
+        // An image may be needed again after the file itself has changed or gone.
+        content = inline ? new Blob([await file.arrayBuffer()]) : file;
+        data = await read(content);
       } catch {
         continue;
       }
-      const a: DraftAttachment = { name: file.name || 'image', type: file.type || 'application/octet-stream', size: file.size, data };
+      const a: DraftAttachment = { name: file.name || 'image', type: file.type || 'application/octet-stream', size: file.size };
       if (inline) {
         a.inline = true;
         a.contentId = `${crypto.randomUUID()}@postbox`;
@@ -321,6 +364,10 @@
         placed.push({ contentId: a.contentId, url });
       }
       attachments = [...attachments, a];
+      const added = attachments[attachments.length - 1]!;
+      // Set on the state, not on a, which would keep it after the save has cleared it.
+      added.data = data;
+      if (inline) contents.set(added, content);
       changed();
     }
     return placed;
@@ -343,7 +390,7 @@
   }
 
   // Images in the body show there; the list holds the rest.
-  const shown = $derived(attachments.filter((a) => !(mode === 'rich' && a.inline)));
+  const shown = $derived(attachments.filter((a) => !(mode === 'rich' && a.inline) || unloaded.has(a)));
 </script>
 
 <section
@@ -428,7 +475,7 @@
 
     {#if shown.length > 0}
       <ul class="attachments" aria-label={strings.reading.attachments}>
-        {#each shown as a, i (a.contentId ?? a.part ?? `${i} ${a.name}`)}
+        {#each shown as a (a)}
           <li>
             <span>{a.name}</span>
             <span class="size">{fileSize(a.size)}</span>
@@ -436,10 +483,7 @@
               type="button"
               class="icon"
               aria-label={strings.compose.removeAttachment(a.name)}
-              onclick={() => {
-                attachments = attachments.filter((x) => x !== a);
-                changed();
-              }}>×</button
+              onclick={() => removeFile(a)}>×</button
             >
           </li>
         {/each}
