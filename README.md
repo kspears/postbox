@@ -245,10 +245,11 @@ off screen, opacity nested to under 0.1 or set with `calc()`, inside a closed `<
 Postbox's reader shows collapsed, or by a style rule past the first 512 KiB of the body, which
 Claude reads as cut while webmail reads 4 MiB. Text that Postbox's reader shows but other mail
 clients hide, such as text after a self-closed `<template/>`, is sent as the reader shows it. A
-`head` left open
-hides what follows in Postbox's reader, and Claude reads the same. The untrusted-content wrapper, not this filter, is what keeps such text from being
-taken as instructions. A conversation's `snippet` is the one Postbox shows in its list, which can include text
-the message hides. Codes, card and account numbers, SSNs and link tokens are masked before text leaves the
+`head` left open hides what follows in Postbox's reader, and Claude reads the same. The
+untrusted-content wrapper, not this filter, is what keeps such text from being taken as
+instructions. A conversation's `snippet` is the one Postbox shows in its list, which can include
+text the message hides. Codes, card and account numbers, SSNs and link tokens are masked before text
+leaves the
 server, best effort: long digit runs with no separator, digits glued to letters, links glued to
 the word before them, codes written digit by digit and full-width digits get through (see the
 spec). The server reads at most 512 KiB of a message's body; Claude reads a longer

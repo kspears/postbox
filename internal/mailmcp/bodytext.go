@@ -68,9 +68,10 @@ type reading struct {
 // conversion helper (see convert), whose memory limit bounds the tree it builds.
 //
 // The rewrite can change what the body's style means, as a style element moves or its text is
-// escaped, and how its tags nest. The first reading is of the body as rewritten. If webmail, which
-// renders it as sent, hides more, or a link of which nothing is seen has its address in the first,
-// a second reading leaves that out too (see compose.DropUnseen and VisibleText), and shows no word more often than the first (see keepShown).
+// escaped, and how its tags nest. The first reading is of the body as rewritten. A second is made
+// when webmail, which renders the body as sent, hides more (see compose.DropUnseen), or when the
+// first has the address of a link no part of which is seen. It leaves that out too, and shows no
+// word more often than the first (see keepShown).
 //
 // ok is false when the hidden attributes could not be rewritten, or the style sheet was cut for
 // its length (render.MaxStyleSheet): the body is then not read at all, because its hidden text
@@ -122,11 +123,12 @@ func readings(source string, html bool) (rs []reading, ok bool) {
 	if doc != source {
 		seen, seenCut = compose.DropUnseen(source, unhide, res.CSS, sent)
 	}
-	switch {
-	case seen != source || sent != res.CSS:
-		visible, dropCut = compose.DropHidden(seen, res.CSS, sent)
-	case !unseen:
+	more := seen != source || sent != res.CSS
+	if !more && !unseen {
 		return []reading{first}, true
+	}
+	if more {
+		visible, dropCut = compose.DropHidden(seen, res.CSS, sent)
 	}
 	text, again, ok := read(visible, sent)
 	if !ok {
@@ -136,8 +138,13 @@ func readings(source string, html bool) (rs []reading, ok bool) {
 	if text == raw && cut == first.cut {
 		return []reading{first}, true // webmail hides nothing more
 	}
-	// A space, so that what stood before and after a gap does not become one word.
-	text = closeGaps(strings.ReplaceAll(text, compose.Dropped, compose.Dropped+" "))
+	// A space, so that what stood before and after a gap the first does not have does not become
+	// one word.
+	const parted = compose.Dropped + " "
+	if more {
+		text = strings.ReplaceAll(text, compose.Dropped, parted)
+	}
+	text = closeGaps(strings.ReplaceAll(text, compose.Gap, parted))
 	return []reading{first, {text: text, cut: cut}}, true
 }
 
@@ -155,8 +162,9 @@ func keepShown(s, first string) string {
 	})
 }
 
-// word is a link's address, which can stand against the word after it, or any other word.
-var word = regexp.MustCompile(`<[^\s\p{Z}>]+>|[^\s\p{Z}]+`)
+// word is a link's address, which can stand against the word after it and have a mask with a space
+// in it, or any other word.
+var word = regexp.MustCompile(`<(?:\[\w+ ••\d+\]|[^\s\p{Z}>])+>|[^\s\p{Z}]+`)
 
 var goneLine = regexp.MustCompile(`(?m)^[ \t]*` + compose.Dropped + `[ \t` + compose.Dropped + `]*(?:\n|\z)`)
 

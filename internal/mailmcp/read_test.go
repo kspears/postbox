@@ -265,6 +265,54 @@ func TestHiddenLinkAddressKeepsMasks(t *testing.T) {
 	}
 }
 
+// The words around an address that is left out, or beside one, stay.
+func TestHiddenLinkAddressKeepsWords(t *testing.T) {
+	for doc, want := range map[string]string{
+		`<a href="https://x.test/"></a>Important update`:                                       "Important update",
+		`<a href="https://x.test/123456789"></a>Important update`:                              "Important update",
+		`<p>Please <a href="mailto:">email</a>.</p><a href="https://x.test/"></a>`:             "Please email.",
+		`<p>Go<a href="https://x.test/a">on</a>, now</p><a href="https://x.test/b">&nbsp;</a>`: "Goon <https://x.test/a>, now",
+		`<p>Name<label hidden>x</label>, please</p><a href="https://x.test/"></a>`:             "Name, please",
+	} {
+		if r := (job{Source: doc, HTML: true, Redact: true}).run(); r.Text != want {
+			t.Errorf("%s: %+v", doc, r)
+		}
+	}
+}
+
+// Raw text and CDATA after an svg cannot be taken out by themselves: a body where they show other
+// words or addresses once rewritten is not read.
+func TestHiddenRewriteFixedText(t *testing.T) {
+	var fonts strings.Builder
+	for i := range 400 {
+		fmt.Fprintf(&fonts, "<font size=%d>", i)
+	}
+	for _, doc := range []string{
+		// Past the work budget, what the text shows is not known.
+		`<p hidden>z</p><svg></svg><p>SECRET ]]></p>` + fonts.String() + strings.Repeat("<p>x</p>", 3000),
+		`<svg></svg><div hidden>SEC RET ]]></div><svg><p>SECRET ]]></p></svg>`,
+		`<p hidden>z</p><svg><style><p><a href="https://x.test/SECRET"><img src="cid:a"></a></p></style></svg>`,
+	} {
+		if r := (job{Source: doc, HTML: true}).run(); !r.Cut || r.Text != "" {
+			t.Errorf("%.200s: cut %v, %.200q", doc, r.Cut, r.Text)
+		}
+	}
+	// Webmail, which does not hide by the attribute, showing more of it is no reason.
+	r := job{Source: `<p>Hello</p><svg></svg><p hidden>a ]]> b</p><p>c ]]> d</p>`, HTML: true}.run()
+	if r.Cut || r.Text != "Hello\nc ]]> d" {
+		t.Errorf("%+v", r)
+	}
+}
+
+// Rows with no end tags nest in webmail's rendering up to its work budget: what is past it is not
+// read, and the body is marked.
+func TestHiddenRewritePastBudget(t *testing.T) {
+	doc := `<p hidden>z</p><p>Hello</p><table>` + strings.Repeat("<tr><td>r", 5000) + `</table><p>END</p>`
+	if r := (job{Source: doc, HTML: true}).run(); !r.Cut || !strings.HasPrefix(r.Text, "Hello") || strings.Contains(r.Text, "END") {
+		t.Errorf("cut %v: %.100q", r.Cut, r.Text)
+	}
+}
+
 // The address of a link is read only if something of the link shows.
 func TestHiddenLinkAddress(t *testing.T) {
 	const link = `<a href="https://x.test/SECRET">x</a>`
@@ -275,6 +323,8 @@ func TestHiddenLinkAddress(t *testing.T) {
 		`<a href="https://x.test/SECRET"><b hidden>x</b></a>`:                                  false,
 		`<div style="font-size:0"><a href="https://x.test/SECRET"><img src="cid:a"></a></div>`: true,
 		link: true,
+		`<a href="https://x.test/SECRET"><label hidden>x</label></a>`: false,
+		`<a href="https://x.test/SECRET">&zwnj;&nbsp;</a>`:            false,
 	} {
 		if got, _, _, ok := bodyText("<p>Hello</p>"+doc, true); !ok || !strings.Contains(got, "Hello") || strings.Contains(got, "SECRET") != want {
 			t.Errorf("%s: %q", doc, got)

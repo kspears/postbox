@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/tdewolff/parse/v2"
 	"github.com/tdewolff/parse/v2/css"
@@ -21,7 +22,7 @@ import (
 // font size or an opacity under 0.1, by its style attribute or by a rule in sheet whose
 // selector is a plain tag, class or id. html and sheet are render.HTML's output, so both are already filtered. Text hidden by
 // a more complex selector is kept. Given more sheets, it leaves out what any one of them hides,
-// with a Dropped in place of each thing that only a sheet in more hides.
+// with a Gap in place of each thing that only a sheet in more hides.
 //
 // The cascade is applied simply: rules in order of specificity, then of appearance, then the
 // style attribute, !important after the rest; visibility and font size are inherited, display
@@ -169,7 +170,15 @@ func DropUnseen(doc string, rewrite func(string) (string, bool), sheet, sent str
 		return "", true
 	}
 	read, rest, readCut, err := shownMarks(marked, sheet, mark, n)
-	if err != nil || rest != "" && rest != webRest || readCut && fixed {
+	if err != nil || readCut && fixed {
+		return "", true
+	}
+	for _, w := range webRest {
+		if len(rest) > 0 && rest[0] == w {
+			rest = rest[1:]
+		}
+	}
+	if len(rest) > 0 { // words webmail does not show, or not in this order
 		return "", true
 	}
 	dropped := false
@@ -226,21 +235,20 @@ func replaceShown(doc string, with func(i int) (string, bool)) (out string, n in
 }
 
 // shownMarks reports which of n marks show in render.HTML's rendering of doc, styled by sheet, and
-// what other text shows, without white space.
-func shownMarks(doc, sheet, mark string, n int) (shown []bool, rest string, cut bool, err error) {
+// the words of the other text, and the other addresses, that do.
+func shownMarks(doc, sheet, mark string, n int) (shown []bool, rest []string, cut bool, err error) {
 	root, cut, err := parseBudgeted(render.HTML(doc, render.Options{}).HTML)
 	if err != nil {
-		return nil, "", cut, err
+		return nil, nil, cut, err
 	}
 	p := pruners(sheet, nil)[0]
 	p.gaps = true // which takes the addresses of unseen links out
 	p.prune(root, false, false, false)
 	shown = make([]bool, n)
-	var b strings.Builder
 	for n := range root.Descendants() {
 		s := attr(n, "href")
 		if n.Type == nethtml.TextNode {
-			s = strings.ReplaceAll(n.Data, Dropped, "")
+			s = strings.ReplaceAll(n.Data, Gap, "")
 		}
 		for i, m := range strings.Split(s, mark) {
 			if i > 0 {
@@ -251,11 +259,14 @@ func shownMarks(doc, sheet, mark string, n int) (shown []bool, rest string, cut 
 				}
 			}
 			if n.Type == nethtml.TextNode {
-				b.WriteString(strings.Join(strings.Fields(m), ""))
+				rest = append(rest, strings.Fields(m)...)
 			}
 		}
+		if n.Type == nethtml.ElementNode && s != "" && !strings.Contains(s, mark) {
+			rest = append(rest, "<"+s+">")
+		}
 	}
-	return shown, b.String(), cut, nil
+	return shown, rest, cut, nil
 }
 
 // cannotEdit reports a token after an <svg> or <math> that an edit could change the tree of: there
@@ -314,8 +325,19 @@ var markup = regexp.MustCompile(`<[a-zA-Z/!?]`)
 // Dropped stands for a text that was taken out (see DropHidden and VisibleText): a code point no text uses.
 const Dropped = "\uFDD0"
 
-// noAddress stands for a link address that was taken out: one the sanitiser keeps, with its link.
+// Gap is a Dropped that VisibleText itself leaves, for what only its further sheets hide and for
+// the address of a link no part of which is seen.
+const Gap = "\uFDD1"
+
+// noAddress stands for a link address that was taken out: one the sanitiser keeps, with its link,
+// and treeToText leaves out.
 const noAddress = "mailto:"
+
+// seen reports a character a person can see: no space, format character such as a zero-width
+// joiner, or placeholder for what was taken out.
+func seen(r rune) bool {
+	return !unicode.IsSpace(r) && !unicode.In(r, unicode.Cc, unicode.Cf) && !strings.ContainsRune(Dropped+Gap, r)
+}
 
 func dropHref(n *nethtml.Node) {
 	n.Attr = slices.DeleteFunc(n.Attr, func(a nethtml.Attribute) bool { return a.Key == "href" })
@@ -620,7 +642,7 @@ type pruner struct {
 	// or font size it inherits from an element render.HTML removes. It is how the address of a
 	// link render.HTML keeps starts (see DropHidden).
 	links string
-	// gaps leaves a Dropped in place of each thing removed, and removes the address of every link
+	// gaps leaves a Gap in place of each thing removed, and removes the address of every link
 	// no part of which is seen; without it, unseen reports that there is such an address.
 	gaps, unseen bool
 	seen         map[styleKey][nProps]effect
@@ -638,7 +660,7 @@ func pruners(sheet string, more []string) []*pruner {
 // remove takes c out of n.
 func (p *pruner) remove(n, c *nethtml.Node) {
 	if p.gaps {
-		n.InsertBefore(&nethtml.Node{Type: nethtml.TextNode, Data: Dropped}, c)
+		n.InsertBefore(&nethtml.Node{Type: nethtml.TextNode, Data: Gap}, c)
 	}
 	n.RemoveChild(c)
 }
@@ -664,7 +686,7 @@ func (p *pruner) prune(n *nethtml.Node, hidden, zero, removed bool) (shows bool)
 				p.remove(n, c)
 				break
 			}
-			shows = shows || strings.TrimSpace(c.Data) != ""
+			shows = shows || strings.ContainsFunc(c.Data, seen)
 		case nethtml.ElementNode, nethtml.DocumentNode:
 			st := p.style(c)
 			// rp is hidden by a browser's own style sheet. Of the other elements that sheet
@@ -689,15 +711,14 @@ func (p *pruner) prune(n *nethtml.Node, hidden, zero, removed bool) (shows bool)
 				// Nothing of the link is seen, so neither is its address.
 				dropHref(c)
 			}
-			// treeToText writes no mailto: address.
-			if href := attr(c, "href"); c.Data == "a" && href != "" && (!inside || href == noAddress) {
-				written := !strings.HasPrefix(href, "mailto:")
+			if href := attr(c, "href"); c.Data == "a" && href != "" && !inside {
+				written := !strings.HasPrefix(href, "mailto:") // by treeToText
 				p.unseen = p.unseen || written && !p.gaps
 				if p.gaps {
 					dropHref(c)
 				}
-				if p.gaps && (written || href == noAddress) {
-					n.InsertBefore(&nethtml.Node{Type: nethtml.TextNode, Data: Dropped}, next)
+				if p.gaps && written {
+					n.InsertBefore(&nethtml.Node{Type: nethtml.TextNode, Data: Gap}, next)
 				}
 			}
 			shows = shows || inside
