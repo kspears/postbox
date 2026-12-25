@@ -185,6 +185,7 @@ export const strings = {
     forwardUnclear: "This message can't be forwarded: parts of it can't be read reliably.",
     tooManyFiles: 'This message has too many files to be saved or sent. Remove some of them.',
     unsaved: 'This draft has not been saved. Fix the problem above, or use Discard.',
+    checking: "Can't reach Postbox. Checking whether this message was sent…",
     sending: 'Sending…',
     sent: 'Sent.',
     sentNoCopy: 'Sent, but a copy could not be saved to Sent.',

@@ -1,9 +1,11 @@
 <script lang="ts">
   import {
     discardDraft,
+    findDraft,
     partURL,
     saveDraft,
     send,
+    sendStatus,
     type ComposerView,
     type Draft,
     type DraftAttachment,
@@ -11,6 +13,7 @@
     type Identity,
     type Person,
     type Preferences,
+    type SavedDraft,
   } from './api';
   import { untrack } from 'svelte';
   import { SvelteMap, SvelteSet } from 'svelte/reactivity';
@@ -48,7 +51,6 @@
   const identity = (idNumber: number | undefined): Identity | undefined => identities.find((i) => i.id === idNumber);
   // Where the draft is now; each save replaces the previous copy.
   let uid = $state(start.uid);
-  let messageId = start.messageId;
 
   // A reopened draft keeps its mode and has its signature already; a new message, reply or
   // forward starts in the chosen mode with the sender's signature.
@@ -109,13 +111,22 @@
   let refused = $state('');
   let saving = $state(false);
   let saved = $state(false);
+  // While a message is being sent, or it is not known whether it was, it cannot be changed: it
+  // may be on its way as it is.
   let busy = $state(false);
+  let checking = $state(false);
   let dragging = $state(false);
   let picker = $state<HTMLInputElement>();
 
-  /** The message as it is now, which later changes do not touch, and the files it carries: what
+  /** A message, which later changes do not touch, and the files it carries: what
    * draft.attachments are copies of, in the same order. */
-  function current(): { draft: Draft; files: DraftAttachment[] } | null {
+  interface Snapshot {
+    draft: Draft;
+    files: DraftAttachment[];
+  }
+
+  /** The message as it is now. */
+  function current(): Snapshot | null {
     const people: Person[][] = [];
     for (const field of [to, cc, bcc]) {
       const l = parseAddresses(field);
@@ -137,7 +148,6 @@
     const draft: Draft = {
       ...start,
       uid,
-      messageId,
       from: from ? { name: from.name, email: from.email } : start.from,
       to: t,
       cc: c,
@@ -179,36 +189,63 @@
     }
   }
 
+  // The save or send that failed last, until it is known whether it stored the draft: it may have
+  // failed after that, or only its answer was lost.
+  let unsettled: (Snapshot & { save: string }) | undefined;
+
+  /** The draft is in a new copy, and so are its files; the one they pointed into is gone. Any
+   * added or removed meanwhile keep their place. */
+  function moved(to: SavedDraft, files: DraftAttachment[]): void {
+    uid = to.uid;
+    to.attachments.forEach(({ folder, uid, part, size }, i) => {
+      const a = files[i];
+      if (a) Object.assign(a, { folder, uid, part, size, data: undefined });
+    });
+  }
+
+  /** Finds out where the draft is, if a save or send left that open, and reports whether it is
+   * known. */
+  async function settle(): Promise<boolean> {
+    if (!unsettled) return true;
+    const found = await findDraft(unsettled.draft, unsettled.save);
+    if (!found.ok) {
+      onError(found.error);
+      return false;
+    }
+    if (found.value.uid) moved(found.value, unsettled.files);
+    unsettled = undefined;
+    return true;
+  }
+
   // Saves what changed, if anything, and reports whether the draft on the server is now current.
   function persist(): Promise<boolean> {
     clearTimeout(timer);
     const result = running.then(async () => {
       if (!dirty) return true;
+      if (!(await settle())) return false;
       const now = current();
       if (!now) return false;
       dirty = false;
       saving = true;
-      const result = (await holdRemoved(now.files)) ? await saveDraft(now.draft) : ({ ok: false, error: 'internal' } as const);
+      const save = crypto.randomUUID();
+      const held = await holdRemoved(now.files);
+      const result = held ? await saveDraft(now.draft, save) : ({ ok: false, error: 'internal' } as const);
       saving = false;
       if (!result.ok) {
         dirty = true;
+        if (held) unsettled = { ...now, save };
         onError(result.error);
         return false;
       }
-      uid = result.value.uid;
-      messageId = result.value.messageId;
-      // The attachments now live in the new copy; the one they pointed into is gone. Any added
-      // or removed meanwhile keep their place.
-      result.value.attachments.forEach(({ folder, uid, part, size }, i) => {
-        const a = now.files[i];
-        if (a) Object.assign(a, { folder, uid, part, size, data: undefined });
-      });
+      moved(result.value, now.files);
       saved = true;
       return true;
     });
     running = result.then(() => undefined);
     return result;
   }
+
+  let closed = false;
 
   // Leaving the page with unsaved changes asks first; closing the composer some other way (a new
   // one opening in its place) saves them.
@@ -220,6 +257,7 @@
     return () => {
       removeEventListener('beforeunload', warn);
       clearTimeout(timer);
+      closed = true;
       if (dirty && !busy) void persist();
     };
   });
@@ -238,8 +276,22 @@
     dirty = false;
     await running;
     dirty = false; // a save that failed meanwhile is not to be tried again
+    await settle(); // but the copy it stored is to go
     if (uid) await discardDraft(uid);
     onClose();
+  }
+
+  /** Whether the message sent under save is on its way, though the request failed. Asks until
+   * Postbox answers. */
+  async function wasSent(save: string): Promise<boolean> {
+    for (;;) {
+      const status = await sendStatus(save);
+      if (status.ok) return true;
+      // Signed out, the person has to start from Drafts.
+      if (['not_found', 'signed_out', 'password_changed'].includes(status.error)) return false;
+      checking = true;
+      await new Promise((resolve) => setTimeout(resolve, 2000));
+    }
   }
 
   async function submit(event: SubmitEvent): Promise<void> {
@@ -248,6 +300,10 @@
     busy = true;
     // A save in flight changes where the draft is; send from there.
     await running;
+    if (!(await settle())) {
+      busy = false;
+      return;
+    }
     const now = current();
     if (!now || now.draft.to.length + now.draft.cc.length + now.draft.bcc.length === 0) {
       if (now) problem = strings.compose.noRecipients;
@@ -255,18 +311,26 @@
       return;
     }
     dirty = false;
-    const result = await send(now.draft);
-    // It may have replaced the draft and failed after that.
-    if (!result.ok) await holdRemoved(now.files);
-    busy = false;
+    const save = crypto.randomUUID();
+    const result = await send(now.draft, save);
     if (!result.ok) {
-      changed();
-      onError(result.error);
-      return;
+      dirty = true;
+      // It may have replaced the draft and failed after that.
+      await holdRemoved(now.files);
+      unsettled = { ...now, save };
+      const sent = await wasSent(save);
+      busy = false;
+      checking = false;
+      if (!sent) {
+        // Another composer may have taken this one's place meanwhile.
+        if (closed) void persist();
+        else changed();
+        onError(result.error);
+        return;
+      }
     }
-    // Sent: anything typed since is not saved over the draft the outbox is about to send.
     dirty = false;
-    onSent(result.value.id);
+    if (result.ok || !closed) onSent(save);
   }
 
   // Changing From swaps the signature for the new identity's.
@@ -340,6 +404,7 @@
    * ones are images for the body; the answer says where each accepted one shows from. */
   async function attach(files: File[], inline = false): Promise<{ contentId: string; url: string }[]> {
     const placed: { contentId: string; url: string }[] = [];
+    if (busy) return placed;
     refused = '';
     for (const file of files) {
       if (view.sizeLimit > 0 && encodedSize() + Math.ceil((file.size * 4) / 3) > view.sizeLimit) {
@@ -406,7 +471,7 @@
   <header>
     <h2>{subject || strings.compose.newMessage}</h2>
     <span class="state" aria-live="polite">{saving ? strings.compose.saving : saved ? strings.compose.saved : ''}</span>
-    <button type="button" class="icon" aria-label={strings.compose.close} onclick={close}>×</button>
+    <button type="button" class="icon" aria-label={strings.compose.close} disabled={busy} onclick={close}>×</button>
   </header>
 
   <form onsubmit={submit} oninput={changed}>
@@ -419,6 +484,7 @@
         <select
           id="{id}-from"
           value={fromId}
+          disabled={busy}
           onchange={(event) => {
             const previous = fromId;
             fromId = Number(event.currentTarget.value);
@@ -435,7 +501,7 @@
     </div>
     <div class="field">
       <label class="label" for="{id}-to">{strings.compose.to}</label>
-      <RecipientInput id="{id}-to" bind:value={to} />
+      <RecipientInput id="{id}-to" bind:value={to} readonly={busy} />
       {#if !showCopies}
         <button type="button" class="link" onclick={() => (showCopies = true)}>{strings.compose.showCcBcc}</button>
       {/if}
@@ -443,16 +509,16 @@
     {#if showCopies}
       <div class="field">
         <label class="label" for="{id}-cc">{strings.compose.cc}</label>
-        <RecipientInput id="{id}-cc" bind:value={cc} />
+        <RecipientInput id="{id}-cc" bind:value={cc} readonly={busy} />
       </div>
       <div class="field">
         <label class="label" for="{id}-bcc">{strings.compose.bcc}</label>
-        <RecipientInput id="{id}-bcc" bind:value={bcc} />
+        <RecipientInput id="{id}-bcc" bind:value={bcc} readonly={busy} />
       </div>
     {/if}
     <div class="field">
       <label class="label" for="{id}-subject">{strings.compose.subject}</label>
-      <input id="{id}-subject" bind:value={subject} />
+      <input id="{id}-subject" bind:value={subject} readonly={busy} />
     </div>
     {#if mode === 'rich'}
       {#await richReady then Editor}
@@ -461,6 +527,7 @@
             bind:this={editor}
             content={richStart}
             label={strings.compose.body}
+            readonly={busy}
             {images}
             onReady={listHidden}
             onChange={changed}
@@ -470,7 +537,7 @@
         {/key}
       {/await}
     {:else}
-      <textarea aria-label={strings.compose.body} bind:value={text}></textarea>
+      <textarea aria-label={strings.compose.body} bind:value={text} readonly={busy}></textarea>
     {/if}
 
     {#if shown.length > 0}
@@ -483,6 +550,7 @@
               type="button"
               class="icon"
               aria-label={strings.compose.removeAttachment(a.name)}
+              disabled={busy}
               onclick={() => removeFile(a)}>×</button
             >
           </li>
@@ -490,12 +558,13 @@
       </ul>
     {/if}
 
+    {#if checking}<p class="error-banner" role="status">{strings.compose.checking}</p>{/if}
     {#if problem}<p class="error-banner" role="alert">{problem}</p>{/if}
     {#if refused}<p class="error-banner" role="alert">{refused}</p>{/if}
 
     <div class="buttons">
       <button type="submit" class="send" disabled={busy}>{strings.compose.send}</button>
-      <button type="button" onclick={() => picker?.click()}>{strings.compose.attach}</button>
+      <button type="button" disabled={busy} onclick={() => picker?.click()}>{strings.compose.attach}</button>
       <input
         bind:this={picker}
         type="file"
@@ -507,8 +576,8 @@
           void attach(files);
         }}
       />
-      <button type="button" class="mode" onclick={switchMode}>{mode === 'rich' ? strings.compose.toPlain : strings.compose.toRich}</button>
-      <button type="button" onclick={discard}>{strings.compose.discard}</button>
+      <button type="button" class="mode" disabled={busy} onclick={switchMode}>{mode === 'rich' ? strings.compose.toPlain : strings.compose.toRich}</button>
+      <button type="button" disabled={busy} onclick={discard}>{strings.compose.discard}</button>
     </div>
   </form>
 </section>

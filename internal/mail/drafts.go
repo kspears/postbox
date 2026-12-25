@@ -45,12 +45,51 @@ func (c *Conn) SaveDraft(msg []byte, replace imap.UID) (string, imap.UID, error)
 	if err != nil {
 		return "", 0, err
 	}
-	if replace != 0 && replace != uid {
-		if err := c.remove(drafts, []imap.UID{replace}); err != nil {
-			return drafts, uid, err
+	return drafts, uid, c.removeReplaced(drafts, uid, replace)
+}
+
+// FindDraft looks in the Drafts folder for the copy a save stored under id, the part of its
+// Message-ID before the @, in place of replace (0 for none). When it is there, FindDraft removes
+// replace, as that save may not have, and returns the folder and the copy's UID; otherwise the
+// UID is 0 and replace stays.
+//
+// It reads the Message-IDs of the drafts stored after replace rather than searching for one: a
+// search goes through Dovecot's full-text index, which can miss a message.
+func (c *Conn) FindDraft(id string, replace imap.UID) (string, imap.UID, error) {
+	drafts, err := c.RoleFolder(RoleDrafts)
+	if err != nil {
+		return "", 0, err
+	}
+	if _, err := c.Client.Select(drafts, nil).Wait(); err != nil {
+		return "", 0, err
+	}
+	field := &imap.FetchItemBodySection{
+		Specifier: imap.PartSpecifierHeader, HeaderFields: []string{"Message-ID"}, Peek: true,
+		Partial: &imap.SectionPartial{Size: 1000},
+	}
+	later := imap.UIDSet{{Start: replace + 1}} // to the last
+	bufs, err := c.Fetch(later, &imap.FetchOptions{UID: true, BodySection: []*imap.FetchItemBodySection{field}}).Collect()
+	if err != nil {
+		return "", 0, err
+	}
+	var uid imap.UID
+	for _, buf := range bufs {
+		if bytes.Contains(buf.FindBodySection(field), []byte("<"+id+"@")) {
+			uid = max(uid, buf.UID)
 		}
 	}
-	return drafts, uid, nil
+	if uid == 0 {
+		return drafts, 0, nil
+	}
+	return drafts, uid, c.removeReplaced(drafts, uid, replace)
+}
+
+// removeReplaced removes the draft that the copy at uid was saved in place of, if any.
+func (c *Conn) removeReplaced(drafts string, uid, replace imap.UID) error {
+	if replace == 0 || replace == uid {
+		return nil
+	}
+	return c.remove(drafts, []imap.UID{replace})
 }
 
 // DiscardDraft deletes a draft for good. folder is the Drafts folder ("" to look it up).

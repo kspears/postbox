@@ -89,12 +89,15 @@ func (d *Draft) Recipients() []string {
 }
 
 // NewMessageID returns a fresh Message-ID (without angle brackets) under the sender's domain.
-func NewMessageID(from string) string {
+func NewMessageID(from string) string { return MessageID(strings.ToLower(rand.Text()), from) }
+
+// MessageID is the Message-ID (without angle brackets) made of id and the sender's domain.
+func MessageID(id, from string) string {
 	domain := "postbox.invalid"
 	if _, d, ok := strings.Cut(from, "@"); ok && d != "" {
 		domain = d
 	}
-	return strings.ToLower(rand.Text()) + "@" + domain
+	return id + "@" + domain
 }
 
 // maxParts is the most parts Build writes, the message and its multiparts counted. Dovecot tells

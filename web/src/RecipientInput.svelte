@@ -6,8 +6,9 @@
   interface Props {
     id: string;
     value: string;
+    readonly?: boolean;
   }
-  let { id, value = $bindable() }: Props = $props();
+  let { id, value = $bindable(), readonly = false }: Props = $props();
 
   // The addresses offered for the entry being typed: the text after the last comma or semicolon.
   let offers = $state<Person[]>([]);
@@ -68,6 +69,7 @@
     {id}
     bind:this={input}
     bind:value
+    {readonly}
     autocomplete="off"
     role="combobox"
     aria-autocomplete="list"

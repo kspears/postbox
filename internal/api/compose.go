@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	netmail "net/mail"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"github.com/kspears/postbox/internal/mail"
 	"github.com/kspears/postbox/internal/outbox"
 	"github.com/kspears/postbox/internal/session"
+	"github.com/kspears/postbox/internal/slots"
 	"github.com/kspears/postbox/internal/store"
 )
 
@@ -133,12 +135,27 @@ func opened(fetched *mail.FetchedOriginal, mode, folder string, uid uint32, ids 
 	return compose.Respond(original, mode, people(ids)), nil
 }
 
+// draftRequest is a composer's content, as it is saved or sent.
+type draftRequest struct {
+	compose.Draft
+	// Save is an id the composer makes for each save or send. It is in the Message-ID of the copy
+	// stored and is the id of the send, so when the answer is an error or never arrives, the
+	// composer can ask what became of the request. Empty from a page loaded before there was one.
+	Save string `json:"save"`
+}
+
+var validSave = regexp.MustCompile(`^[0-9a-f-]{36}$`)
+
+// saving has each account save and send one draft at a time. A question about a save or send
+// waits its turn as well, so the answer cannot be "no" while the request is still at work.
+var saving = slots.Slots{Size: 1 << 10}
+
 // readDraft reads a composer's content from the request and makes it the account's own: the
 // sender is one of the account's identities, and the rest is checked for size and for
 // attachments that name a real part. The request may carry files the person added, base64
 // encoded, up to well past any submission server's limit.
-func (a *apiHandler) readDraft(w http.ResponseWriter, r *http.Request, s *session.Session) (*compose.Draft, bool) {
-	var d compose.Draft
+func (a *apiHandler) readDraft(w http.ResponseWriter, r *http.Request, s *session.Session) (*draftRequest, bool) {
+	var d draftRequest
 	if !decodeUpTo(w, r, &d, 160<<20) {
 		return nil, false
 	}
@@ -148,7 +165,7 @@ func (a *apiHandler) readDraft(w http.ResponseWriter, r *http.Request, s *sessio
 		return nil, false
 	}
 	d.From = sender(ids, d.From)
-	ok := len(d.Subject) <= 1000 && len(d.To)+len(d.Cc)+len(d.Bcc) <= 500
+	ok := (d.Save == "" || validSave.MatchString(d.Save)) && len(d.Subject) <= 1000 && len(d.To)+len(d.Cc)+len(d.Bcc) <= 500
 	for _, p := range slices.Concat(d.To, d.Cc, d.Bcc) {
 		parsed, err := netmail.ParseAddress(p.Email)
 		ok = ok && err == nil && parsed.Address == p.Email && parsed.Name == ""
@@ -164,11 +181,22 @@ func (a *apiHandler) readDraft(w http.ResponseWriter, r *http.Request, s *sessio
 }
 
 // saveDraft builds d and stores it in Drafts in place of its previous copy, answering the
-// request itself when that fails. It returns where the draft is now; d's attachments then
+// request itself when that fails. A request that stored its copy before is not stored again:
+// browsers repeat one on their own when a connection breaks. It returns where the draft is now; d's attachments then
 // point into that copy, as the one they came from may be gone.
-func (a *apiHandler) saveDraft(w http.ResponseWriter, r *http.Request, s *session.Session, d *compose.Draft) (folder string, uid imap.UID, ok bool) {
-	ok = a.withMail(w, r, s, func(c *mail.Conn) error {
-		raw, err := compose.Build(d, time.Now(), func(at compose.Attachment) ([]byte, error) {
+func (a *apiHandler) saveDraft(w http.ResponseWriter, r *http.Request, s *session.Session, d *draftRequest) (folder string, uid imap.UID, ok bool) {
+	ok = a.withMail(w, r, s, func(c *mail.Conn) (err error) {
+		if d.Save != "" {
+			if folder, uid, err = c.FindDraft(d.Save, imap.UID(d.UID)); err != nil {
+				return err
+			}
+			if uid != 0 {
+				d.Attachments = compose.Saved(&d.Draft, folder, uint32(uid))
+				return nil
+			}
+			d.MessageID = compose.MessageID(d.Save, d.From.Email)
+		}
+		raw, err := compose.Build(&d.Draft, time.Now(), func(at compose.Attachment) ([]byte, error) {
 			return c.Part(at.Folder, imap.UID(at.UID), at.Part)
 		})
 		if err != nil {
@@ -176,7 +204,7 @@ func (a *apiHandler) saveDraft(w http.ResponseWriter, r *http.Request, s *sessio
 		}
 		folder, uid, err = c.SaveDraft(raw, imap.UID(d.UID))
 		if err == nil {
-			d.Attachments = compose.Saved(d, folder, uint32(uid))
+			d.Attachments = compose.Saved(&d.Draft, folder, uint32(uid))
 		}
 		return err
 	})
@@ -190,8 +218,44 @@ func (a *apiHandler) saveDraftHandler(w http.ResponseWriter, r *http.Request, s 
 	if !ok {
 		return
 	}
+	// Once the draft has arrived, a lost connection must not stop it from being saved whole.
+	r = r.WithContext(context.WithoutCancel(r.Context()))
+	leave, err := saving.Acquire(r.Context(), s.Account)
+	if err != nil {
+		internalError(w, r, err)
+		return
+	}
+	defer leave()
 	if _, uid, ok := a.saveDraft(w, r, s, d); ok {
 		writeJSON(w, http.StatusOK, map[string]any{"uid": uid, "messageId": d.MessageID, "attachments": d.Attachments})
+	}
+}
+
+// findDraft answers POST /api/drafts/find with what a save or send carried, its text and the
+// files' content left out: where the copy it stored is, as POST /api/drafts would have answered,
+// or uid 0 when it stored none. The composer asks when it got an error or no answer. The copy
+// that was replaced is removed if that is all the request did not get to.
+func (a *apiHandler) findDraft(w http.ResponseWriter, r *http.Request, s *session.Session) {
+	var d draftRequest
+	if !decodeUpTo(w, r, &d, 8<<20) {
+		return
+	}
+	if !validSave.MatchString(d.Save) {
+		writeError(w, http.StatusBadRequest, errBadRequest)
+		return
+	}
+	leave, err := saving.Acquire(r.Context(), s.Account)
+	if err != nil {
+		return // the browser went away
+	}
+	defer leave()
+	var folder string
+	var uid imap.UID
+	if a.withMail(w, r, s, func(c *mail.Conn) (err error) {
+		folder, uid, err = c.FindDraft(d.Save, imap.UID(d.UID))
+		return err
+	}) {
+		writeJSON(w, http.StatusOK, map[string]any{"uid": uid, "attachments": compose.Saved(&d.Draft, folder, uint32(uid))})
 	}
 }
 
@@ -210,7 +274,8 @@ func (a *apiHandler) discardDraft(w http.ResponseWriter, r *http.Request, s *ses
 }
 
 // send answers POST /api/send with the composer's content: the message is saved to Drafts and
-// enters the outbox's undo window. It returns the send's id.
+// enters the outbox's undo window. It returns the send's id. A request that comes a second time
+// is not sent again.
 func (a *apiHandler) send(w http.ResponseWriter, r *http.Request, s *session.Session) {
 	d, ok := a.readDraft(w, r, s)
 	if !ok {
@@ -222,11 +287,28 @@ func (a *apiHandler) send(w http.ResponseWriter, r *http.Request, s *session.Ses
 		writeError(w, http.StatusBadRequest, errBadRequest)
 		return
 	}
+	leave, err := saving.Acquire(r.Context(), s.Account)
+	if err != nil {
+		internalError(w, r, err)
+		return
+	}
+	defer leave()
+	if d.Save != "" {
+		_, err := a.Outbox.Status(r.Context(), s.Account, d.Save)
+		if err == nil {
+			writeJSON(w, http.StatusOK, map[string]any{"id": d.Save})
+			return
+		}
+		if !errors.Is(err, store.ErrNotFound) {
+			internalError(w, r, err)
+			return
+		}
+	}
 	folder, uid, ok := a.saveDraft(w, r, s, d)
 	if !ok {
 		return
 	}
-	id, err := a.Outbox.Queue(r.Context(), a.account(r, s), folder, uid)
+	id, err := a.Outbox.Queue(r.Context(), a.account(r, s), folder, uid, d.Save)
 	if err != nil {
 		internalError(w, r, err)
 		return
@@ -258,7 +340,17 @@ func (a *apiHandler) undoSend(w http.ResponseWriter, r *http.Request, s *session
 
 // sendStatus answers GET /api/send?id=: what has become of a send.
 func (a *apiHandler) sendStatus(w http.ResponseWriter, r *http.Request, s *session.Session) {
-	send, err := a.Outbox.Status(r.Context(), s.Account, r.URL.Query().Get("id"))
+	id := r.URL.Query().Get("id")
+	send, err := a.Outbox.Status(r.Context(), s.Account, id)
+	if errors.Is(err, store.ErrNotFound) {
+		// It may be in a request still being answered, which is recorded last.
+		leave, waitErr := saving.Acquire(r.Context(), s.Account)
+		if waitErr != nil {
+			return // the browser went away
+		}
+		send, err = a.Outbox.Status(r.Context(), s.Account, id)
+		leave()
+	}
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		writeError(w, http.StatusNotFound, errNotFound)

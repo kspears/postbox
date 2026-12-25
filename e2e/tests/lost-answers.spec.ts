@@ -1,0 +1,164 @@
+import { expect, test, type Locator, type Page, type Route } from '@playwright/test';
+import { expectInbox, fetchBySubject, fromIP, seedPassword, signIn, subjectsIn, writeMessage } from '../helpers';
+
+// A save or send that did its work on the server and then failed, or whose answer never came.
+test.use(fromIP('203.0.113.141'));
+
+const writer = 'writer@example.test';
+const failed = "Couldn't do that. Try again.";
+
+async function count(account: string, folder: string, subject: string): Promise<number> {
+  return ((await subjectsIn(account, folder)) ?? []).filter((s) => s === subject).length;
+}
+
+/** A composer with a message to Bob, saved in Drafts with a file attached. */
+async function draftWithFile(page: Page, subject: string): Promise<Locator> {
+  await signIn(page, writer, seedPassword());
+  await expectInbox(page);
+  const composer = await writeMessage(page, 'bob@example.test', subject, 'Bring this.');
+  await composer.locator('input[type=file]').setInputFiles({ name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('the ladder') });
+  await expectOneDraft(subject, 'Bring this.');
+  // Until the composer knows it, too, and has nothing left to save.
+  await expect(composer.getByText('Draft saved')).toBeVisible();
+  return composer;
+}
+
+/** Waits until Drafts holds one copy of the draft, with text in its body and its file. */
+async function expectOneDraft(subject: string, text: string, file = true): Promise<void> {
+  await expect(async () => {
+    expect(await count(writer, 'Drafts', subject)).toBe(1);
+    const raw = await fetchBySubject(writer, 'Drafts', subject, 'BODY.PEEK[]');
+    expect(raw).toContain(text);
+    if (file) expect(raw).toContain(Buffer.from('the ladder').toString('base64'));
+  }).toPass({ timeout: 15_000 });
+}
+
+async function typeMore(composer: Locator, text: string): Promise<void> {
+  await composer.getByLabel('Message').press('End');
+  await composer.page().keyboard.type(text);
+}
+
+/** The server does what was asked, and the browser gets no answer. */
+async function loseAnswer(route: Route): Promise<void> {
+  expect((await route.fetch()).status()).toBe(200);
+  await route.abort('connectionreset');
+}
+
+/** As loseAnswer, but the connection breaks partway through the answer. */
+async function cutAnswer(route: Route): Promise<void> {
+  const response = await route.fetch();
+  expect(response.status()).toBe(200);
+  await route.fulfill({ status: 200, contentType: 'application/json', body: (await response.text()).slice(0, 10) });
+}
+
+test('a draft with a file still saves and sends after a send that failed late', async ({ page, baseURL }) => {
+  const subject = `Late failure ${Date.now()}`;
+  const composer = await draftWithFile(page, subject);
+  // The server replaces the draft, then fails.
+  await page.route('**/api/send', async (route) => {
+    expect((await route.fetch({ url: `${baseURL}/api/drafts` })).status()).toBe(200);
+    await route.fulfill({ status: 500, json: { error: 'internal' } });
+  }, { times: 1 });
+  await composer.getByRole('button', { name: 'Send' }).click();
+  await expect(page.getByRole('status').filter({ hasText: failed })).toBeVisible();
+
+  await typeMore(composer, ' And gloves.');
+  await expectOneDraft(subject, 'And gloves.');
+  // By keyboard: the notice covers the button.
+  await composer.getByRole('button', { name: 'Send' }).press('Enter');
+  await expect(page.getByRole('status').filter({ hasText: 'Sent.' })).toBeVisible({ timeout: 20_000 });
+  expect(await count('bob@example.test', 'INBOX', subject)).toBe(1);
+  expect(await count(writer, 'Drafts', subject)).toBe(0);
+});
+
+for (const [how, answer] of [['never comes', loseAnswer], ['is cut off', cutAnswer]] as const) {
+  test(`a draft with a file still saves after a save whose answer ${how}`, async ({ page }) => {
+    const subject = `Lost save ${Date.now()}`;
+    const composer = await draftWithFile(page, subject);
+    await page.route('**/api/drafts', answer, { times: 1 });
+    await typeMore(composer, ' And gloves.');
+    await expect(page.getByRole('status').filter({ hasText: failed })).toBeVisible({ timeout: 10_000 });
+
+    await typeMore(composer, ' And a rope.');
+    await expectOneDraft(subject, 'And gloves. And a rope.');
+    await composer.getByRole('button', { name: 'Close' }).click();
+    await expect(composer).toBeHidden();
+    await expectOneDraft(subject, 'And gloves. And a rope.');
+  });
+
+  test(`a message is sent once when the answer to its send ${how}`, async ({ page }) => {
+    const subject = `Lost send ${Date.now()}`;
+    await signIn(page, writer, seedPassword());
+    await expectInbox(page);
+    const composer = await writeMessage(page, 'bob@example.test', subject, 'Once only.');
+    await page.route('**/api/send', answer, { times: 1 });
+    await composer.getByRole('button', { name: 'Send' }).click();
+    await expect(page.getByRole('status').filter({ hasText: 'Sending…' })).toBeVisible();
+    await expect(composer).toBeHidden();
+    await expect(page.getByRole('status').filter({ hasText: 'Sent.' })).toBeVisible({ timeout: 20_000 });
+    expect(await count('bob@example.test', 'INBOX', subject)).toBe(1);
+    expect(await count(writer, 'Drafts', subject)).toBe(0);
+  });
+}
+
+test('the first save of a new message leaves one draft when its answer is lost', async ({ page }) => {
+  const subject = `Lost first save ${Date.now()}`;
+  await signIn(page, writer, seedPassword());
+  await expectInbox(page);
+  await page.route('**/api/drafts', loseAnswer, { times: 1 });
+  const composer = await writeMessage(page, 'bob@example.test', subject, 'Bring this.');
+  await expect(page.getByRole('status').filter({ hasText: failed })).toBeVisible({ timeout: 10_000 });
+  await typeMore(composer, ' And gloves.');
+  await expectOneDraft(subject, 'And gloves.', false);
+});
+
+test('a message cannot be changed until it is known whether it was sent', async ({ page }) => {
+  const subject = `Unknown send ${Date.now()}`;
+  const composer = await draftWithFile(page, subject);
+  const body = composer.getByLabel('Message');
+  // Postbox cannot be reached, and the message never got there.
+  await page.route('**/api/send{,?**}', (route) => route.abort('connectionrefused'));
+  await composer.getByRole('button', { name: 'Send' }).click();
+  const checking = composer.getByRole('status');
+  await expect(checking).toHaveText("Can't reach Postbox. Checking whether this message was sent…");
+  await expect(body).toHaveAttribute('contenteditable', 'false');
+  await expect(composer.getByLabel('Subject')).not.toBeEditable();
+  for (const name of ['Send', 'Close', 'Discard', 'Attach']) await expect(composer.getByRole('button', { name, exact: true })).toBeDisabled();
+
+  await page.unroute('**/api/send{,?**}');
+  await expect(checking).toBeHidden({ timeout: 10_000 });
+  await expect(body).toHaveAttribute('contenteditable', 'true');
+  await typeMore(composer, ' And gloves.');
+  await expectOneDraft(subject, 'And gloves.');
+  await composer.getByRole('button', { name: 'Send' }).press('Enter');
+  await expect(page.getByRole('status').filter({ hasText: 'Sent.' })).toBeVisible({ timeout: 20_000 });
+  expect(await count('bob@example.test', 'INBOX', subject)).toBe(1);
+});
+
+test('a lost save does not remove the copy another tab saved of the same draft', async ({ page, context }) => {
+  const subject = `Two tabs ${Date.now()}`;
+  await signIn(page, writer, seedPassword());
+  await expectInbox(page);
+  const first = await writeMessage(page, 'bob@example.test', subject, 'Bring this.');
+  await first.getByRole('button', { name: 'Close' }).click();
+  await expect(first).toBeHidden();
+  const open = async (tab: Page) => {
+    await tab.goto('/');
+    await tab.getByRole('navigation', { name: 'Folders' }).getByRole('button', { name: /^Drafts/ }).click();
+    await tab.getByRole('region', { name: 'Conversations' }).getByRole('listitem').filter({ hasText: subject }).getByRole('link').click();
+    const composer = tab.getByRole('region', { name: subject });
+    await expect(composer.getByLabel('Message')).toContainText('Bring this.');
+    return composer;
+  };
+  const other = await context.newPage();
+  const [mine, theirs] = [await open(page), await open(other)];
+
+  await page.route('**/api/drafts', loseAnswer, { times: 1 });
+  await typeMore(mine, ' And gloves.');
+  await expect(page.getByRole('status').filter({ hasText: failed })).toBeVisible({ timeout: 10_000 });
+  await typeMore(theirs, ' And a map.');
+  await expect(theirs.getByText('Draft saved')).toBeVisible({ timeout: 10_000 });
+  await typeMore(mine, ' And a rope.');
+  await expect(mine.getByText('Draft saved')).toBeVisible({ timeout: 10_000 });
+  expect(await count(writer, 'Drafts', subject)).toBe(2);
+});

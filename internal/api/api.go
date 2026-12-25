@@ -76,6 +76,7 @@ func NewHandler(dist fs.FS, d Deps) http.Handler {
 	mux.HandleFunc("PUT /api/folder-order", a.withSession(a.folderOrder))
 	mux.HandleFunc("GET /api/compose", a.withSession(a.composer))
 	mux.HandleFunc("POST /api/drafts", a.withSession(a.saveDraftHandler))
+	mux.HandleFunc("POST /api/drafts/find", a.withSession(a.findDraft))
 	mux.HandleFunc("POST /api/drafts/discard", a.withSession(a.discardDraft))
 	mux.HandleFunc("POST /api/send", a.withSession(a.send))
 	mux.HandleFunc("POST /api/send/undo", a.withSession(a.undoSend))
