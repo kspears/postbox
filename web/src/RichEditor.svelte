@@ -104,6 +104,16 @@
     return ids;
   }
 
+  /** Takes the images with this Content-ID out of the body. */
+  export function removeImage(id: string): void {
+    if (!editor) return;
+    const tr = editor.state.tr;
+    editor.state.doc.descendants((node, pos) => {
+      if (node.attrs.cid && contentId(node.attrs.cid) === id) tr.delete(tr.mapping.map(pos), tr.mapping.map(pos + node.nodeSize));
+    });
+    editor.view.dispatch(tr);
+  }
+
   /** Replaces the signature with signature (HTML), or adds it below the person's own words
    * when there is none: above a quoted original and the line that introduces it, else at the
    * end. An empty one removes it. */

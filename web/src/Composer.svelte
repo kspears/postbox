@@ -90,6 +90,7 @@
           images.set(a.contentId!, URL.createObjectURL(content));
         } catch {
           unloaded.add(a);
+          if (!images.has(a.contentId!)) images.set(a.contentId!, '');
         }
       }),
   );
@@ -109,7 +110,9 @@
   let dragging = $state(false);
   let picker = $state<HTMLInputElement>();
 
-  function current(): Draft | null {
+  /** The message as it is now, which later changes do not touch, and the files it carries: what
+   * draft.attachments are copies of, in the same order. */
+  function current(): { draft: Draft; files: DraftAttachment[] } | null {
     const people: Person[][] = [];
     for (const field of [to, cc, bcc]) {
       const l = parseAddresses(field);
@@ -123,11 +126,12 @@
     const [t = [], c = [], b = []] = people;
     // Until the editor has loaded, the body is still what it started as.
     const html = mode === 'rich' ? (editor ? editor.html() : richStart) : '';
-    // Images taken out of the body are not sent.
+    // Images taken out of the body are not sent; one that did not load goes as a file.
     const shown = mode === 'rich' ? editor?.shownImages() : undefined;
-    const kept = attachments.filter((a) => !(shown && a.inline && a.contentId && !shown.includes(a.contentId)) || unloaded.has(a));
+    const removed = (a: DraftAttachment) => !!(shown && a.inline && a.contentId && !shown.includes(a.contentId));
+    const files = attachments.filter((a) => !removed(a) || unloaded.has(a));
     const from = identity(fromId);
-    return {
+    const draft: Draft = {
       ...start,
       uid,
       messageId,
@@ -138,8 +142,9 @@
       subject,
       text: mode === 'plain' ? text : '',
       html,
-      attachments: kept,
+      attachments: files.map((a) => ({ ...a, inline: a.inline && !removed(a) })),
     };
+    return { draft, files };
   }
 
   // Saves the draft a little after typing stops, and whenever asked. One save at a time; a change
@@ -156,12 +161,18 @@
     if (!busy) timer = setTimeout(() => void persist(), 2000);
   }
 
-  /** Holds the images that are not in draft: taken out of the body, they are only in the copy on
-   * the server that draft replaces, and undo or "Plain text" can bring them back. */
-  async function holdRemoved(draft: Draft): Promise<void> {
-    for (const a of attachments) {
-      const content = contents.get(a);
-      if (content && a.data === undefined && !draft.attachments.includes(a)) a.data = await read(content);
+  /** Holds the images that a message with these files leaves out: taken out of the body, they are
+   * only in the copy on the server it replaces, and undo or "Plain text" can bring them back.
+   * Reports whether it could. */
+  async function holdRemoved(files: DraftAttachment[]): Promise<boolean> {
+    try {
+      for (const a of attachments) {
+        const content = contents.get(a);
+        if (content && a.data === undefined && !files.includes(a)) a.data = await read(content);
+      }
+      return true;
+    } catch {
+      return false;
     }
   }
 
@@ -170,14 +181,11 @@
     clearTimeout(timer);
     const result = running.then(async () => {
       if (!dirty) return true;
-      const draft = current();
-      if (!draft) return false;
+      const now = current();
+      if (!now) return false;
       dirty = false;
       saving = true;
-      // As it is now: "Plain text" may change the files while this save runs.
-      const content = $state.snapshot(draft);
-      await holdRemoved(draft);
-      const result = await saveDraft(content);
+      const result = (await holdRemoved(now.files)) ? await saveDraft(now.draft) : ({ ok: false, error: 'internal' } as const);
       saving = false;
       if (!result.ok) {
         dirty = true;
@@ -189,7 +197,7 @@
       // The attachments now live in the new copy; the one they pointed into is gone. Any added
       // or removed meanwhile keep their place.
       result.value.attachments.forEach(({ folder, uid, part, size }, i) => {
-        const a = draft.attachments[i];
+        const a = now.files[i];
         if (a) Object.assign(a, { folder, uid, part, size, data: undefined });
       });
       saved = true;
@@ -237,16 +245,16 @@
     busy = true;
     // A save in flight changes where the draft is; send from there.
     await running;
-    const draft = current();
-    if (!draft || draft.to.length + draft.cc.length + draft.bcc.length === 0) {
-      if (draft) problem = strings.compose.noRecipients;
+    const now = current();
+    if (!now || now.draft.to.length + now.draft.cc.length + now.draft.bcc.length === 0) {
+      if (now) problem = strings.compose.noRecipients;
       busy = false;
       return;
     }
     dirty = false;
-    const result = await send(draft);
+    const result = await send(now.draft);
     // It may have replaced the draft and failed after that.
-    if (!result.ok) await holdRemoved(draft);
+    if (!result.ok) await holdRemoved(now.files);
     busy = false;
     if (!result.ok) {
       changed();
@@ -304,6 +312,13 @@
 
   // --- files ---
 
+  function removeFile(file: DraftAttachment): void {
+    attachments = attachments.filter((a) => a !== file);
+    // One that did not load leaves an empty image in the body.
+    if (unloaded.has(file) && !attachments.some((a) => a.contentId === file.contentId)) editor?.removeImage(file.contentId!);
+    changed();
+  }
+
   // About how large the message will be once sent: attachments grow by a third in base64.
   function encodedSize(): number {
     const files = attachments.reduce((sum, a) => sum + a.size, 0);
@@ -332,8 +347,8 @@
       let content: Blob;
       let data: string;
       try {
-        // A copy: the file itself may change or go before it is needed again.
-        content = new Blob([await file.arrayBuffer()]);
+        // An image may be needed again after the file itself has changed or gone.
+        content = inline ? new Blob([await file.arrayBuffer()]) : file;
         data = await read(content);
       } catch {
         continue;
@@ -466,10 +481,7 @@
               type="button"
               class="icon"
               aria-label={strings.compose.removeAttachment(a.name)}
-              onclick={() => {
-                attachments = attachments.filter((x) => x !== a);
-                changed();
-              }}>×</button
+              onclick={() => removeFile(a)}>×</button
             >
           </li>
         {/each}
