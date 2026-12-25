@@ -91,10 +91,27 @@ func writeTokens(b *strings.Builder, tokens []css.Token) {
 	}
 }
 
-// FilterStyleSheet keeps the rules and declarations of a <style> block that cannot load or run
-// anything: @import, @font-face and every at-rule but @media go, and so does any declaration
-// outside the allow list or with a URL in it.
+// AtEnd reports whether p, having returned css.ErrorGrammar, is at the end and not at a token it
+// skips. Err alone reads the sheet from its start to say where such a token is, so many of them
+// cost the square of the sheet's length.
+func AtEnd(p *css.Parser) bool { return !p.HasParseError() && p.Err() == io.EOF }
+
+// MaxStyleSheet is the most of a message's <style> blocks, taken together, that is read. The
+// parser holds every token of a selector list or a value at once, well over a hundred times its
+// size: 4 MiB took 600 MB, and this much takes up to 80 MB. The rest is left out, and what comes
+// before it kept: the mail MCP server reads only the start of a long body, and the sheet it finds
+// there has to be the start of the one webmail uses, or a rule that shows text could count for the
+// assistant and not for the person.
+const MaxStyleSheet = 512 << 10
+
+// FilterStyleSheet keeps the rules and declarations of a message's <style> blocks that cannot
+// load or run anything: @import, @font-face and every at-rule but @media go, and so does any
+// declaration outside the allow list or with a URL in it. It reads MaxStyleSheet bytes at most.
 func FilterStyleSheet(sheet string) string {
+	if len(sheet) > MaxStyleSheet {
+		// Not within a value: the start of opacity:0.5 hides what the whole of it shows.
+		sheet = sheet[:strings.LastIndexAny(sheet[:MaxStyleSheet], ";{}")+1]
+	}
 	p := css.NewParser(parse.NewInputString(sheet), false)
 	var b strings.Builder
 	var selector strings.Builder
@@ -103,7 +120,7 @@ func FilterStyleSheet(sheet string) string {
 	for {
 		gt, _, data := p.Next()
 		if gt == css.ErrorGrammar {
-			if p.Err() == io.EOF {
+			if AtEnd(p) {
 				break
 			}
 			continue
@@ -184,7 +201,7 @@ func FilterInlineStyle(style string) string {
 	for {
 		gt, _, data := p.Next()
 		if gt == css.ErrorGrammar {
-			if p.Err() == io.EOF {
+			if AtEnd(p) {
 				break
 			}
 			continue

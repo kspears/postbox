@@ -8,6 +8,7 @@ import (
 
 	"github.com/emersion/go-imap/v2"
 
+	"github.com/kspears/postbox/internal/compose"
 	"github.com/kspears/postbox/internal/mail"
 	"github.com/kspears/postbox/internal/session"
 	"github.com/kspears/postbox/internal/slots"
@@ -91,6 +92,8 @@ func (a *apiHandler) answerMailError(w http.ResponseWriter, r *http.Request, s *
 		writeError(w, http.StatusConflict, errSending)
 	case errors.Is(err, mail.ErrUnclear):
 		writeError(w, http.StatusUnprocessableEntity, errPartsUnclear)
+	case errors.Is(err, compose.ErrTooManyFiles):
+		writeError(w, http.StatusUnprocessableEntity, errTooManyFiles)
 	case errors.Is(err, mail.ErrSpecialFolder), errors.Is(err, mail.ErrIntoItself), errors.Is(err, mail.ErrNotTrash):
 		writeError(w, http.StatusBadRequest, errBadRequest)
 	case errors.Is(err, mail.ErrUnreachable):

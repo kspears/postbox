@@ -83,6 +83,59 @@ test('a message nested 16,000 parts deep is forwarded whole', async ({ page, bas
   }
 });
 
+// The CSS parser holds over a hundred times a sheet's size, so only the first 512 KiB of a message's
+// <style> blocks are used. The message opens without the rest.
+test('a message with over 512 KiB of style opens without the rest', async ({ page }) => {
+  const account = 'deep@example.test';
+  const run = Date.now();
+  await signIn(page, account, seedPassword());
+  await expectInbox(page);
+  const pane = page.getByRole('region', { name: 'Reading pane' });
+  for (const [size, whole] of [[400, true], [600, false]] as const) {
+    const subject = `${size} KiB of style ${run}`;
+    const rule = 'td, .c { color: rgb(10, 20, 30); padding: 1px }\r\n';
+    const style = `<style>${rule.repeat((size << 10) / rule.length)}</style><style>.note { display: none }</style>`;
+    await deliver(account, subject, `<html><head>${style}</head><body><p class="c">Hello</p><p class="note">Note</p></body></html>`, ['MIME-Version: 1.0', 'Content-Type: text/html']);
+    await arrived(account, 'INBOX', subject);
+    await page.getByRole('link', { name: subject }).click();
+    await expect(pane.getByRole('heading')).toHaveText(subject);
+    const body = pane.frameLocator('iframe');
+    await expect(body.getByText('Hello')).toHaveCSS('padding-top', '1px');
+    await expect(body.getByText('Note')).toBeVisible({ visible: !whole });
+  }
+});
+
+// Dovecot tells 10,000 parts apart. A draft with more was saved, and then lost files.
+test('a draft with more files than Dovecot tells apart is refused and the saved one stays', async ({ page, baseURL }) => {
+  test.setTimeout(90_000);
+  const account = 'deep@example.test';
+  const subject = `Many files ${Date.now()}`;
+  const files = (n: number) => Array.from({ length: n }, (_, i) => ({ name: `f${i + 1}`, type: 'text/plain', data: Buffer.from(`file ${i + 1}`).toString('base64') }));
+  await signIn(page, account, seedPassword());
+  await expectInbox(page);
+  const post = (path: string, data: object) => page.request.post(path, { headers: { Origin: baseURL! }, data });
+  const draft = { subject, text: 'Hello', to: [{ name: '', email: account }], cc: [], bcc: [] };
+
+  // The most there can be: the last file is whole, and the draft opens again.
+  const saved = (await (await post('/api/drafts', { ...draft, attachments: files(9_995) })).json()) as Draft;
+  expect(await contents(page, saved.attachments.slice(-1))).toEqual([['f9995', 'file 9995']]);
+  expect((await open(page, 'draft', 'Drafts', String(saved.uid))).attachments).toHaveLength(9_995);
+
+  for (const path of ['/api/drafts', '/api/send']) {
+    const answer = await post(path, { ...draft, uid: saved.uid, attachments: files(9_996) });
+    expect(answer.status(), path).toBe(422);
+    expect(await answer.json()).toEqual({ error: 'too_many_files' });
+  }
+  expect(await arrived(account, 'Drafts', subject)).toBe(String(saved.uid));
+  await post('/api/drafts/discard', { uid: saved.uid });
+
+  // What the person sees.
+  await page.route('**/api/drafts', (route) => route.fulfill({ status: 422, json: { error: 'too_many_files' } }));
+  await page.getByRole('button', { name: 'Compose', exact: true }).click();
+  await page.getByRole('textbox', { name: 'Subject' }).fill(subject);
+  await expect(page.getByRole('status').filter({ hasText: 'This message has too many files to be saved or sent. Remove some of them.' })).toBeVisible();
+});
+
 type Part = { folder?: string; uid?: number; part?: string; name: string };
 type Draft = { uid?: number; messageId?: string; subject: string; text: string; html?: string; to: { name: string; email: string }[]; attachments: Part[] };
 

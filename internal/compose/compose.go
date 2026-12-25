@@ -5,11 +5,13 @@ package compose
 import (
 	"bytes"
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"html"
 	"io"
 	"mime"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -95,10 +97,37 @@ func NewMessageID(from string) string {
 	return strings.ToLower(rand.Text()) + "@" + domain
 }
 
+// maxParts is the most parts Build writes, the message and its multiparts counted. Dovecot tells
+// 10,000 apart and puts everything after them in the last, so a draft with one more could not be
+// opened, and saved again would lose files.
+const maxParts = 9_999
+
+// ErrTooManyFiles means a draft has more files than fit in maxParts.
+var ErrTooManyFiles = errors.New("more files than the mail server can tell apart")
+
+// partsOf is how many parts Build writes for d: the message, its text in two versions side by
+// side, the files, and a multipart of the images the body shows. An attached message counts
+// twice, for itself and for what is in it.
+func partsOf(d *Draft) int {
+	n := 4 + len(d.Attachments)
+	if slices.ContainsFunc(d.Attachments, shownInBody) {
+		n++
+	}
+	for _, a := range d.Attachments {
+		if t, _, _ := mime.ParseMediaType(mediaType(oneLine(a.Type))); strings.HasPrefix(t, "message/") {
+			n++
+		}
+	}
+	return n
+}
+
 // Build writes d as a message, Bcc header included, as it is kept in Drafts and Sent (the
 // outbox removes it from the recipients' copy). data supplies the content of attachments that
-// refer to parts on the server.
+// refer to parts on the server. It reports ErrTooManyFiles before it asks for any.
 func Build(d *Draft, date time.Time, data func(Attachment) ([]byte, error)) ([]byte, error) {
+	if partsOf(d) > maxParts {
+		return nil, ErrTooManyFiles
+	}
 	var h gomail.Header
 	h.SetDate(date)
 	h.SetAddressList("From", []*gomail.Address{d.From.address()})

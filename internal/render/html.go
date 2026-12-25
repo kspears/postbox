@@ -95,6 +95,10 @@ func HTML(doc string, opts Options) Result {
 	return res
 }
 
+// StyleCut reports whether HTML uses only the start of doc's <style> blocks, so that text the rest
+// of them hides shows.
+func StyleCut(doc string) bool { return len(styleBlocks(doc)) > MaxStyleSheet }
+
 // styleBlocks returns the contents of every <style> element, as an HTML parser sees them.
 func styleBlocks(doc string) string {
 	var b strings.Builder

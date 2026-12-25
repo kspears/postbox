@@ -185,6 +185,39 @@ func TestMissingPartIsNotSaved(t *testing.T) {
 	}
 }
 
+// A draft with more files than the mail server can tell apart is neither saved nor sent: nothing is
+// written, so the copy it would replace stays.
+func TestTooManyFilesAreRefused(t *testing.T) {
+	deps := newDeps(t)
+	wrote := make(chan string, 10)
+	addr := mailtest.Listen(t, "* OK ready\r\n", func(tag, verb, line string) (string, bool) {
+		if verb == "APPEND" || verb == "UID" || verb == "EXPUNGE" {
+			wrote <- line
+		}
+		return tag + " OK\r\n", false
+	})
+	deps.Mail = mail.NewPool(t.Context(), &mail.Server{IMAPAddr: addr, TLS: &tls.Config{InsecureSkipVerify: true}}, deps.Clock.Now)
+	cookie, _, err := deps.Sessions.Create(t.Context(), "a@example.test", sessionPassword, session.Password, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := strings.Repeat(`{"folder":"Drafts","uid":7,"part":"2","name":"a.pdf"},`, 10_000)
+	body := `{"uid":7,"to":[{"email":"c@example.test"}],"attachments":[` + strings.TrimSuffix(files, ",") + `]}`
+	for _, path := range []string{"/api/drafts", "/api/send"} {
+		r := httptest.NewRequest("POST", path, strings.NewReader(body))
+		r.Header.Set("Origin", origin)
+		r.AddCookie(cookie)
+		w := httptest.NewRecorder()
+		NewHandler(dist, deps).ServeHTTP(w, r)
+		if w.Code != 422 || errorCode(t, w) != errTooManyFiles {
+			t.Errorf("%s: %d %s", path, w.Code, w.Body)
+		}
+	}
+	if len(wrote) > 0 {
+		t.Errorf("the mail server was asked: %s", <-wrote)
+	}
+}
+
 // An attachment that names no part is not a file that can be saved or sent.
 func TestAttachmentWithoutPartIsRefused(t *testing.T) {
 	deps := newDeps(t)

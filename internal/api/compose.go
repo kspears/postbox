@@ -24,6 +24,8 @@ const (
 	errSending = "sending"
 	// errPartsUnclear: a copy of the message could lose a file (see mail.ErrUnclear).
 	errPartsUnclear = "parts_unclear"
+	// A draft with more files than the mail server can tell apart is not saved or sent.
+	errTooManyFiles = "too_many_files"
 )
 
 // What a composer opens with.
