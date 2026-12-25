@@ -195,13 +195,14 @@ func TestBuildFetchesServerParts(t *testing.T) {
 func TestBuildRefusesTooManyFiles(t *testing.T) {
 	for _, tt := range []struct {
 		mediaType string
+		inline    bool
 		most      int
-	}{{"application/pdf", 9_994}, {"Message/RFC822", 4_997}} {
+	}{{"application/pdf", false, 9_995}, {"image/png", true, 9_994}, {"Message/RFC822", false, 4_997}} {
 		draft := func(n int) *Draft {
 			d := NewDraft(Person{Email: "a@example.test"})
 			d.Attachments = make([]Attachment, n)
 			for i := range d.Attachments {
-				d.Attachments[i] = Attachment{Folder: "INBOX", UID: 7, Part: "2", Name: "a", Type: tt.mediaType}
+				d.Attachments[i] = Attachment{Folder: "INBOX", UID: 7, Part: "2", Name: "a", Type: tt.mediaType, Inline: tt.inline, ContentID: "a@x"}
 			}
 			return d
 		}

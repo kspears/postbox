@@ -11,6 +11,7 @@ import (
 	"io"
 	"mime"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -105,10 +106,13 @@ const maxParts = 9_999
 var ErrTooManyFiles = errors.New("more files than the mail server can tell apart")
 
 // partsOf is how many parts Build writes for d: the message, its text in two versions side by
-// side, room for a multipart of images, and the files. An attached message counts twice, for
-// itself and for what is in it.
+// side, the files, and a multipart of the images the body shows. An attached message counts
+// twice, for itself and for what is in it.
 func partsOf(d *Draft) int {
-	n := 5 + len(d.Attachments)
+	n := 4 + len(d.Attachments)
+	if slices.ContainsFunc(d.Attachments, shownInBody) {
+		n++
+	}
 	for _, a := range d.Attachments {
 		if strings.HasPrefix(strings.ToLower(mediaType(oneLine(a.Type))), "message/") {
 			n++

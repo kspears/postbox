@@ -118,12 +118,12 @@ test('a draft with more files than Dovecot tells apart is refused and the saved 
   const draft = { subject, text: 'Hello', to: [{ name: '', email: account }], cc: [], bcc: [] };
 
   // The most there can be: the last file is whole, and the draft opens again.
-  const saved = (await (await post('/api/drafts', { ...draft, attachments: files(9_994) })).json()) as Draft;
-  expect(await contents(page, saved.attachments.slice(-1))).toEqual([['f9994', 'file 9994']]);
-  expect((await open(page, 'draft', 'Drafts', String(saved.uid))).attachments).toHaveLength(9_994);
+  const saved = (await (await post('/api/drafts', { ...draft, attachments: files(9_995) })).json()) as Draft;
+  expect(await contents(page, saved.attachments.slice(-1))).toEqual([['f9995', 'file 9995']]);
+  expect((await open(page, 'draft', 'Drafts', String(saved.uid))).attachments).toHaveLength(9_995);
 
   for (const path of ['/api/drafts', '/api/send']) {
-    const answer = await post(path, { ...draft, uid: saved.uid, attachments: files(9_995) });
+    const answer = await post(path, { ...draft, uid: saved.uid, attachments: files(9_996) });
     expect(answer.status(), path).toBe(422);
     expect(await answer.json()).toEqual({ error: 'too_many_files' });
   }
