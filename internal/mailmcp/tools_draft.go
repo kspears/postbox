@@ -176,7 +176,7 @@ func (h *Handler) replyDraft(ctx context.Context, s *session, ref replyRef, all 
 	}
 	d = compose.Respond(o, mode, []compose.Person{me})
 	d.From = me
-	return d, bodyEnd(src, complex) != "", nil
+	return d, src.Unreadable || bodyEnd(src, complex) != "", nil
 }
 
 // checkDraft refuses draft arguments past their caps, before anything reads them.

@@ -68,7 +68,7 @@
   </div>
 {/if}
 
-{#if failed}
+{#if failed || message.unreadable}
   <p class="note">{strings.reading.failed}</p>
 {/if}
 {#if src}
@@ -82,7 +82,7 @@
     style:height="{height}px"
     onload={loaded}
   ></iframe>
-{:else}
+{:else if !message.unreadable}
   <p class="note">{strings.reading.noContent}</p>
 {/if}
 

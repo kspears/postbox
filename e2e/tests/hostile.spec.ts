@@ -295,3 +295,91 @@ test('text that is not the message travels as a file', async ({ page, baseURL })
     ]);
   }
 });
+
+// Structures the IMAP library could not parse: one such message made the whole Inbox fail to load,
+// so it could not even be deleted from Postbox.
+test('mail with an unusual structure leaves the Inbox working, and can be read, answered and deleted', async ({ page, baseURL }) => {
+  test.setTimeout(90_000);
+  const account = 'deep@example.test';
+  const run = Date.now();
+  const attached = 'Subject: The message inside\r\n\r\nInside';
+  const shapes: Record<string, { headers: string[]; body: string; files: string[]; text?: string }> = {
+    'International message attached': {
+      headers: ['Content-Type: multipart/mixed; boundary=b'],
+      body: `--b\r\n${text}--b\r\nContent-Type: message/global\r\n\r\n${attached}\r\n--b--`,
+      files: ['attachment'],
+      text: 'Hello',
+    },
+    'International message alone': { headers: ['Content-Type: message/global'], body: attached, files: ['attachment'] },
+    'Parameter without a name': {
+      headers: ['Content-Type: multipart/mixed; boundary=b; =x'],
+      body: `--b\r\n${text.replace('plain', 'plain; =x')}--b\r\n${a.replace('attachment;', 'attachment; =x;')}--b--`,
+      files: ['a.pdf'],
+      text: 'Hello',
+    },
+  };
+  await deliver(account, `Ordinary ${run}`, 'Hello');
+  await arrived(account, 'INBOX', `Ordinary ${run}`);
+  for (const [shape, { headers, body }] of Object.entries(shapes)) {
+    await deliver(account, `${shape} ${run}`, body, ['MIME-Version: 1.0', ...headers]);
+    await arrived(account, 'INBOX', `${shape} ${run}`);
+  }
+
+  await signIn(page, account, seedPassword());
+  await expectInbox(page);
+  await expect(page.getByRole('link', { name: `Ordinary ${run}` })).toBeVisible();
+  const search = await page.request.get(`/api/search?folder=INBOX&q=${run}`);
+  expect(((await search.json()) as { messages: unknown[] }).messages).toHaveLength(1 + Object.keys(shapes).length);
+  const pane = page.getByRole('region', { name: 'Reading pane' });
+  for (const [shape, { files, text }] of Object.entries(shapes)) {
+    const subject = `${shape} ${run}`;
+    const uid = await arrived(account, 'INBOX', subject);
+    await page.getByRole('link', { name: subject }).click();
+    await expect(pane.getByRole('heading')).toHaveText(subject);
+    if (text) await expect(pane.frameLocator('iframe').getByText(text)).toBeVisible();
+    else await expect(pane.getByText('This message has no content.')).toBeVisible();
+    const { messages } = (await (await page.request.get(`/api/conversation?folder=INBOX&id=${uid}`)).json()) as {
+      messages: { attachments: Part[] }[];
+    };
+    expect(names(messages[0]!.attachments), subject).toEqual(files);
+    const [[, content] = []] = await contents(page, messages[0]!.attachments.map((p) => ({ ...p, folder: 'INBOX', uid: Number(uid) })));
+    expect(content?.trimEnd(), subject).toBe(files[0] === 'a.pdf' ? 'The first file.' : attached);
+
+    await imap(account, ['SELECT INBOX', `UID COPY ${uid} Drafts`]);
+    for (const [mode, folder, original] of [
+      ['draft', 'Drafts', await arrived(account, 'Drafts', subject)],
+      ['forward', 'INBOX', uid],
+    ] as const) {
+      const copy = await save(page, baseURL!, await open(page, mode, folder, original));
+      const kept = await contents(page, copy.attachments);
+      expect(kept.map(([name, c]) => [name, c.trimEnd()]), `${subject}, ${mode}`).toEqual([[files[0], content?.trimEnd()]]);
+    }
+    const reply = await save(page, baseURL!, await open(page, 'reply', 'INBOX', uid));
+    expect(reply.to.map((p) => p.email), subject).toEqual(['outside@example.org']);
+    if (text) expect(reply.text, subject).toContain(text);
+
+    await pane.getByRole('button', { name: 'Delete', exact: true }).click();
+    await expect(page.getByRole('link', { name: subject })).toHaveCount(0);
+    await arrived(account, 'Trash', subject);
+  }
+  await expect(page.getByRole('link', { name: `Ordinary ${run}` })).toBeVisible();
+});
+
+// Dovecot gives no structure Postbox cannot read, as far as is known, so this one is made up.
+test('a message whose structure cannot be read says so', async ({ page }) => {
+  const account = 'deep@example.test';
+  const subject = `Unreadable ${Date.now()}`;
+  await deliver(account, subject, 'Hello');
+  await arrived(account, 'INBOX', subject);
+  await page.route('**/api/conversation?**', async (route) => {
+    const answer = await route.fetch();
+    const { messages } = (await answer.json()) as { messages: Record<string, unknown>[] };
+    await route.fulfill({ response: answer, json: { messages: messages.map((m) => ({ ...m, unreadable: true, hasBody: false, body: undefined })) } });
+  });
+  await signIn(page, account, seedPassword());
+  await page.getByRole('link', { name: subject }).click();
+  const pane = page.getByRole('region', { name: 'Reading pane' });
+  await expect(pane.getByText("This message couldn't be loaded.")).toBeVisible();
+  await expect(pane.getByText('This message has no content.')).toHaveCount(0);
+  await expect(pane.getByRole('button', { name: 'Delete', exact: true })).toBeVisible();
+});

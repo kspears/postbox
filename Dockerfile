@@ -18,7 +18,7 @@ ARG TARGETOS TARGETARCH
 ARG GO_TAGS=""
 WORKDIR /src
 COPY go.mod go.sum* ./
-# go.mod replaces go-message with this copy, which go mod download must find.
+# go.mod replaces go-message and go-imap with these copies, which go mod download must find.
 COPY third_party/ ./third_party/
 RUN --mount=type=cache,target=/go/pkg/mod \
     go mod download

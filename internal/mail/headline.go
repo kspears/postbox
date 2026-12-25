@@ -108,7 +108,7 @@ type headline struct {
 	date                  time.Time
 	from, to, cc          []imap.Address
 	fromCut, toCut, ccCut bool // the header was cut inside the list
-	unreadable            bool // the server refused to give its header fields and structure
+	unreadable            bool // it has no structure: the server refused to give it, or it could not be parsed
 	// fromLeft, toLeft and ccLeft count the people the pool's PeopleLimit left out.
 	fromLeft, toLeft, ccLeft int
 	structure                imap.BodyStructure
@@ -304,11 +304,13 @@ func (c *Conn) headlineBatch(uids []imap.UID, stamps map[imap.UID]stamp, recipie
 			return nil, err
 		}
 		for _, b := range bufs {
-			h := headline{uid: b.UID, structure: b.BodyStructure}
-			if e := b.Envelope; e != nil {
-				h.subject, h.messageID, h.date = e.Subject, e.MessageID, e.Date
-				h.from, h.to, h.cc = e.From, e.To, e.Cc
+			e := b.Envelope
+			if e == nil { // it could not be parsed
+				filtered = append(filtered, b.UID)
+				continue
 			}
+			h := headline{uid: b.UID, structure: b.BodyStructure, unreadable: b.BodyStructure == nil,
+				subject: e.Subject, messageID: e.MessageID, date: e.Date, from: e.From, to: e.To, cc: e.Cc}
 			h.limit(c.peopleLimit())
 			out[b.UID] = h
 		}
@@ -350,7 +352,7 @@ func (c *Conn) headlineBatch(uids []imap.UID, stamps map[imap.UID]stamp, recipie
 // readHeadline reads a headline from raw header fields: the subject, Message-ID and date from
 // short, and each address list from its own. To and Cc are read only for recipients.
 func readHeadline(uid imap.UID, structure imap.BodyStructure, recipients bool, short, from, to, cc []byte) headline {
-	h := headline{uid: uid, structure: structure}
+	h := headline{uid: uid, structure: structure, unreadable: structure == nil}
 	h.subject, h.subjectCut, h.messageID, h.date = shortHeadline(short)
 	h.from, h.fromCut = addressField(from, "From")
 	if recipients {
