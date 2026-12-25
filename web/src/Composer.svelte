@@ -165,6 +165,7 @@
   let timer: ReturnType<typeof setTimeout> | undefined;
   let dirty = false;
   let running: Promise<void> = Promise.resolve();
+  let closed = false;
 
   function changed(): void {
     dirty = true;
@@ -217,11 +218,24 @@
     return true;
   }
 
+  /** Makes sure Drafts holds what the save or send that failed carried. For a composer that has
+   * closed: its editor is gone, and that is the last whole message it has. */
+  async function rescue(): Promise<boolean> {
+    const last = unsettled;
+    if (!last) return true;
+    if (!(await settle())) return false;
+    if (uid !== last.draft.uid) return true;
+    const result = await saveDraft(last.draft, crypto.randomUUID());
+    if (!result.ok) onError(result.error);
+    return result.ok;
+  }
+
   // Saves what changed, if anything, and reports whether the draft on the server is now current.
   function persist(): Promise<boolean> {
     clearTimeout(timer);
     const result = running.then(async () => {
       if (!dirty) return true;
+      if (closed && unsettled) return rescue();
       if (!(await settle())) return false;
       const now = current();
       if (!now) return false;
@@ -244,8 +258,6 @@
     running = result.then(() => undefined);
     return result;
   }
-
-  let closed = false;
 
   // Leaving the page with unsaved changes asks first; closing the composer some other way (a new
   // one opening in its place) saves them.
@@ -275,8 +287,12 @@
     clearTimeout(timer);
     dirty = false;
     await running;
-    dirty = false; // a save that failed meanwhile is not to be tried again
-    await settle(); // but the copy it stored is to go
+    // A save that failed meanwhile is not to be tried again, but the copy it stored is to go.
+    if (!(await settle())) {
+      dirty = true;
+      return;
+    }
+    dirty = false;
     if (uid) await discardDraft(uid);
     onClose();
   }
@@ -323,7 +339,7 @@
       checking = false;
       if (!sent) {
         // Another composer may have taken this one's place meanwhile.
-        if (closed) void persist();
+        if (closed) void rescue();
         else changed();
         onError(result.error);
         return;

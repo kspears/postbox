@@ -163,3 +163,54 @@ test('a lost save does not remove the copy another tab saved of the same draft',
   await expect(mine.getByText('Draft saved')).toBeVisible({ timeout: 10_000 });
   expect(await count(writer, 'Drafts', subject)).toBe(2);
 });
+
+/** The server refuses the request before doing anything. */
+async function refuse(route: Route): Promise<void> {
+  await route.fulfill({ status: 500, json: { error: 'internal' } });
+}
+
+for (const [how, answer] of [['lost its answer', loseAnswer], ['stored nothing', refuse]] as const) {
+  test(`opening another composer after a save that ${how} keeps the draft's text`, async ({ page }) => {
+    const subject = `Closed after ${Date.now()}`;
+    const composer = await draftWithFile(page, subject);
+    await page.route('**/api/drafts', answer, { times: 1 });
+    await typeMore(composer, ' And gloves.');
+    await expect(page.getByRole('status').filter({ hasText: failed })).toBeVisible({ timeout: 10_000 });
+    await page.getByRole('button', { name: 'Compose', exact: true }).click();
+    await expect(composer).toBeHidden();
+    await expectOneDraft(subject, 'And gloves.');
+    // And it stays so once every request has been answered.
+    await page.waitForLoadState('networkidle');
+    await expectOneDraft(subject, 'And gloves.');
+  });
+}
+
+test('opening another composer while a send is being checked keeps the text of a message that was not sent', async ({ page }) => {
+  const subject = `Closed while checking ${Date.now()}`;
+  const composer = await draftWithFile(page, subject);
+  await page.route('**/api/send{,?**}', (route) => route.abort('connectionrefused'));
+  await typeMore(composer, ' And gloves.');
+  await composer.getByRole('button', { name: 'Send' }).click();
+  await expect(composer.getByRole('status').filter({ hasText: 'Checking' })).toBeVisible();
+  await page.getByRole('button', { name: 'Compose', exact: true }).click();
+  await expect(composer).toBeHidden();
+  await page.unroute('**/api/send{,?**}');
+  await expectOneDraft(subject, 'And gloves.');
+  await expect(page.getByRole('region', { name: 'New message' })).toBeVisible();
+});
+
+test('Discard after a lost save leaves no draft, and waits until it can tell', async ({ page }) => {
+  const subject = `Discarded ${Date.now()}`;
+  const composer = await draftWithFile(page, subject);
+  await page.route('**/api/drafts', loseAnswer, { times: 1 });
+  await page.route('**/api/drafts/find', (route) => route.abort('connectionrefused'), { times: 1 });
+  await typeMore(composer, ' And gloves.');
+  await expect(page.getByRole('status').filter({ hasText: failed })).toBeVisible({ timeout: 10_000 });
+  // By keyboard: the notice may cover the buttons.
+  await composer.getByRole('button', { name: 'Discard' }).press('Enter');
+  await expect.poll(() => count(writer, 'Drafts', subject)).toBe(1);
+  await expect(composer.getByLabel('Message')).toContainText('And gloves.');
+  await composer.getByRole('button', { name: 'Discard' }).press('Enter');
+  await expect(composer).toBeHidden();
+  expect(await count(writer, 'Drafts', subject)).toBe(0);
+});
