@@ -40,6 +40,8 @@
     // The starting HTML, with images as cid:<contentId>.
     content: string;
     label: string;
+    // The body can be read and copied, not changed.
+    readonly?: boolean;
     // Where each image part shows from, by Content-ID.
     images: Map<string, string>;
     // The body has loaded, showing the images with these Content-IDs.
@@ -50,7 +52,7 @@
     // Other files dropped into the body, to attach.
     onFiles: (files: File[]) => void;
   }
-  const { content, label, images, onReady, onChange, onImages, onFiles }: Props = $props();
+  const { content, label, readonly = false, images, onReady, onChange, onImages, onFiles }: Props = $props();
 
   let element = $state<HTMLDivElement>();
   let editor = $state<Editor>();
@@ -188,6 +190,8 @@
     return () => e.destroy();
   });
 
+  $effect(() => editor?.setEditable(!readonly, false));
+
   function active(name: string): boolean {
     void tick;
     return editor?.isActive(name) ?? false;
@@ -218,7 +222,7 @@
 <div class="rich">
   <div class="toolbar" role="toolbar" aria-label={strings.compose.formatting}>
     {#each tools as t (t.name)}
-      <button type="button" class={t.name} aria-label={t.label} aria-pressed={active(t.name)} onclick={t.run}>{t.text}</button>
+      <button type="button" class={t.name} aria-label={t.label} aria-pressed={active(t.name)} disabled={readonly} onclick={t.run}>{t.text}</button>
     {/each}
   </div>
   <div class="editor" bind:this={element}></div>

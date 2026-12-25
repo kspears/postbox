@@ -73,6 +73,19 @@ func (s *Store) DeleteSend(ctx context.Context, account, id string) error {
 	return err
 }
 
+// DismissSend records that the person has been told what became of a send. One that went out, or
+// may have, is kept as sent until DeleteSentBefore: a composer in another tab that lost the
+// answer to it may still ask, and must not hear that it was never sent.
+func (s *Store) DismissSend(ctx context.Context, account, id string) error {
+	_, err := s.db.ExecContext(ctx,
+		`UPDATE pending_sends SET state = 'sent' WHERE account = ? AND id = ? AND state IN ('sent_no_copy', 'unknown')`, account, id)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx, `DELETE FROM pending_sends WHERE account = ? AND id = ? AND state <> 'sent'`, account, id)
+	return err
+}
+
 // SendsIn returns account's sends in the given states, oldest first.
 func (s *Store) SendsIn(ctx context.Context, account string, states ...string) ([]Send, error) {
 	if len(states) == 0 {

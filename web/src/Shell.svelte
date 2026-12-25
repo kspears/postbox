@@ -24,6 +24,7 @@
     type ErrorCode,
     type Folder,
     type Identity,
+    type LocateDraft,
     type Message,
     type Preferences,
     settings as fetchSettings,
@@ -105,6 +106,7 @@
   // --- writing ---
   // problem: why the last attempt to send this message failed.
   let composing = $state<{ view: ComposerView; problem?: string } | null>(null);
+  let composer = $state<ReturnType<typeof Composer>>();
   // Outcomes of earlier sends the person has not been told, from before this page loaded.
   let pageNotices = $state<SendStatus[]>([]);
 
@@ -119,20 +121,50 @@
     composing = { view: result.value, problem };
   }
 
-  function composerClosed(): void {
-    composing = null;
+  // Composers that are gone and still saving their draft.
+  let unfinished: LocateDraft[] = [];
+  let gone = false;
+  $effect(() => () => void (gone = true));
+
+  async function composerLeft(locate: LocateDraft, finished: Promise<void>): Promise<void> {
+    unfinished = [...unfinished, locate];
+    await finished;
+    unfinished = unfinished.filter((l) => l !== locate);
+    if (!gone && currentFolder?.role === 'drafts') refreshList();
+  }
+
+  // Opens the draft that the list shows as uid. A composer may have moved it since, or be about
+  // to: the copy to open is the one that leaves, and its own composer stays if it is open.
+  async function openDraft(folder: string, uid: number): Promise<void> {
+    for (const locate of unfinished) {
+      const now = await locate(uid);
+      if (now === null) return failed('internal');
+      if (now) uid = now;
+    }
+    const open = await composer?.locate(uid);
+    if (open === null) failed('internal');
+    else if (open === undefined) await compose('draft', folder, uid);
+  }
+
+  // view is the composer's that is done. Another may have taken its place since.
+  function takeDown(view: ComposerView): void {
+    if (composing?.view === view) composing = null;
+  }
+
+  function composerClosed(view: ComposerView): void {
+    takeDown(view);
     if (currentFolder?.role === 'drafts') refreshList();
     loadFolders(true);
   }
 
   // After "Send": "Sending…" with Undo for the window, then what became of it. A failure reopens
   // the composer saying why. The window runs on the server and does not pause, so the Undo goes
-  // when it ends even while the pointer rests on the notice.
-  function sent(id: string): void {
-    composing = null;
+  // when it ends even while the pointer rests on the notice. Without inWindow it has ended.
+  function sent(view: ComposerView, id: string, inWindow: boolean): void {
+    takeDown(view);
     const sending: Notice = {
       text: strings.compose.sending,
-      undo: async () => {
+      undo: !inWindow ? undefined : async () => {
         const back = await undoSend(id);
         if (back.ok) {
           undone = true;
@@ -152,14 +184,14 @@
     };
     notice = sending;
     mine = notice;
-    setTimeout(() => show({ text: strings.compose.sending }), 9_000);
-    void watchSend(id, show);
+    if (inWindow) setTimeout(() => show({ text: strings.compose.sending }), 9_000);
+    void watchSend(id, show, inWindow ? 10_000 : 0);
   }
 
   // Nothing changes before the ten-second undo window ends, so the first look waits it out.
-  async function watchSend(id: string, show: (n: Notice) => void): Promise<void> {
+  async function watchSend(id: string, show: (n: Notice) => void, wait: number): Promise<void> {
     for (let tries = 0; tries < 600; tries++) {
-      await new Promise((resolve) => setTimeout(resolve, tries === 0 ? 10_000 : 1000));
+      await new Promise((resolve) => setTimeout(resolve, tries === 0 ? wait : 1000));
       const status = await sendStatus(id);
       if (!status.ok) return; // undone, or told elsewhere
       const s = status.value;
@@ -483,7 +515,7 @@
 
   // Opens a conversation in folder; a draft opens in the composer, not the reading pane.
   function openItem(folder: string, id: number, latest?: number): void {
-    if (folderNamed(folder)?.role === 'drafts') void compose('draft', folder, latest);
+    if (folderNamed(folder)?.role === 'drafts') void openDraft(folder, latest ?? id);
     else openMessage(folder, id);
   }
 
@@ -1005,12 +1037,17 @@
 
 {#if composing}
   {#key composing}
+    {@const view = composing.view}
     <Composer
-      view={composing.view}
+      bind:this={composer}
+      {view}
+      account={account.account}
       {preferences}
       problem={composing.problem}
-      onSent={sent}
-      onClose={composerClosed}
+      onSent={(id, inWindow) => sent(view, id, inWindow)}
+      onClose={() => composerClosed(view)}
+      onLeave={composerLeft}
+      onLeftOut={(recipient) => (notice = { text: strings.compose.leftOut(recipient) })}
       onError={failed}
     />
   {/key}

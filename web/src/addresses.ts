@@ -4,19 +4,23 @@ import type { Person } from './api';
 
 const simple = /^[^\s@<>",;]+@[^\s@<>",;]+\.[^\s@<>",;]+$/;
 
-/** The addresses in text, or the first part that is not one. */
-export function parseAddresses(text: string): { ok: true; people: Person[] } | { ok: false; bad: string } {
+/** The addresses in text, and the first part that is not one, if any. */
+export function parseAddresses(text: string): { ok: true; people: Person[] } | { ok: false; bad: string; people: Person[] } {
   const people: Person[] = [];
+  let bad: string | undefined;
   for (const raw of splitList(text)) {
     const item = raw.trim();
     if (!item) continue;
     const angle = /^(.*)<([^<>]+)>$/.exec(item);
     const email = (angle ? angle[2]! : item).trim();
-    if (!simple.test(email)) return { ok: false, bad: item };
+    if (!simple.test(email)) {
+      bad ??= item;
+      continue;
+    }
     const name = angle ? angle[1]!.trim().replace(/^"(.*)"$/, '$1') : '';
     people.push({ name, email });
   }
-  return { ok: true, people };
+  return bad === undefined ? { ok: true, people } : { ok: false, bad, people };
 }
 
 /** Splits on commas and semicolons outside quotes and angle brackets. */
