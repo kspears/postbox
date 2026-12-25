@@ -19,7 +19,7 @@ import (
 // rendering hides from a person: an element styled display:none, visibility:hidden, a zero
 // font size or an opacity under 0.1, by its style attribute or by a rule in sheet whose
 // selector is a plain tag, class or id. html and sheet are render.HTML's output, so both are already filtered. Text hidden by
-// a more complex selector is kept.
+// a more complex selector is kept. Given several sheets, it leaves out what any one of them hides.
 //
 // The cascade is applied simply: rules in order of specificity, then of appearance, then the
 // style attribute, !important after the rest; visibility and font size are inherited, display
@@ -30,22 +30,23 @@ import (
 // cut reports that the text is not all of it: html passed the work budget (see budget) or its
 // text passed textLimit, and is converted up to where it passed it, or the parser refused it,
 // nested over 512 deep, and the text is empty. The caller marks it.
-func VisibleText(html, sheet string) (text string, cut bool) {
+func VisibleText(html string, sheets ...string) (text string, cut bool) {
 	root, cut, err := parseBudgeted(html)
 	if err != nil {
 		return "", true
 	}
-	p := pruner{rules: indexSheet(sheet), seen: map[styleKey][nProps]effect{}}
-	p.prune(root, false, false, false)
+	for _, p := range pruners(sheets) {
+		p.prune(root, false, false, false)
+	}
 	text, full := treeToText(root, textLimit(html))
 	return text, cut || full
 }
 
 // DropHidden returns doc, an HTML body as sent, without the text that is hidden by a tag
 // render.HTML removes while keeping its text (a <label>, a <form>, a custom element): the
-// hiding goes with the tag, so VisibleText cannot see it in the sanitised body. sheet is
-// render.HTML's style sheet for doc, and what hides is what VisibleText says hides. A doc with
-// no such tag is returned as it is.
+// hiding goes with the tag, so VisibleText cannot see it in the sanitised body. sheets are
+// VisibleText's for doc, and what hides is what VisibleText says hides. A doc with no such tag is
+// returned as it is.
 //
 // Only text and link addresses are taken out, never a tag, and each text leaves a Dropped in its
 // place, for the caller to take out of VisibleText's text: text decides where the parser reopens a <b> left open. So
@@ -58,9 +59,9 @@ func VisibleText(html, sheet string) (text string, cut bool) {
 // cut reports that doc passed the work budget (see budget), and what is past it is dropped; or
 // that the result is empty, because the parser refused doc or the text to drop cannot be
 // edited (see fixed).
-func DropHidden(doc, sheet string) (visible string, cut bool) {
-	p := pruner{rules: indexSheet(sheet), seen: map[styleKey][nProps]effect{}}
-	if !p.hiddenByRemoved(doc) {
+func DropHidden(doc string, sheets ...string) (visible string, cut bool) {
+	ps := pruners(sheets)
+	if !slices.ContainsFunc(ps, func(p *pruner) bool { return p.hiddenByRemoved(doc) }) {
 		return doc, false
 	}
 	mark := fmt.Sprintf("m%08x-", rand.Uint32())
@@ -109,8 +110,10 @@ func DropHidden(doc, sheet string) (visible string, cut bool) {
 	for n := range root.Descendants() {
 		n.Attr = hideByAttr(n.Attr)
 	}
-	p.links = mark
-	p.prune(root, false, false, false)
+	for _, p := range ps {
+		p.links = mark
+		p.prune(root, false, false, false)
+	}
 	for n := range root.Descendants() {
 		marks := attr(n, "href")
 		if n.Type == nethtml.TextNode {
@@ -491,6 +494,15 @@ type pruner struct {
 	// link render.HTML keeps starts (see DropHidden).
 	links string
 	seen  map[styleKey][nProps]effect
+}
+
+// pruners is a pruner for each sheet.
+func pruners(sheets []string) []*pruner {
+	ps := make([]*pruner, len(sheets))
+	for i, sheet := range sheets {
+		ps[i] = &pruner{rules: indexSheet(sheet), seen: map[styleKey][nProps]effect{}}
+	}
+	return ps
 }
 
 func (p *pruner) style(n *nethtml.Node) [nProps]effect {

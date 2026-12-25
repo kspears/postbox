@@ -56,43 +56,56 @@ func bodyEnd(src pbmail.Source, complex bool) string {
 // person, or would hide but for the sanitiser removing the tag that hides it (see
 // compose.DropHidden). An HTML body's hidden attribute becomes display:none first, because the
 // sanitiser drops the attribute and the text would show; that rewrite runs only in the
-// conversion helper (see convert), whose memory limit bounds the tree it builds. cut reports
-// that the text is not the whole body, which is too complex to convert (see compose.VisibleText).
-// was is the text with what DropHidden took out still in it, for keepMasks, or empty when it
-// took nothing. ok is false when the hidden attributes could not
-// be rewritten, or the style sheet was cut for its length (render.MaxStyleSheet): the body is
-// then not read at all, because its hidden text would show. A body of maxSourceBytes holds a sheet
-// that long only when the sheet grows as it is read: a NUL becomes three bytes, and unhide writes
-// the < of a style element inside an svg as four.
-func bodyText(source string, html bool) (text string, cut bool, was string, ok bool) {
+// conversion helper (see convert), whose memory limit bounds the tree it builds. The rewrite can
+// change what the body's style means, so text is left out if the style as rewritten or as sent
+// hides it. cut reports that the text is not the whole body, which is too complex to convert (see
+// compose.VisibleText). was is the text before each time hidden text was taken out of it, for
+// keepMasks. ok is false when the hidden attributes could not be rewritten, or the style sheet was
+// cut for its length (render.MaxStyleSheet): the body is then not read at all, because its hidden
+// text would show. A body of maxSourceBytes holds a sheet that long only when the sheet grows as
+// it is read: a NUL becomes three bytes, and unhide writes the < of a style element inside an svg
+// as four.
+func bodyText(source string, html bool) (text string, cut bool, was []string, ok bool) {
 	if !html {
-		return strings.TrimSpace(source), false, "", true
+		return strings.TrimSpace(source), false, nil, true
 	}
 	doc, ok := unhide(source)
 	if !ok {
-		return "", false, "", false
+		return "", false, nil, false
 	}
 	// source too, which is what webmail reads: unhide can take a long style element out, and the
 	// rules after it, cut there, would count here.
 	if render.StyleCut(source) || render.StyleCut(doc) {
-		return "", false, "", false
+		return "", false, nil, false
 	}
 	res := render.HTML(doc, render.Options{})
 	text, cut = compose.VisibleText(res.HTML, res.CSS)
-	// source, not doc: a tree written back out does not always parse to the same tree.
-	visible, dropCut := compose.DropHidden(source, res.CSS)
-	if visible == source {
-		return text, cut, "", true
+	sheets := []string{res.CSS}
+	// Webmail's style is the source's, and a tree written back out can hold another: a style
+	// element moves, or its text is escaped.
+	if doc != source {
+		if sent := render.StyleSheet(source); sent != res.CSS {
+			sheets = append(sheets, sent)
+		}
 	}
-	if doc, ok = unhide(visible); !ok {
-		return "", false, "", false
+	// First with the rewritten style alone, then with both: what is masked after the first stays so.
+	for n := 1; n <= len(sheets); n++ {
+		// source, not doc: a tree written back out does not always parse to the same tree.
+		visible, dropCut := compose.DropHidden(source, sheets[:n]...)
+		if visible == source && n == 1 {
+			continue
+		}
+		if doc, ok = unhide(visible); !ok {
+			return "", false, nil, false
+		}
+		was = append(was, text)
+		// The sheets stay the whole body's: their text can be among what was dropped.
+		shown, again := compose.VisibleText(render.HTML(doc, render.Options{}).HTML, sheets[:n]...)
+		// A cut conversion counts though a later one is whole: was then ends at the cut, and what
+		// masks a number can be past it.
+		text, cut = closeGaps(shown), cut || again || dropCut
 	}
-	was = text
-	// The sheet stays the whole body's: its text can be among what was dropped.
-	text, again := compose.VisibleText(render.HTML(doc, render.Options{}).HTML, res.CSS)
-	// A cut first conversion counts though this one is whole: was then ends at the cut, and what
-	// masks a number can be past it.
-	return closeGaps(text), cut || again || dropCut, was, true
+	return text, cut, was, true
 }
 
 var goneLine = regexp.MustCompile(`(?m)^[ \t]*` + compose.Dropped + `[ \t` + compose.Dropped + `]*(?:\n|\z)`)

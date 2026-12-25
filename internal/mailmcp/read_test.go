@@ -101,8 +101,8 @@ func TestLongStyleSheetHidesOrIsNotRead(t *testing.T) {
 					if strings.Contains(got, "SECRET") {
 						t.Errorf("%s: hidden text is read", where)
 					}
-					if !ok && (got != "" || was != "") {
-						t.Errorf("%s: not read, but gives %.100q", where, got+was)
+					if !ok && (got != "" || was != nil) {
+						t.Errorf("%s: not read, but gives %.100q", where, got+strings.Join(was, ""))
 					}
 					if tt.grows == 1 && (!ok || !strings.Contains(got, "Visible words")) {
 						t.Errorf("%s: ok %v, %.100q", where, ok, got)
@@ -150,6 +150,51 @@ func TestStyleCutOnlyInWebmail(t *testing.T) {
 		got, _, _, ok := bodyText(doc, true)
 		if ok != read || strings.Contains(got, "SECRET") != read {
 			t.Errorf("%d NULs: ok %v, read %q", nuls, ok, got)
+		}
+	}
+}
+
+// The rewrite of hidden attributes writes the body's tree back out, and the style in it can then
+// mean something else. Text is read only if it shows with the style as sent, which webmail uses,
+// and with the style as rewritten.
+func TestHiddenRewriteKeepsStyle(t *testing.T) {
+	const none = `<p class="x" style="display:none">SECRET</p>`
+	for name, tt := range map[string]struct {
+		doc     string
+		webmail bool // SECRET shows in webmail
+	}{
+		"string becomes a rule": {`<svg><style>a{color:"}.x{display:block!important}"}</style></svg>` + none, false},
+		"rules change order": {`<p class="x">SECRET</p><table><style>.x{display:block}</style>` +
+			`<svg><style>.x{display:none}</style></svg></table>`, false},
+		"self-closed style counts": {`<style/>{}.x{display:block!important}</style>` + none, false},
+		"on a tag webmail removes": {`<style/>{}.x{display:block!important}</style>` +
+			`<label class="x" style="display:none">SECRET</label>`, true},
+		"only the rewrite hides": {`<p class="x">SECRET</p><table><style>.x{display:none}</style>` +
+			`<svg><style>.x{display:block}</style></svg></table>`, true},
+	} {
+		doc := "<p hidden>z</p><p>Hello</p>" + tt.doc
+		page := render.HTML(doc, render.Options{})
+		if shown, _ := compose.VisibleText(page.HTML, page.CSS); strings.Contains(shown, "SECRET") != tt.webmail {
+			t.Errorf("%s: webmail shows %q", name, shown)
+		}
+		if got, cut, _, ok := bodyText(doc, true); !ok || cut || !strings.Contains(got, "Hello") || strings.Contains(got, "SECRET") {
+			t.Errorf("%s: read %q, cut %v, ok %v", name, got, cut, ok)
+		}
+	}
+}
+
+// A number masked for a code word beside it stays masked when only the style as sent hides the
+// word, whether the word stood there from the start or once other hidden text was taken out.
+func TestHiddenRewriteKeepsMasks(t *testing.T) {
+	const rewritten = `<style/>{}.x{display:block!important}</style><p hidden>z</p>`
+	for name, doc := range map[string]string{
+		"from the start": `<p>A<span class="x" style="display:none">your code</span> 482913</p>`,
+		"once taken out": `<div>A<span class="x" style="display:none">your code</span><label style="display:none">` +
+			strings.Repeat("word ", 60) + `</label> 482913</div>`,
+	} {
+		r := job{Source: rewritten + doc, HTML: true, Redact: true}.run()
+		if r.Failed || !strings.Contains(r.Text, "A") || strings.Contains(r.Text, "your") || strings.Contains(r.Text, "482913") {
+			t.Errorf("%s: %+v", name, r)
 		}
 	}
 }
