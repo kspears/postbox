@@ -120,8 +120,8 @@
   let refused = $state('');
   let saving = $state(false);
   let saved = $state(false);
-  // While a message is being discarded or sent, or it is not known whether it was, it cannot be changed: it
-  // may be on its way as it is.
+  // While a message is being discarded or sent, or it is not known whether it was, it cannot be
+  // changed: it may be on its way as it is.
   let busy = $state(false);
   let checking = $state(false);
   let dragging = $state(false);
@@ -133,6 +133,21 @@
     draft: Draft;
     files: DraftAttachment[];
   }
+
+  interface Body {
+    html: string;
+    // The Content-IDs of the images it shows, if that is known.
+    shown: string[] | undefined;
+  }
+
+  /** The rich-text body as it is now. Until the editor has loaded, it is still what it started
+   * as. */
+  function body(): Body {
+    return editor ? { html: editor.html(gone), shown: editor.shownImages() } : { html: richStart, shown: undefined };
+  }
+
+  // The body as it was when another composer took this one's place, and the editor went.
+  let left: Body | undefined;
 
   /** The message as it is now. */
   function current(): Snapshot | null {
@@ -147,10 +162,8 @@
     }
     problem = '';
     const [t = [], c = [], b = []] = people;
-    // Until the editor has loaded, the body is still what it started as.
-    const html = mode === 'rich' ? (editor ? editor.html(gone) : richStart) : '';
+    const { html, shown } = mode === 'rich' ? (left ?? body()) : { html: '', shown: undefined };
     // Images taken out of the body are not sent; one that did not load goes as a file.
-    const shown = mode === 'rich' ? editor?.shownImages() : undefined;
     const removed = (a: DraftAttachment) => !!(shown && a.inline && a.contentId && !shown.includes(a.contentId));
     const files = attachments.filter((a) => !removed(a) || unloaded.has(a));
     const from = identity(fromId);
@@ -176,6 +189,7 @@
   let dirty = false;
   let running: Promise<void> = Promise.resolve();
   let closed = false;
+  let retries = 0;
 
   function changed(): void {
     dirty = true;
@@ -204,17 +218,6 @@
   // failed after that, or only its answer was lost.
   let unsettled: { draft: Draft; files: DraftAttachment[]; save: string } | undefined;
 
-  // The message as it was last read, until it is stored. Once another composer has taken this
-  // one's place its editor is gone, and this is the last whole message there is.
-  let kept: Snapshot | undefined;
-
-  /** A message read earlier, as it is to be saved or sent now: its uid and its files are where
-   * the draft has since gone. */
-  function located(now: Snapshot): Draft {
-    const attachments = now.files.map((a, i) => ({ ...a, inline: now.draft.attachments[i]!.inline }));
-    return { ...now.draft, uid, attachments };
-  }
-
   /** The draft is in a new copy, and so are its files; the one they pointed into is gone. Any
    * added or removed meanwhile keep their place. */
   function moved(to: SavedDraft, files: DraftAttachment[]): void {
@@ -225,20 +228,25 @@
     });
   }
 
-  /** Finds out where the draft is, if a save or send left that open, and reports whether it is
-   * known. */
-  async function settle(): Promise<boolean> {
+  /** Finds out where the draft is, if a save or send left that open. Returns why it could not. */
+  async function settle(): Promise<ErrorCode | undefined> {
     const last = unsettled;
-    if (!last) return true;
+    if (!last) return undefined;
     const found = await findDraft(last.draft, last.save);
-    if (!found.ok) {
-      onError(found.error);
-      return false;
-    }
-    if (unsettled !== last) return true;
+    if (!found.ok) return found.error;
     if (found.value.uid) moved(found.value, last.files);
     unsettled = undefined;
-    return true;
+    return undefined;
+  }
+
+  /** Says why the draft was not saved. Once another composer has taken this one's place nobody
+   * can save it by hand, so it is tried again until that works or cannot. */
+  function notSaved(error: ErrorCode): void {
+    if (retries === 0) onError(error);
+    if (!closed) return;
+    if (error === 'internal' || error === 'unreachable') {
+      timer = setTimeout(() => void persist(), Math.min(5000 * 2 ** retries++, 300_000));
+    } else removeEventListener('beforeunload', warn);
   }
 
   // Saves what changed, if anything, and reports whether the draft on the server is now current.
@@ -246,29 +254,28 @@
     clearTimeout(timer);
     const result = running.then(async () => {
       if (!dirty) return true;
-      const now = closed && kept ? kept : current();
-      if (!now) return false;
-      kept = now;
-      dirty = false;
-      if (!(await settle())) {
-        dirty = true;
+      const lost = await settle();
+      if (lost) {
+        notSaved(lost);
         return false;
       }
+      const now = current();
+      if (!now) return false;
+      dirty = false;
       saving = true;
       const save = crypto.randomUUID();
       const held = await holdRemoved(now.files);
-      const draft = located(now);
-      const result = held ? await saveDraft(draft, save) : ({ ok: false, error: 'internal' } as const);
+      const result = held ? await saveDraft(now.draft, save) : ({ ok: false, error: 'internal' } as const);
       saving = false;
       if (!result.ok) {
         dirty = true;
-        if (held) unsettled = { draft, files: now.files, save };
-        onError(result.error);
+        if (held) unsettled = { ...now, save };
+        notSaved(result.error);
         return false;
       }
-      if (kept === now) kept = undefined; // not one read since, to be sent
       moved(result.value, now.files);
       saved = true;
+      if (closed && !dirty) removeEventListener('beforeunload', warn);
       return true;
     });
     running = result.then(() => undefined);
@@ -277,16 +284,19 @@
 
   // Leaving the page with unsaved changes asks first; closing the composer some other way (a new
   // one opening in its place) saves them.
-  $effect(() => {
-    const warn = (event: BeforeUnloadEvent) => {
-      if (dirty) event.preventDefault();
-    };
+  function warn(event: BeforeUnloadEvent): void {
+    if (dirty) event.preventDefault();
+  }
+  // Before the editor's own effects, so that the body can still be read when they end.
+  $effect.pre(() => {
     addEventListener('beforeunload', warn);
     return () => {
-      removeEventListener('beforeunload', warn);
-      clearTimeout(timer);
+      left = untrack(body);
       closed = true;
-      if (dirty && !busy) void persist();
+      clearTimeout(timer);
+      if (busy) return;
+      if (dirty) void persist();
+      else removeEventListener('beforeunload', warn);
     };
   });
 
@@ -305,13 +315,16 @@
     busy = true;
     await running;
     // A save that failed meanwhile is not to be tried again, but the copy it stored is to go.
-    if (!(await settle())) {
+    const lost = await settle();
+    if (lost) {
       busy = false;
       dirty = true;
+      onError(lost);
       return;
     }
     dirty = false;
     if (uid) await discardDraft(uid, account);
+    removeEventListener('beforeunload', warn);
     onClose();
   }
 
@@ -333,26 +346,26 @@
   async function submit(event: SubmitEvent): Promise<void> {
     event.preventDefault();
     clearTimeout(timer);
-    // What is sent is the message as it was when "Send" was pressed.
-    const now = current();
-    if (!now || now.draft.to.length + now.draft.cc.length + now.draft.bcc.length === 0) {
-      if (now) problem = strings.compose.noRecipients;
+    const checked = current();
+    if (!checked || checked.draft.to.length + checked.draft.cc.length + checked.draft.bcc.length === 0) {
+      if (checked) problem = strings.compose.noRecipients;
       return;
     }
-    kept = now;
     busy = true;
     // A save in flight changes where the draft is, and one that failed may have; send from there.
     await running;
-    if (!(await settle())) {
+    const lost = await settle();
+    // Only where it is has changed since it was checked: nothing can be edited meanwhile.
+    const now = lost ? null : current();
+    if (!now) {
       busy = false;
-      dirty = true;
-      if (closed) void persist();
+      if (lost) onError(lost);
+      changed();
       return;
     }
     dirty = false;
     const save = crypto.randomUUID();
-    const draft = located(now);
-    const result = await send(draft, save);
+    const result = await send(now.draft, save);
     let id: string = save;
     let inWindow = true;
     if (result.ok) {
@@ -361,20 +374,19 @@
       dirty = true;
       // It may have replaced the draft and failed after that.
       await holdRemoved(now.files);
-      unsettled = { draft, files: now.files, save };
+      unsettled = { ...now, save };
       const status = await queued(save);
       busy = false;
       checking = false;
       if (!status) {
-        // Another composer may have taken this one's place meanwhile.
-        if (closed) void persist();
-        else changed();
+        changed();
         onError(result.error);
         return;
       }
       inWindow = status.state === 'waiting';
     }
     dirty = false;
+    removeEventListener('beforeunload', warn);
     onSent(id, inWindow);
   }
 

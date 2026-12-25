@@ -282,6 +282,103 @@ test('opening another composer while a send is being checked keeps the text of a
   await expect(page.getByRole('region', { name: 'New message' })).toBeVisible();
 });
 
+for (const mode of ['rich', 'plain'] as const) {
+  const open = async (page: Page, subject: string): Promise<Locator> => {
+    const composer = await draftWithFile(page, subject);
+    if (mode === 'plain') {
+      await composer.getByRole('button', { name: 'Plain text' }).click();
+      await expect(composer.getByText('Draft saved')).toBeHidden();
+      await expect(composer.getByText('Draft saved')).toBeVisible({ timeout: 10_000 });
+    }
+    return composer;
+  };
+  const replace = async (page: Page, composer: Locator): Promise<void> => {
+    await page.getByRole('button', { name: 'Compose', exact: true }).click();
+    await expect(composer).toBeHidden();
+  };
+
+  test(`${mode} text typed just before another composer opens is saved`, async ({ page }) => {
+    const subject = `Just typed ${mode} ${Date.now()}`;
+    const composer = await open(page, subject);
+    await typeMore(composer, ' And gloves.');
+    await replace(page, composer);
+    await expectOneDraft(subject, 'Bring this. And gloves.');
+  });
+
+  test(`${mode} text typed while a save is under way is saved when another composer opens`, async ({ page }) => {
+    const subject = `Typed during ${mode} ${Date.now()}`;
+    const composer = await open(page, subject);
+    const { asked, release } = await hold(page, '**/api/drafts');
+    await typeMore(composer, ' And gloves.');
+    await asked;
+    await typeMore(composer, ' And a rope.');
+    await replace(page, composer);
+    release();
+    await expectOneDraft(subject, 'Bring this. And gloves. And a rope.');
+  });
+
+  test(`${mode} text and the subject changed after a failed save are saved when another composer opens`, async ({ page }) => {
+    const subject = `Changed after ${mode} ${Date.now()}`;
+    const composer = await open(page, subject);
+    await page.route('**/api/drafts', refuse, { times: 1 });
+    await typeMore(composer, ' And gloves.');
+    await expect(page.getByRole('status').filter({ hasText: failed })).toBeVisible({ timeout: 10_000 });
+    await typeMore(composer, ' And a rope.');
+    await composer.getByLabel('Subject').fill(`${subject} new`);
+    await replace(page, composer);
+    await expectOneDraft(`${subject} new`, 'Bring this. And gloves. And a rope.');
+    expect(await count(writer, 'Drafts', subject)).toBe(0);
+  });
+
+  test(`${mode} text typed while a lost save is being looked up is saved when another composer opens`, async ({ page }) => {
+    const subject = `Typed while looking ${mode} ${Date.now()}`;
+    const composer = await open(page, subject);
+    await page.route('**/api/drafts', loseAnswer, { times: 1 });
+    await typeMore(composer, ' And gloves.');
+    await expect(page.getByRole('status').filter({ hasText: failed })).toBeVisible({ timeout: 10_000 });
+    const { asked, release } = await hold(page, '**/api/drafts/find');
+    await typeMore(composer, ' And a rope.');
+    await asked;
+    await typeMore(composer, ' And a map.');
+    await replace(page, composer);
+    release();
+    await expectOneDraft(subject, 'Bring this. And gloves. And a rope. And a map.');
+  });
+
+  for (const [how, answer] of [['loses its answer', loseAnswer], ['stores nothing', refuse]] as const) {
+    test(`${mode} text is saved in the end when a save ${how} after another composer has opened`, async ({ page }) => {
+      const subject = `Fails after ${mode} ${Date.now()}`;
+      const composer = await open(page, subject);
+      let release = (): void => {};
+      const held = new Promise<void>((resolve) => (release = resolve));
+      const asked = page.waitForRequest('**/api/drafts');
+      await page.route('**/api/drafts', async (route) => {
+        await held;
+        await answer(route);
+      }, { times: 1 });
+      await typeMore(composer, ' And gloves.');
+      await asked;
+      await typeMore(composer, ' And a rope.');
+      await replace(page, composer);
+      release();
+      await expectOneDraft(subject, 'Bring this. And gloves. And a rope.');
+    });
+  }
+}
+
+test('text typed while Close waits for a save is saved', async ({ page }) => {
+  const subject = `Closing ${Date.now()}`;
+  const composer = await draftWithFile(page, subject);
+  const { asked, release } = await hold(page, '**/api/drafts');
+  await typeMore(composer, ' And gloves.');
+  await composer.getByRole('button', { name: 'Close' }).press('Enter');
+  await asked;
+  await typeMore(composer, ' And a rope.');
+  release();
+  await expect(composer).toBeHidden();
+  await expectOneDraft(subject, 'Bring this. And gloves. And a rope.');
+});
+
 test('Discard after a lost save leaves no draft, and waits until it can tell', async ({ page }) => {
   const subject = `Discarded ${Date.now()}`;
   const composer = await draftWithFile(page, subject);
