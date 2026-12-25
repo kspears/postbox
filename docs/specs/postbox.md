@@ -393,10 +393,11 @@ Sending:
   was typed until then is saved, or sent if "Send" was pressed. A save that fails after that is
   tried again, at growing intervals of up to five minutes, while the page is open; leaving the page
   before it has worked asks first. One that the server refuses for good is not, and a notice says
-  that it failed. A recipient that is not an email address by then is left out, and a notice names
-  it.
+  that it failed. Recipients that are not email addresses by then are left out, and a notice names
+  the first.
 - Opening a draft from Drafts while its composer is open leaves that composer as it is. While one
-  that is gone is still saving it, it opens once that has worked, as it was saved.
+  that is gone is still saving it, it opens once that has worked, as it was saved; if that fails, a
+  notice says so and the draft can be opened again later.
 - A page left open after the browser signed in to another account can save, send and discard
   nothing there.
 - From pressing "Send" until it is known whether the message was queued, the message can be read
@@ -650,6 +651,7 @@ performance panel, median of five tries.
 | Undo for "Send" | Ten seconds on the server's clock, not paused; the Undo goes when the window ends, and "Sending…" stays until the outcome | The send goes ahead with the tab closed, so the window cannot wait on the page | agent default |
 | A draft opened during its send | Not opened; "This message is being sent. Use Undo to change it." | Saving it would replace the copy being sent | agent default |
 | Finding a draft after a failed save | The composer gives each save and send an id of its own, which is the part of the stored copy's Message-ID before the `@` and the id of the send. After a failure the server looks for that id in the outbox, then among the drafts stored after the one being replaced, and only if it is there removes the replaced one. So a draft's Message-ID changes with every save | Another tab with the same draft open saves copies of its own, which must not be taken for this composer's or removed. Dovecot answers a search from its full-text index, which missed a draft that was there, so the Message-IDs are read instead | user, 2026-12-25 |
+| Drafts of a composer that another one replaced | Saved as they were at that moment, and tried again while that fails. A recipient that is not an email address is left out, with a notice | Nobody can correct or save them by hand any more. Before, a half-typed recipient kept the whole draft from being saved | agent default |
 | Editing while a send's outcome is unknown | Not possible (see Sending) | The message may be on its way without the change | user, 2026-12-25 |
 | Submission server briefly unreachable | One more try two seconds later, if none of the message had gone; then "could not be reached" and the message stays in Drafts | Rides out a restart or a dropped connection without risking a double send | agent default |
 | Quoted text in a rich-text reply or forward | The original's text, as a block quote | The original's HTML can carry remote images and styles the editor cannot hold; its text is safe to edit | agent default |
