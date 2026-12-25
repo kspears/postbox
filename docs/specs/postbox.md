@@ -240,8 +240,10 @@ In Postbox's SQLite file, `postbox.db` in the state directory:
 - Passkeys, and the account password encrypted for each passkey.
 - Sessions, each with the account password encrypted under a key that only the browser's
   session cookie holds.
-- A record of each message in its undo-send window, and of each send that failed, so the
-  failure notice can be shown later. The message itself is in Drafts, not in the database.
+- A record of each message in its undo-send window, of each send that failed, so the failure
+  notice can be shown later, and of each message sent, so a composer that lost the answer can
+  still learn of it. The record of a sent message is deleted at the account's first send a day or
+  more later. The message itself is in Drafts, not in the database.
 
 Deleting `postbox.db` loses settings, passkeys, and sessions. It never loses mail.
 
@@ -381,6 +383,27 @@ Sending:
   up to <limit>."
 - Closing the tab or losing the connection during the 10-second undo window does not cancel the
   send.
+- When saving or sending fails, or its answer never arrives whole, the draft may have been stored
+  or the message queued all the same. The composer asks which before it saves again, so one draft
+  remains and it still has its files. A message found to be queued shows "Sending…" with "Undo" as
+  usual, or its outcome once that window has passed, and is not sent twice. A request that arrives
+  within an hour after the composer was told that it had not is refused, unless Postbox was restarted
+  meanwhile.
+- When another composer takes a composer's place, or it is closed while a save is under way, what
+  was typed until then is saved, or sent if "Send" was pressed. A save that fails after that is
+  tried again, at growing intervals of up to five minutes, while the page is open; leaving the page
+  before it has worked asks first. One that the server refuses for good is not, and a notice says
+  that it failed. Recipients that are not email addresses by then are left out, and a notice names
+  the first.
+- Opening a draft from Drafts while its composer is open leaves that composer as it is. While one
+  that is gone is still saving it, it opens once that has worked, as it was saved; if that fails, a
+  notice says so and the draft can be opened again later.
+- A page left open after the browser signed in to another account can save, send and discard
+  nothing there.
+- From pressing "Send" until it is known whether the message was queued, the message can be read
+  and copied but not changed, discarded or closed. While Postbox cannot be reached to say, the
+  composer shows "Can't reach Postbox. Checking whether this message was sent…" and keeps asking.
+  A message that was not queued can then be changed and sent again.
 - When the send fails after the user has left the composer, the message stays in Drafts and the
   next page the user opens shows "A message could not be sent and is in Drafts:" followed by the
   server's message.
@@ -537,7 +560,9 @@ Writing:
 21. Given a rich-text message typed in the composer, when the composer is closed, then a second
     IMAP client sees it in Drafts, and opening it from Drafts reopens the composer. When it is
     sent, the recipient receives a message with both HTML and plain-text parts, a second IMAP
-    client sees a copy in Sent, and Drafts no longer holds it.
+    client sees a copy in Sent, and Drafts no longer holds it. Given a draft with a file, when a
+    send fails after replacing the draft, or a save's answer is lost, then the next save works,
+    and Drafts holds one copy, with the file.
 22. Given a file dragged onto the composer, then it is listed as an attachment and arrives with
     the message. Given an image dragged into the body, it arrives inline. Given a file larger
     than the server's limit, then "This file is too large. The mail server accepts messages up
@@ -551,7 +576,8 @@ Writing:
     delivered and the composer reopens. Given "Send" is pressed and the tab is closed at once,
     then the message is delivered. Given "Send" is pressed and Postbox is restarted within the
     window, then no message is delivered, it is in Drafts, and the next page shows "A message
-    was not sent and is in Drafts."
+    was not sent and is in Drafts." Given the answer to "Send" is lost, then the message is
+    delivered once.
 25. Given "Send" is pressed for a message the server will reject and the tab is closed at once,
     when the user opens Postbox again, then the page shows "A message could not be sent and is
     in Drafts:" with the server's text.
@@ -624,6 +650,9 @@ performance panel, median of five tries.
 | Undo notice timing | Ten seconds, paused while the pointer or keyboard focus is on it | Reaching for "Undo" must not be a race (WCAG 2.2.1) | agent default |
 | Undo for "Send" | Ten seconds on the server's clock, not paused; the Undo goes when the window ends, and "Sending…" stays until the outcome | The send goes ahead with the tab closed, so the window cannot wait on the page | agent default |
 | A draft opened during its send | Not opened; "This message is being sent. Use Undo to change it." | Saving it would replace the copy being sent | agent default |
+| Finding a draft after a failed save | The composer gives each save and send an id of its own, which is the part of the stored copy's Message-ID before the `@` and the id of the send. After a failure the server looks for that id in the outbox, then among the drafts stored after the one being replaced, and only if it is there removes the replaced one. So a draft's Message-ID changes with every save | Another tab with the same draft open saves copies of its own, which must not be taken for this composer's or removed. Dovecot answers a search from its full-text index, which missed a draft that was there, so the Message-IDs are read instead | user, 2026-12-25 |
+| Drafts of a composer that another one replaced | Saved as they were at that moment, and tried again while that fails. A recipient that is not an email address is left out, with a notice | Nobody can correct or save them by hand any more. Before, a half-typed recipient kept the whole draft from being saved | agent default |
+| Editing while a send's outcome is unknown | Not possible (see Sending) | The message may be on its way without the change | user, 2026-12-25 |
 | Submission server briefly unreachable | One more try two seconds later, if none of the message had gone; then "could not be reached" and the message stays in Drafts | Rides out a restart or a dropped connection without risking a double send | agent default |
 | Quoted text in a rich-text reply or forward | The original's text, as a block quote | The original's HTML can carry remote images and styles the editor cannot hold; its text is safe to edit | agent default |
 | Images in composed mail | Only images that travel with the message (cid:); a pasted remote image is dropped | A message must not make its reader fetch something the sender chose | agent default |

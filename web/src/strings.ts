@@ -172,6 +172,7 @@ export const strings = {
     linkAddress: 'Link address',
     noRecipients: 'Add at least one recipient.',
     badAddress: (text: string) => `“${text}” is not an email address.`,
+    leftOut: (text: string) => `A draft was saved without “${text}”, which is not an email address.`,
     rejected: 'The mail server rejected this message:',
     // Why a message could not be sent, when the mail server did not say in its own words.
     failure: {
@@ -185,6 +186,7 @@ export const strings = {
     forwardUnclear: "This message can't be forwarded: parts of it can't be read reliably.",
     tooManyFiles: 'This message has too many files to be saved or sent. Remove some of them.',
     unsaved: 'This draft has not been saved. Fix the problem above, or use Discard.',
+    checking: "Can't reach Postbox. Checking whether this message was sent…",
     sending: 'Sending…',
     sent: 'Sent.',
     sentNoCopy: 'Sent, but a copy could not be saved to Sent.',

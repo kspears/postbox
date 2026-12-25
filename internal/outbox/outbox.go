@@ -62,13 +62,16 @@ func New(ctx context.Context, st *store.Store, pool *mail.Pool, submit *mail.Sub
 	return &Outbox{store: st, pool: pool, submit: submit, book: book, waiting: map[string]*time.Timer{}}, nil
 }
 
-// Queue starts the undo window for the draft at draftsFolder/uid and returns the send's id. When
-// the window ends, the message is sent with acct's password, which the outbox holds in memory
+// Queue starts the undo window for the draft at draftsFolder/uid and returns the send's id: id, or
+// a new one when that is empty. When the window ends, the message is sent with acct's password, which the outbox holds in memory
 // only until then.
-func (o *Outbox) Queue(ctx context.Context, acct mail.Account, draftsFolder string, uid imap.UID) (string, error) {
-	id := rand.Text()
-	// Sends that went out a while ago have been reported, or nobody is left to report them to.
-	if err := o.store.DeleteSentBefore(ctx, acct.Name, time.Now().Add(-time.Hour)); err != nil {
+func (o *Outbox) Queue(ctx context.Context, acct mail.Account, draftsFolder string, uid imap.UID, id string) (string, error) {
+	if id == "" {
+		id = rand.Text()
+	}
+	// Sends that went out a while ago have been reported, or nobody is left to report them to. A
+	// composer that lost the answer to its send may take long to ask about it.
+	if err := o.store.DeleteSentBefore(ctx, acct.Name, time.Now().Add(-24*time.Hour)); err != nil {
 		return "", err
 	}
 	err := o.store.AddSend(ctx, store.Send{

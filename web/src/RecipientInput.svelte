@@ -6,14 +6,23 @@
   interface Props {
     id: string;
     value: string;
+    readonly?: boolean;
   }
-  let { id, value = $bindable() }: Props = $props();
+  let { id, value = $bindable(), readonly = false }: Props = $props();
 
   // The addresses offered for the entry being typed: the text after the last comma or semicolon.
   let offers = $state<Person[]>([]);
   let active = $state(-1);
   let timer: ReturnType<typeof setTimeout> | undefined;
   let asked = 0;
+
+  // Offers, or an answer still to come, must not change a field that has become read-only.
+  $effect(() => {
+    if (!readonly) return;
+    clearTimeout(timer);
+    asked++;
+    offers = [];
+  });
 
   function entry(): string {
     return splitList(value).at(-1)?.trim() ?? '';
@@ -68,6 +77,7 @@
     {id}
     bind:this={input}
     bind:value
+    {readonly}
     autocomplete="off"
     role="combobox"
     aria-autocomplete="list"

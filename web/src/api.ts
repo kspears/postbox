@@ -25,6 +25,7 @@ const knownErrors = [
   'password_too_short',
   'password_too_long',
   'password_not_allowed',
+  'bad_request',
   'internal',
 ] as const;
 export type ErrorCode = (typeof knownErrors)[number];
@@ -137,7 +138,13 @@ async function call<T>(method: string, path: string, body?: unknown, signal?: Ab
     return { ok: false, error: 'internal' };
   }
   if (response.ok) {
-    const value: unknown = response.status === 204 ? undefined : await response.json();
+    let value: unknown;
+    try {
+      value = response.status === 204 ? undefined : await response.json();
+    } catch {
+      // The connection broke before all of the answer had come.
+      return { ok: false, error: 'internal' };
+    }
     // Signing in and entering the password again answer with a new token.
     if (value && typeof value === 'object' && 'confirm' in value && typeof value.confirm === 'string') keepConfirmToken(value.confirm);
     return { ok: true, value: value as T };
@@ -160,6 +167,12 @@ export async function currentAccount(): Promise<Account | null> {
   if (result.ok) return result.value;
   if (result.error === 'signed_out') return null;
   throw new Error(`GET /api/session: ${result.error}`);
+}
+
+/** Whether the browser is still signed in to account, as far as can be told. */
+export async function signedInAs(account: string): Promise<boolean> {
+  const result = await call<Account>('GET', '/api/session');
+  return result.ok && result.value.account === account;
 }
 
 export function signIn(email: string, password: string, keep: boolean): Promise<Result<Account>> {
@@ -287,6 +300,8 @@ export interface DraftAttachment {
 }
 
 export interface Draft {
+  // Whose it is, when saved or sent: Postbox refuses it once the browser is signed in to another.
+  account?: string;
   uid?: number;
   from: Person;
   to: Person[];
@@ -368,17 +383,36 @@ export function composer(mode: ComposeMode, folder?: string, uid?: number): Prom
   return call('GET', `/api/compose?${query}`);
 }
 
-/** Saves the draft; its attachments are then in the new copy, where the answer says. */
-export function saveDraft(draft: Draft): Promise<Result<{ uid: number; messageId: string; attachments: DraftAttachment[] }>> {
-  return call('POST', '/api/drafts', draft);
+/** Where a composer's draft is now, once saved, if n is or was its uid in Drafts: null when that
+ * cannot be told or done, undefined when n is not its draft. */
+export type LocateDraft = (n: number) => Promise<number | null | undefined>;
+
+/** Where a stored copy of a draft is, and its attachments in it, in the draft's order. */
+export interface SavedDraft {
+  uid: number;
+  attachments: DraftAttachment[];
 }
 
-export function discardDraft(uid: number): Promise<Result<void>> {
-  return call('POST', '/api/drafts/discard', { uid });
+/** Saves the draft; its attachments are then in the new copy, where the answer says. save is an
+ * id for this request alone: after an error, findDraft tells with it what became of the draft. */
+export function saveDraft(draft: Draft, save: string): Promise<Result<SavedDraft>> {
+  return call('POST', '/api/drafts', { ...draft, save });
 }
 
-export function send(draft: Draft): Promise<Result<{ id: string }>> {
-  return call('POST', '/api/send', draft);
+/** Where the copy is that saving or sending draft under save stored; uid 0 when it stored none,
+ * and the copy it was to replace is still there. */
+export function findDraft(draft: Draft, save: string): Promise<Result<SavedDraft>> {
+  const attachments = draft.attachments.map((a) => ({ ...a, data: undefined }));
+  return call('POST', '/api/drafts/find', { ...draft, text: '', html: '', attachments, save });
+}
+
+export function discardDraft(uid: number, account: string): Promise<Result<void>> {
+  return call('POST', '/api/drafts/discard', { uid, account });
+}
+
+/** Sends the draft; save is an id for this request alone, and the id of the send. */
+export function send(draft: Draft, save: string): Promise<Result<{ id: string }>> {
+  return call('POST', '/api/send', { ...draft, save });
 }
 
 export function undoSend(id: string): Promise<Result<{ folder: string; uid: number }>> {
