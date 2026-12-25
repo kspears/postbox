@@ -181,15 +181,16 @@ func (a *apiHandler) attachment(w http.ResponseWriter, r *http.Request, s *sessi
 			h.Set("Cache-Control", "private, no-store")
 		}, w)
 		if started && err != nil {
-			// Headers are gone already.
-			cutOff = true
+			// Headers are gone already. A fault in the file's encoding ends the answer where the
+			// file stops being readable; a lost mail server must not look like that.
+			cutOff = c.Noop().Wait() != nil
 			return nil
 		}
 		return err
 	})
 	if cutOff {
-		// Ending the answer as usual would pass the part's start off as all of it: the composer
-		// would keep that as the file.
+		// Ending the answer as usual would pass the file's start off as all of it, and the
+		// composer would save that.
 		panic(http.ErrAbortHandler)
 	}
 }

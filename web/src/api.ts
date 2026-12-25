@@ -357,29 +357,6 @@ export function partURL(folder: string, uid: number, part: string): string {
   return `/api/attachment?${new URLSearchParams({ folder, uid: String(uid), part })}`;
 }
 
-/** A file's content in base64, as a draft carries it. */
-export function toBase64(file: Blob): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const r = new FileReader();
-    r.onload = () => resolve(String(r.result).replace(/^data:[^,]*,/, ''));
-    r.onerror = () => reject(r.error ?? new Error('read failed'));
-    r.readAsDataURL(file);
-  });
-}
-
-/** The whole content of a message's part, in base64. */
-export async function partContent(folder: string, uid: number, part: string): Promise<Result<string>> {
-  try {
-    const response = await fetch(partURL(folder, uid, part), { credentials: 'same-origin' });
-    if (response.ok) return { ok: true, value: await toBase64(await response.blob()) };
-    const { error } = (await response.json()) as { error?: string };
-    return { ok: false, error: knownErrors.find((code) => code === error) ?? 'internal' };
-  } catch {
-    // No answer, or one cut off.
-    return { ok: false, error: 'internal' };
-  }
-}
-
 export type ComposeMode = 'new' | 'reply' | 'replyAll' | 'forward' | 'draft';
 
 export function composer(mode: ComposeMode, folder?: string, uid?: number): Promise<Result<ComposerView>> {

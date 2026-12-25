@@ -1,11 +1,9 @@
 <script lang="ts">
   import {
     discardDraft,
-    partContent,
     partURL,
     saveDraft,
     send,
-    toBase64,
     type ComposerView,
     type Draft,
     type DraftAttachment,
@@ -13,7 +11,6 @@
     type Identity,
     type Person,
     type Preferences,
-    type Result,
   } from './api';
   import { untrack } from 'svelte';
   import { SvelteMap } from 'svelte/reactivity';
@@ -43,8 +40,8 @@
   let cc = $state(formatAddresses(start.cc));
   let bcc = $state(formatAddresses(start.bcc));
   let subject = $state(start.subject);
-  // Each file is one object for as long as the composer is open, changed in place: a save finds
-  // the files it carried again by identity.
+  // Each file is one object for as long as the composer is open, changed in place, so a save
+  // finds the files it carried again, and contents its images.
   let attachments = $state(start.attachments.map((a) => ({ ...a })));
   let showCopies = $state(start.cc.length + start.bcc.length > 0);
   let fromId = $state((identities.find((i) => i.email.toLowerCase() === start.from.email.toLowerCase()) ?? identities[0])?.id);
@@ -75,14 +72,19 @@
 
   // Where each inline image shows from, by Content-ID; images added here are local files.
   const images = new SvelteMap<string, string>();
+  // What those images hold, by file, as two may share a Content-ID.
+  const contents = new WeakMap<DraftAttachment, Blob>();
   // Images already in a reopened draft are fetched before the editor shows them.
   const imagesReady = Promise.all(
-    start.attachments
+    untrack(() => attachments)
       .filter((a) => a.inline && a.contentId && a.folder && a.uid && a.part)
       .map(async (a) => {
         try {
           const response = await fetch(partURL(a.folder!, a.uid!, a.part!), { credentials: 'same-origin' });
-          if (response.ok) images.set(a.contentId!, URL.createObjectURL(new Blob([await response.blob()], { type: bitmapType(a.type) })));
+          if (!response.ok) return;
+          const content = new Blob([await response.blob()], { type: bitmapType(a.type) });
+          contents.set(a, content);
+          images.set(a.contentId!, URL.createObjectURL(content));
         } catch {
           // The image shows empty; it is still sent.
         }
@@ -151,17 +153,22 @@
     if (!busy) timer = setTimeout(() => void persist(), 2000);
   }
 
-  /** Fetches the images that saving draft would lose: taken out of the body, they are only in the
-   * copy the save replaces, and undo or "Plain text" can bring them back. */
-  async function holdRemoved(draft: Draft): Promise<Result<void>> {
+  /** Holds the images that saving or sending draft would lose: taken out of the body, they are
+   * only in the copy it replaces, and undo or "Plain text" can bring them back. Returns those
+   * it cannot hold, because they never loaded. */
+  async function holdRemoved(draft: Draft): Promise<DraftAttachment[]> {
+    const lost: DraftAttachment[] = [];
     for (const a of attachments) {
-      if (draft.attachments.includes(a) || a.data !== undefined || !draft.uid || a.uid !== draft.uid || !a.folder || !a.part) continue;
-      const content = await partContent(a.folder, a.uid, a.part);
-      if (content.ok) a.data = content.value;
-      // One the server no longer has is not lost by this save.
-      else if (content.error !== 'not_found') return content;
+      if (draft.attachments.includes(a) || a.data !== undefined || !a.uid || a.uid !== draft.uid) continue;
+      const content = contents.get(a);
+      try {
+        if (content) a.data = await read(content);
+        else lost.push(a);
+      } catch {
+        lost.push(a);
+      }
     }
-    return { ok: true, value: undefined };
+    return lost;
   }
 
   // Saves what changed, if anything, and reports whether the draft on the server is now current.
@@ -175,8 +182,12 @@
       saving = true;
       // As it is now: "Plain text" may change the files while this save runs.
       const content = $state.snapshot(draft);
-      const held = await holdRemoved(draft);
-      const result = held.ok ? await saveDraft(content) : held;
+      for (const a of await holdRemoved(draft)) {
+        // Better a file too many in the draft than one lost.
+        draft.attachments.push(a);
+        content.attachments.push($state.snapshot(a));
+      }
+      const result = await saveDraft(content);
       saving = false;
       if (!result.ok) {
         dirty = true;
@@ -242,8 +253,10 @@
       busy = false;
       return;
     }
+    const content = $state.snapshot(draft);
+    await holdRemoved(draft);
     dirty = false;
-    const result = await send(draft);
+    const result = await send(content);
     busy = false;
     if (!result.ok) {
       changed();
@@ -307,6 +320,15 @@
     return Math.ceil((files * 4) / 3) + text.length + (editor?.html().length ?? 0);
   }
 
+  function read(file: Blob): Promise<string> {
+    return new Promise((resolve, reject) => {
+      const r = new FileReader();
+      r.onload = () => resolve(String(r.result).replace(/^data:[^,]*,/, ''));
+      r.onerror = () => reject(r.error ?? new Error('read failed'));
+      r.readAsDataURL(file);
+    });
+  }
+
   /** Attaches files, refusing any that would take the message past the server's limit. Inline
    * ones are images for the body; the answer says where each accepted one shows from. */
   async function attach(files: File[], inline = false): Promise<{ contentId: string; url: string }[]> {
@@ -319,11 +341,11 @@
       }
       let data: string;
       try {
-        data = await toBase64(file);
+        data = await read(file);
       } catch {
         continue;
       }
-      const a: DraftAttachment = { name: file.name || 'image', type: file.type || 'application/octet-stream', size: file.size, data };
+      const a: DraftAttachment = { name: file.name || 'image', type: file.type || 'application/octet-stream', size: file.size };
       if (inline) {
         a.inline = true;
         a.contentId = `${crypto.randomUUID()}@postbox`;
@@ -332,6 +354,10 @@
         placed.push({ contentId: a.contentId, url });
       }
       attachments = [...attachments, a];
+      const added = attachments[attachments.length - 1]!;
+      // Set on the state, not on a, which would keep it after the save has cleared it.
+      added.data = data;
+      if (inline) contents.set(added, file);
       changed();
     }
     return placed;

@@ -191,18 +191,26 @@ test('changing to plain text while the draft is being saved keeps its image', as
   expect(await partBase64('writer@example.test', 'Drafts', subject, '2')).toBe(png);
 });
 
-test('a draft is not replaced while an image deleted from it cannot be fetched', async ({ page }) => {
-  const subject = `Not fetched ${Date.now()}`;
-  const composer = await draftWithImage(page, subject);
+test('an image that did not load stays in the draft when deleted, and undo brings it back', async ({ page }) => {
+  const subject = `Not loaded ${Date.now()}`;
+  await draftWithImage(page, subject);
   await page.route('**/api/attachment?**', (route) => route.abort());
+  await page.reload();
+  await page.getByRole('region', { name: 'Conversations' }).getByRole('listitem').filter({ hasText: subject }).getByRole('link').click();
+  const composer = page.getByRole('region', { name: subject });
   const body = composer.getByLabel('Message');
-  await body.locator('img').click();
-  await body.press('Delete');
-  await expect(page.getByRole('status').filter({ hasText: "Couldn't do that. Try again." })).toBeVisible({ timeout: 10_000 });
+  await expect(body.locator('img')).toHaveCount(1);
+  await body.press('ControlOrMeta+a');
+  await page.keyboard.type('Words alone.');
+  await expect(body.locator('img')).toHaveCount(0);
+  await expect(composer.getByText('Draft saved')).toBeVisible({ timeout: 10_000 });
   await expectDraft(subject, (structure) => expect(structure).toMatch(/"image" "png".*"inline"/));
+  expect(await fetchBySubject('writer@example.test', 'Drafts', subject, 'BODY.PEEK[1.1.1]')).toContain('Words alone.');
 
-  await page.unroute('**/api/attachment?**');
-  await body.press('ControlOrMeta+z');
+  await expect(async () => {
+    await body.press('ControlOrMeta+z');
+    await expect(body.locator('img')).toHaveCount(1, { timeout: 100 });
+  }).toPass();
   await expect(composer.getByText('Draft saved')).toBeVisible({ timeout: 10_000 });
   await expectDraft(subject, (structure) => expect(structure).toMatch(/"image" "png".*"inline"/));
   expect(await partBase64('writer@example.test', 'Drafts', subject, '1.2')).toBe(png);
