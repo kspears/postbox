@@ -21,10 +21,10 @@ func TestWrap(t *testing.T) {
 }
 
 // bodyText is the reading of a body that counts, the last one.
-func bodyText(source string, html bool) (text string, cut bool, was []string, ok bool) {
+func bodyText(source string, html bool) (text string, cut bool, was string, ok bool) {
 	rs, ok := readings(source, html)
 	if !ok {
-		return "", false, nil, false
+		return "", false, "", false
 	}
 	r := rs[len(rs)-1]
 	return r.text, r.cut, r.was, true
@@ -111,8 +111,8 @@ func TestLongStyleSheetHidesOrIsNotRead(t *testing.T) {
 					if strings.Contains(got, "SECRET") {
 						t.Errorf("%s: hidden text is read", where)
 					}
-					if !ok && (got != "" || was != nil) {
-						t.Errorf("%s: not read, but gives %.100q", where, got+strings.Join(was, ""))
+					if !ok && (got != "" || was != "") {
+						t.Errorf("%s: not read, but gives %.100q", where, got+was)
 					}
 					if tt.grows == 1 && (!ok || !strings.Contains(got, "Visible words")) {
 						t.Errorf("%s: ok %v, %.100q", where, ok, got)
@@ -208,6 +208,22 @@ func TestHiddenRewriteKeepsMasks(t *testing.T) {
 	} {
 		r := job{Source: rewritten + tt.doc, HTML: true, Redact: true, Strip: true}.run()
 		if r.Failed || !strings.Contains(r.Text, "Hello") || strings.Contains(r.Text, "your") || strings.Contains(r.Text, tt.secret) {
+			t.Errorf("%s: %+v", name, r)
+		}
+	}
+}
+
+// What webmail and the first reading both show is read as it is, though the sheets differ.
+func TestHiddenRewriteLosesNothingShown(t *testing.T) {
+	const filler = "Thanks for shopping with us again this year. "
+	order := `<p>Your order 48291 is ready.</p><p>Please login to see it.</p><p>` + strings.Repeat(filler, 3) + `</p><p>Order 48291 ships Monday.</p>`
+	for name, tt := range map[string]struct{ doc, want string }{
+		"number masked elsewhere": {`<svg><style>text{font-family:"Arial",sans-serif}</style></svg>` + order, "Order 48291 ships Monday."},
+		"with something hidden":   {`<style/>{}.x{display:block!important}</style><p class="x" style="display:none">SECRET</p>` + order, "Order 48291 ships Monday."},
+		"no-break space":          {`<style/>{}.x{display:inline!important}</style><p><span class="x" style="display:none"> </span>&nbsp;Hello there</p>`, "Hello there"},
+	} {
+		r := job{Source: "<p hidden>z</p><p>Hi</p>" + tt.doc, HTML: true, Redact: true, Strip: true}.run()
+		if !strings.Contains(r.Text, tt.want) || strings.Contains(r.Text, "SECRET") || strings.Contains(r.Text, "[…]") {
 			t.Errorf("%s: %+v", name, r)
 		}
 	}

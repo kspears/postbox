@@ -54,12 +54,12 @@ func bodyEnd(src pbmail.Source, complex bool) string {
 }
 
 // reading is a body's text. cut reports that it is not the whole body, which is too complex to
-// convert (see compose.VisibleText). was is the text before each time hidden text was taken out
-// of it, for keepMasks.
+// convert (see compose.VisibleText). was is the text with what DropHidden took out still in it,
+// for keepMasks, or empty when it took nothing.
 type reading struct {
 	text string
 	cut  bool
-	was  []string
+	was  string
 }
 
 // readings is a message body as plain text, without what Postbox's rendering would hide from a
@@ -70,8 +70,8 @@ type reading struct {
 //
 // The rewrite can change what the body's style means: a style element moves, or its text is
 // escaped. The first reading leaves out what the style as rewritten hides. If webmail's, the
-// style as sent, is another one, a second reading leaves out what either hides, and the first says
-// what the second may show (see keepShown).
+// style as sent, hides more, a second reading leaves out what either hides, and shows no word that
+// the first does not (see keepShown).
 //
 // ok is false when the hidden attributes could not be rewritten, or the style sheet was cut for
 // its length (render.MaxStyleSheet): the body is then not read at all, because its hidden text
@@ -92,35 +92,48 @@ func readings(source string, html bool) (rs []reading, ok bool) {
 		return nil, false
 	}
 	res := render.HTML(doc, render.Options{})
-	sheets := []string{res.CSS}
+	sent := res.CSS
 	if doc != source {
-		if sent := render.StyleSheet(source); sent != res.CSS {
-			sheets = append(sheets, sent)
-		}
+		sent = render.StyleSheet(source)
 	}
-	var r reading
-	r.text, r.cut = compose.VisibleText(res.HTML, res.CSS)
-	for i := range sheets {
-		more := sheets[1 : i+1]
-		// source, not doc: a tree written back out does not always parse to the same tree.
-		visible, dropCut := compose.DropHidden(source, res.CSS, more...)
-		if visible != source || i > 0 {
-			if doc, ok = unhide(visible); !ok {
-				return nil, false
-			}
-			// The sheets stay the whole body's: their text can be among what was dropped.
-			text, again := compose.VisibleText(render.HTML(doc, render.Options{}).HTML, res.CSS, more...)
-			if i > 0 {
-				// A space, so that what stood before and after a gap does not become one word.
-				text = strings.ReplaceAll(text, compose.Dropped, compose.Dropped+" ")
-			}
-			// A cut conversion counts though a later one is whole: was then ends at the cut, and
-			// what masks a number can be past it.
-			r = reading{closeGaps(text), r.cut || again || dropCut, append(r.was, r.text)}
+	raw, cut := compose.VisibleText(res.HTML, res.CSS)
+	// source, not doc: a tree written back out does not always parse to the same tree.
+	visible, dropCut := compose.DropHidden(source, res.CSS)
+	first := reading{text: raw, cut: cut}
+	// read converts what DropHidden left. The sheets stay the whole body's: their text can be
+	// among what was dropped.
+	read := func(visible string, more ...string) (string, bool, bool) {
+		doc, ok := unhide(visible)
+		if !ok {
+			return "", false, false
 		}
-		rs = append(rs, r)
+		text, cut := compose.VisibleText(render.HTML(doc, render.Options{}).HTML, res.CSS, more...)
+		return text, cut, true
 	}
-	return rs, true
+	if visible != source {
+		var again bool
+		if raw, again, ok = read(visible); !ok {
+			return nil, false
+		}
+		// A cut first conversion counts though this one is whole: was then ends at the cut, and
+		// what masks a number can be past it.
+		first = reading{text: closeGaps(raw), cut: cut || again || dropCut, was: first.text}
+	}
+	if sent == res.CSS {
+		return []reading{first}, true
+	}
+	visible, dropCut = compose.DropHidden(source, res.CSS, sent)
+	text, again, ok := read(visible, sent)
+	if !ok {
+		return nil, false
+	}
+	cut = first.cut || again || dropCut
+	if text == raw && cut == first.cut {
+		return []reading{first}, true // the style as sent hides nothing more
+	}
+	// A space, so that what stood before and after a gap does not become one word.
+	text = closeGaps(strings.ReplaceAll(text, compose.Dropped, compose.Dropped+" "))
+	return []reading{first, {text: text, cut: cut}}, true
 }
 
 // keepShown is s, a second reading, with each word that first, the first one, does not show as
@@ -135,7 +148,7 @@ func keepShown(s, first string) string {
 	})
 }
 
-var word = regexp.MustCompile(`\S+`)
+var word = regexp.MustCompile(`[^\s\p{Z}]+`)
 
 var goneLine = regexp.MustCompile(`(?m)^[ \t]*` + compose.Dropped + `[ \t` + compose.Dropped + `]*(?:\n|\z)`)
 

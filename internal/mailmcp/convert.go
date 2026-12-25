@@ -76,10 +76,10 @@ type job struct {
 }
 
 // result is a job's text, or the page of it asked for. Cut: the body was too complex to convert
-// whole (bodyText); Quote: quoted text was taken out; Truncated: more text follows the page;
+// whole (readings); Quote: quoted text was taken out; Truncated: more text follows the page;
 // BodyCut: the text ends in a line saying it is not the whole body. Failed: the conversion did
 // not finish, by time, memory, a crash, an answer that is not one, hidden attributes that could
-// not be rewritten or a style sheet cut for its length (bodyText), and Text is empty.
+// not be rewritten or a style sheet cut for its length (readings), and Text is empty.
 type result struct {
 	Text      string `json:"text"`
 	Cut       bool   `json:"cut,omitempty"`
@@ -106,9 +106,7 @@ func (j job) run() result {
 			var quote bool
 			text, quote = stripQuoted(text)
 			r.Quote = r.Quote || quote
-			for k, w := range b.was {
-				b.was[k], _ = stripQuoted(w)
-			}
+			b.was, _ = stripQuoted(b.was)
 		}
 		r.Cut = b.cut
 		switch {
@@ -117,10 +115,8 @@ func (j job) run() result {
 			text = redactCutBody(text)
 		default:
 			text = redact(text)
-			for _, w := range b.was {
-				if w != "" {
-					text = keepMasks(text, w)
-				}
+			if b.was != "" {
+				text = keepMasks(text, b.was)
 			}
 		}
 		if i > 0 {
