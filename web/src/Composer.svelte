@@ -37,7 +37,11 @@
     onClose: () => void;
     onError: (error: ErrorCode) => void;
   }
-  const { view, account, preferences, problem: sendProblem, onSent, onClose, onError }: Props = $props();
+  const { view, account: signedIn, preferences, problem: sendProblem, onSent, onClose, onError }: Props = $props();
+
+  // Kept, as a request can still be open once the page has signed out and has no account.
+  // svelte-ignore state_referenced_locally
+  const account = signedIn;
 
   // The fields the person edits. Addresses are text until sent or saved.
   // svelte-ignore state_referenced_locally
