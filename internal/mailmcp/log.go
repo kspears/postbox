@@ -3,6 +3,7 @@ package mailmcp
 import (
 	"crypto/rand"
 	"encoding/json"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -125,19 +126,27 @@ func (e *entry) describeDraft(d *compose.Draft) {
 // way in.
 func entryOut(e entry) entry {
 	e.Subject = subjectOut(e.Subject, false)
-	// The name before the address may change unmarked.
-	if readsOtherwise(e.Sender[max(strings.IndexByte(e.Sender, '<'), 0):]) {
-		e.Sender = cutMark + e.Sender
-	}
-	e.Sender = clip(e.Sender, maxName+maxEmail+3)
+	e.Sender = clip(markEmails(e.Sender), maxName+maxEmail+3)
 	if e.Action == actDraftSaved {
-		e.Reason = clipEmail(e.Reason, maxLogReason) // its recipients (see describeDraft)
-	} else {
-		e.Reason = clip(e.Reason, maxLogReason)
+		e.Reason = markEmails(e.Reason) // its recipients (see describeDraft)
 	}
+	e.Reason = clip(e.Reason, maxLogReason)
 	e.MessageID = clip(e.MessageID, maxMessageID)
 	e.Text = compose.DropInvisible(e.Text)
 	return e
+}
+
+// emailIn finds the addresses in an entry's text, with any space but a plain one that is in them.
+var emailIn = regexp.MustCompile(`[^ <>,\t\n]*@[^ <>,\t\n]*`)
+
+// markEmails puts cutMark before each address in s that clipEmail would put it before.
+func markEmails(s string) string {
+	return emailIn.ReplaceAllStringFunc(s, func(email string) string {
+		if readsOtherwise(email) {
+			return cutMark + email
+		}
+		return email
+	})
 }
 
 // logFolderName is the folder inside the server's folder that holds the activity log, so the

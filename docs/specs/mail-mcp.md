@@ -632,12 +632,13 @@ and `body`.
   scripts, and a selector that changes nothing (after ⭐). An emoji sequence newer than Unicode 17
   reads as its parts, and an empty cell between two tabs of a plain-text table is not told from
   none. Nothing says that something was taken out: bulk mail pads its preview text with such
-  characters, so a mark would stand in much ordinary mail. The exception is an email address, which
-  without them, or with a plain space for one of theirs, is another address: it starts with `[…]`,
-  and `save_draft` refuses it as not an address. A reply by `reply_to` goes to the address as it
-  was sent. Folder names, but in errors, are given exactly, as the tools take them back; they are
-  the owner's, not a sender's. `search` looks for the words as sent, so a word a sender wrote such
-  a character into may not be found as it reads.
+  characters, so a mark would stand in much ordinary mail. The exception is an email address in a
+  field of its own, which without them, or with a plain space for one of theirs, is another
+  address: it starts with `[…]`, and `save_draft` refuses it as not an address. One written in a
+  body or a subject reads as a person sees it there. A reply by `reply_to` goes to the address as
+  it was sent. Folder names, but in errors, are given exactly, as the tools take them back; they
+  are the owner's, not a sender's. `search` looks for the words as sent, so a word a sender wrote
+  such a character into may not be found as it reads.
 - A conversation of more than 100 messages in its folder is read as the folder's newest 100
   by arrival: the arrival time of every message of the thread is read, one fetch per 1,000
   messages, and only the 100 kept have their headers, structure and bodies read. `messages_omitted` counts the

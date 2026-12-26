@@ -20,9 +20,10 @@ import (
 func DropInvisible(s string) string { return LayOut(DropUndrawn(s)) }
 
 // DropUndrawn is DropInvisible for a text to lay out later: each run of white space keeps its
-// length, in plain spaces, tabs and "\n".
+// length, in plain spaces, tabs and "\n". A byte that is not UTF-8 is written as U+FFFD, as such
+// bytes could make a character once what stands between them goes.
 func DropUndrawn(s string) string {
-	s = plainSpace.Replace(s)
+	s = plainSpace.Replace(strings.Map(func(r rune) rune { return r }, s))
 	if !strings.ContainsFunc(s, invisible) {
 		return s
 	}
@@ -49,8 +50,8 @@ func invisible(r rune) bool {
 
 // plainSpace writes each kind of line break as "\n", and as a space each character drawn as a gap:
 // the control characters but tab and form feed, the spaces of other widths but the Ogham one, which
-// has a line through it, the Hangul fillers, the blank Braille pattern and the blanks of the Khitan, hieroglyph and music
-// notations.
+// has a line through it, the Hangul fillers, the blank Braille pattern and the blanks of the Khitan
+// script, of hieroglyphs and of music.
 var plainSpace = func() *strings.Replacer {
 	pairs := []string{"\r\n", "\n", "\r", "\n", "\u2028", "\n", "\u2029", "\n"}
 	for r := range rune(0x3165) {
@@ -60,7 +61,10 @@ var plainSpace = func() *strings.Replacer {
 			pairs = append(pairs, string(r), " ")
 		}
 	}
-	return strings.NewReplacer(append(pairs, "\uFFA0", " ", "\U00016FE4", " ", "\U00013441", " ", "\U00013442", " ", "\U0001D159", " ")...)
+	for _, r := range "\uFFA0\U00016FE4\U00013441\U00013442\U0001D159" {
+		pairs = append(pairs, string(r), " ")
+	}
+	return strings.NewReplacer(pairs...)
 }()
 
 const (

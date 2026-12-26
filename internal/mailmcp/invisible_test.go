@@ -162,9 +162,13 @@ func TestInvisibleCharactersInAddress(t *testing.T) {
 			t.Errorf("save_draft takes %q", got)
 		}
 	}
-	old := entry{Action: actDraftSaved, Reason: "to bob@example.test, pay\u200bpal@example.test"}
-	if got := entryOut(old).Reason; !strings.HasPrefix(got, cutMark) {
-		t.Errorf("an older draft's recipients: %q", got)
+	for reason, want := range map[string]string{
+		"to bob@example.test, pay\u200bpal@example.test":         "to bob@example.test, […]paypal@example.test",
+		"to \u00a0alice@example.test, pay\u00a0pal@example.test": "to […] alice@example.test, […]pay pal@example.test",
+	} {
+		if got := entryOut(entry{Action: actDraftSaved, Reason: reason}).Reason; got != want {
+			t.Errorf("an older draft's recipients: %q, want %q", got, want)
+		}
 	}
 	if _, err := mail.ParseAddress(p[0].Email); err != nil {
 		t.Errorf("the address itself: %v", err)
@@ -200,10 +204,24 @@ func TestInvisibleCharactersKeepMasks(t *testing.T) {
 	if got := snippetOut("See htt"+z+"ps://x.test/reset/abcdef", true); got != "See…" {
 		t.Errorf("cut link: %q", got)
 	}
+	// A code word that taking characters out puts together counts, in brackets or not, and as far
+	// from the code as main reads.
+	for in, want := range map[string]string{
+		"[co" + z + "de] 482913": "[code] [code]",
+		"<p>code " + strings.Repeat("a", 37) + "<label hidden>x</label>482" + z + "913</p>": "code " + strings.Repeat("a", 37) + "   [code]",
+	} {
+		if got := (job{Source: in, HTML: in[0] == '<', Redact: true}).run().Text; got != want {
+			t.Errorf("%+q reads %q, want %q", in, got, want)
+		}
+	}
 	// Nor does a number that taking characters out brings near the end, where what followed could
 	// have named it a code.
 	if got := snippetOut(strings.Repeat(z, 200)+"482913"+strings.Repeat(z, 338), true); strings.Contains(got, "482913") {
 		t.Errorf("cut number: %q", got)
+	}
+	// Characters taken out far from the end cost a short snippet nothing.
+	if in := "Ship\u00adping news: order 88 " + strings.Repeat("is on its way ", 20); snippetOut(in, true) != snippetOut(strings.ReplaceAll(in, "\u00ad", ""), true) {
+		t.Errorf("short snippet: %q", snippetOut(in, true))
 	}
 	// A cut body shows no digit still.
 	if got := (job{Source: "Card 4111" + z + "1111 and 1️⃣", Redact: true, Cut: true}).run().Text; strings.ContainsAny(got, "0123456789") {

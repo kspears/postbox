@@ -35,36 +35,47 @@ import (
 func redact(s string) string { return redactBy(s, mainRules) }
 
 // dropInvisible is what the model reads of s, a text already redacted: without the characters a
-// person cannot see. One of those can part a number, a code or a link from the rest of it, so what
-// is left is redacted again. This only hides more: taking them out first instead would show a code
-// beside what they part it from ("1234", then "50" after a point, reads as an amount). Where only
-// white space changes, as in much ordinary mail, nothing is redacted again, and the white space is
-// laid out last, as numbers it holds apart would be masked as one: either would mask more than
-// before. cut says s is the start of a longer text: taking characters out can bring a number or a
-// link close enough to its end for what followed to matter, so it is redacted as redactCut does. A
-// cut body shows no digit already (see redactCutBody), so only a link can go.
-func dropInvisible(s string, cut bool) string {
+// person cannot see, and with white space that says only what it looks like. cut says s is the start
+// of a longer text.
+func dropInvisible(s string, cut bool) string { return layOut(redactAgain(s, cut)) }
+
+// layOut is s with its white space as compose.LayOut writes it, and none at its ends. It comes after
+// redaction, as numbers a wide gap holds apart could be masked as one once it is narrower.
+func layOut(s string) string { return strings.TrimSpace(compose.LayOut(s)) }
+
+// redactAgain is s, a text already redacted, without the characters a person cannot see. One of
+// those can part a number, a code or a link from the rest of it, so what is left is redacted again.
+// This only hides more: taking them out first instead would show a code beside what they part it
+// from ("1234", then "50" after a point, reads as an amount). Where only white space changes, as in
+// much ordinary mail, nothing is redacted again: that would mask more than before.
+//
+// In a cut text, taking characters out can bring a link to the end, so it goes, and those taken out
+// near the end can bring a number close enough to it for what followed to matter, so the text is then
+// redacted as redactCut does. A cut body shows no digit already (see redactCutBody).
+func redactAgain(s string, cut bool) string {
 	visible := compose.DropUndrawn(s)
-	if withoutSpaces(visible) != withoutSpaces(s) {
-		switch {
-		case !cut:
-			visible = redactBy(visible, againRules)
-		case strings.ContainsAny(visible, "0123456789"):
-			visible = redactCutBy(visible, againRules)
-		default:
-			visible = dropLinkAtEnd(strings.TrimSpace(redactBy(visible, againRules)))
-		}
-		// A digit masked now can leave a variation selector that was part of its keycap.
-		visible = strings.TrimSpace(compose.DropUndrawn(visible))
+	if withoutSpaces(visible) == withoutSpaces(s) {
+		return visible
 	}
-	if visible = compose.LayOut(visible); visible != s {
-		visible = strings.TrimSpace(visible)
+	rules := againRules
+	if strings.Count(visible, "[code]") > strings.Count(s, "[code]") {
+		rules = mainRules // one is the sender's own word in brackets, not a mark
 	}
-	return visible
+	end := s[reachStart(s):]
+	switch {
+	case !cut:
+		visible = redactBy(visible, rules)
+	case strings.ContainsAny(visible, "0123456789") && withoutSpaces(compose.DropUndrawn(end)) != withoutSpaces(end):
+		visible = redactCutBy(visible, rules)
+	default:
+		visible = dropLinkAtEnd(strings.TrimSpace(redactBy(visible, rules)))
+	}
+	// A digit masked now can leave a variation selector that was part of its keycap.
+	return compose.DropUndrawn(visible)
 }
 
 // withoutSpaces is s without its spaces, tabs and line breaks. Those left in are taken out or
-// written as spaces only by DropInvisible.
+// written as spaces only by DropUndrawn.
 func withoutSpaces(s string) string {
 	return strings.Map(func(r rune) rune {
 		if unicode.IsSpace(r) && !strings.ContainsRune("\f\v\u0085", r) {
@@ -310,7 +321,7 @@ var (
 	spaceRules = newNumberRules(`\p{Zs}`, true, 0xff)
 )
 
-// againRules are mainRules for a text redacted already (see dropInvisible).
+// againRules are mainRules for a text redacted already (see redactAgain).
 var againRules = func() numberRules {
 	r := mainRules
 	r.redacted = true

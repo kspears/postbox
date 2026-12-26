@@ -25,7 +25,7 @@ func TestClip(t *testing.T) {
 	if got := clip(strings.Repeat("é", 6), 5); got != strings.Repeat("é", 5)+cutMark {
 		t.Errorf("long: %q", got)
 	}
-	if got := clip("ab\xffcd", 3); got != "ab\xff"+cutMark {
+	if got := clip("ab\xffcd", 3); got != "ab\ufffd"+cutMark {
 		t.Errorf("invalid UTF-8: %q", got)
 	}
 }
