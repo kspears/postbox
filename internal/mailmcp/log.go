@@ -134,10 +134,15 @@ func entryOut(e entry) entry {
 }
 
 // markOlder marks the addresses of an entry written before clipEmail marked them: the one a sender
-// ends with, or every one of a draft's recipients when any reads otherwise, as an address can hold
-// what stands between them.
+// is or ends with, or every one of a draft's recipients when any reads otherwise, as an address can
+// hold what stands between them. A name and an address can both hold a `<`, so what follows the
+// first is judged as well, but for the spaces it starts with, which a name can have there.
 func (e *entry) markOlder() {
-	if i := strings.LastIndexByte(e.Sender, '<') + 1; readsOtherwise(e.Sender[i:]) {
+	first, i := 0, 0
+	if strings.HasSuffix(e.Sender, ">") { // a name stands before the address
+		first, i = strings.IndexByte(e.Sender, '<')+1, strings.LastIndexByte(e.Sender, '<')+1
+	}
+	if readsOtherwise(e.Sender[i:]) || readsOtherwise(strings.TrimLeft(e.Sender[first:], " ")) {
 		e.Sender = e.Sender[:i] + cutMark + e.Sender[i:]
 	}
 	if to, ok := strings.CutPrefix(e.Reason, "to "); ok && e.Action == actDraftSaved && readsOtherwise(to) {

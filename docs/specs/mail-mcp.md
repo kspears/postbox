@@ -850,8 +850,8 @@ a decimal fraction):
 These steps leave a text's own space characters. Characters a person cannot see go next (see `body`
 above), and what is left is redacted once more, as one can stand inside a number, a code or a link,
 unless only white space changed; white space is laid out last. Where the first pass masked some of
-the digits such a character parts, the few beside its mark can stay: more is hidden than without
-the second pass, but not always as much as when the number is typed plainly. The rules:
+the digits such a character parts, the few beside its mark can stay: the second pass never hides
+less, but not always as much as when the number is typed plainly. The rules:
 
 - A one-time code, 4 to 8 digits or two groups of 3 or 4, within 40 characters of a word such
   as code, OTP, passcode, PIN, verification, security, sign-in or login, becomes `[code]`;

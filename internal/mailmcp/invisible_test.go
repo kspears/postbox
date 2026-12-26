@@ -165,6 +165,16 @@ func TestInvisibleCharactersInAddress(t *testing.T) {
 	if got := entryOut(entry{Sender: "Team < Sales <alice@example.test>"}).Sender; got != "Team < Sales <alice@example.test>" {
 		t.Errorf("an ordinary sender: %q", got)
 	}
+	// An address can hold a `<` too, quoted, and the character stand before it.
+	for sender, want := range map[string]string{
+		"Pay <b\u200bc<a@example.test>":      "Pay <bc<[…]a@example.test>",
+		"b\u200bc<a@example.test":            "[…]bc<a@example.test",
+		"Team < Sales < alice@example.test>": "Team < Sales <[…] alice@example.test>",
+	} {
+		if got := entryOut(entry{Sender: sender}).Sender; got != want {
+			t.Errorf("an older entry's %+q: %q, want %q", sender, got, want)
+		}
+	}
 	for reason, want := range map[string]string{
 		"to bob@example.test, pay\u200bpal@example.test":         "to […]bob@example.test, […]paypal@example.test",
 		"to \u00a0alice@example.test, pay\u00a0pal@example.test": "to […] alice@example.test, […]pay pal@example.test",
