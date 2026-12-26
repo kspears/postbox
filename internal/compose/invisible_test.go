@@ -45,9 +45,14 @@ func TestDropInvisible(t *testing.T) {
 		"a flag's tags with no end":      {"🏴" + unseenMark("gbsct"), "🏴"},
 		"a flag's tags, no flag":         {"a" + unseenMark("gbsct") + "\U000e007f", "a"},
 		// ب joins the letter after it and د does not, so there it is not drawn.
-		"non-joiner after د":            {"د\u200cب", "دب"},
-		"non-joiner at a word's end":    {"ب\u200c ب", "ب ب"},
-		"joiner where letters join":     {"ب\u200dب", "بب"},
+		"non-joiner after د":         {"د\u200cب", "دب"},
+		"non-joiner at a word's end": {"ب\u200c ب", "ب ب"},
+		"joiner where letters join":  {"ب\u200dب", "بب"},
+		// Past these the letters may join all the same, and the joiner go unseen.
+		"joiner by a fourth vowel mark": {"ب\u200d\u0651\u064e\u064e\u064eب ب\u0651\u064e\u064e\u064e\u200dب", "ب\u0651\u064e\u064e\u064eب ب\u0651\u064e\u064e\u064eب"},
+		"joiner by marks and selectors": {"ب\u200d\u0651\ufe01\ufe02\u064eب", "ب\u0651\u064eب"},
+		"joiner by an enclosing mark":   {"ب\u200d\u20ddب", "ب\u20ddب"},
+		"joiner by another script":      {"ب\u200dܒ ܒ\u200dب", "بܒ ܒب"},
 		"joiners in a row":              {"ه\u200d\u200d\u200c\u200d", "ه\u200d"},
 		"joiner and another":            {"ه\u200d\u200b ا", "ه ا"},
 		"non-joiner after a virama end": {"क्\u200c .", "क् ."},

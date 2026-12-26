@@ -614,7 +614,8 @@ and `body`.
   - a zero-width joiner between two emoji that one of Unicode 17's sequences joins (👩‍💻);
   - the tags of the flags of England, Scotland and Wales, the only ones Unicode recommends;
   - in Arabic script, a zero-width non-joiner between two letters that would join, and a joiner
-    beside one that has nothing to join; in Indic scripts, a joiner after a virama, a non-joiner
+    beside one that has nothing to join, a letter of another script or a fourth vowel mark on
+    either side counting as something; in Indic scripts, a joiner after a virama, a non-joiner
     between a virama and a letter, and a joiner between a Bengali or Kannada ra and a virama.
     One beside another invisible character goes.
 
@@ -622,8 +623,8 @@ and `body`.
   places nothing can; elsewhere a sender chooses between staying or not of one or two of them, or,
   after 🏴, of a joiner or one of the three flags: under two and a half bits, each paid for with
   emoji or with Arabic or Indic letters; between Latin letters none stay. Four limits remain. In a
-  text in an Indic script, a joiner after a virama can go unseen where the font draws the same
-  without it, so a short message fits in a thousand letters of such a text. Whether a gap in a line
+  text in an Indic script, a joiner or non-joiner after a virama can go unseen where the font draws
+  the same without it, so a short message fits in a thousand letters of such a text. Whether a gap in a line
   of a body is wide is read, one bit a gap, which in plain text goes unseen only where the line
   wraps or a tab happens to be narrow, and so is how far a line is indented. In HTML a sender can
   style a space to any width, a pixel's included, and so spell a message in ordinary spaces; as

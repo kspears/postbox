@@ -176,7 +176,17 @@ func joinsLetters(before string, joiner rune, after string) bool {
 	if joiner == zwnj {
 		return left && right // parts two that would join
 	}
-	return left != right && !invisible(prev) && !invisible(next) // draws the one letter as if joined
+	return left != right && joiningKnown(prev) && joiningKnown(next) // draws the one letter as if joined
+}
+
+// joiningKnown reports whether left and right in joinsLetters are right about r, an Arabic letter or
+// a character that joins none. A letter of another script may join, as may what stands past a mark
+// or an invisible character, and a joiner there go unseen.
+func joiningKnown(r rune) bool {
+	if unicode.IsLetter(r) {
+		return arabicLetter(r)
+	}
+	return unicode.In(r, unicode.Common, unicode.Arabic) && !unicode.IsMark(r) && !invisible(r)
 }
 
 // maxVowelMarks is how many vowel marks after an Arabic letter are looked past.
