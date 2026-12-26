@@ -860,8 +860,9 @@ unless only the white space of a body changed; white space is laid out last. In 
 than 40 characters from its word is shown even where the gap between them is white space, which
 reads as three spaces at most. Where the first pass masked some of the digits such a character
 parts, the few beside its mark can stay: the second pass never hides less, but not always as much as
-when the number is typed plainly. A link's token is shown where a form feed stands in the link after
-something the first pass masked there, such as a user name or a number. The rules:
+when the number is typed plainly. A link's token is shown where the first pass masked something
+before it in the link, such as a user name or a number, but not the token, as a form feed parted the
+link or such a character its `https://`. The rules:
 
 - A one-time code, 4 to 8 digits or two groups of 3 or 4, within 40 characters of a word such
   as code, OTP, passcode, PIN, verification, security, sign-in or login, becomes `[code]`;
