@@ -214,12 +214,13 @@ func redactedOut(v string, cut bool, limit int, mark string) string {
 // clipCut cuts v to at most limit characters, on a character boundary, ending it in mark when
 // anything was cut or cut says v is already the start of something longer. The mark follows the
 // last word, and a redaction mark the limit would split goes whole. Every display cut goes through
-// it, after the characters a person cannot see are taken out (see clip and redactedOut).
+// it, after the characters a person cannot see are taken out of all of v (see clip and redactedOut).
 func clipCut(v string, cut bool, limit int, mark string) string {
 	n := 0
 	for i := range v {
 		if n == limit {
-			return strings.TrimRightFunc(dropMarkCut(v[:i]), unicode.IsSpace) + mark
+			// The limit can split the tags of a flag, or take the emoji after a joiner.
+			return strings.TrimRightFunc(compose.DropInvisible(dropMarkCut(v[:i])), unicode.IsSpace) + mark
 		}
 		n++
 	}

@@ -200,7 +200,7 @@ func TestCutReplyAboveQuote(t *testing.T) {
 	// A code word only the quote holds does not count for the reply's numbers, as on
 	// origin/main (open question 11 of the spec).
 	asked := "Here it is 482913\r\n\r\n> what's the login code they sent?\r\n> Did the bank text you?"
-	if r := (job{Source: asked, Strip: true, Redact: true}).run(); r.Text != "Here it is 482913\r\n\r\n"+quoteOmitted || !r.Quote {
+	if r := (job{Source: asked, Strip: true, Redact: true}).run(); r.Text != "Here it is 482913\n\n"+quoteOmitted || !r.Quote {
 		t.Errorf("code word in the quote: %q", r.Text)
 	}
 	// The text goes on after the quote the cut fell in.

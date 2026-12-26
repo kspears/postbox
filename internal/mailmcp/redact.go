@@ -39,17 +39,32 @@ func redact(s string) string { return redactBy(s, mainRules) }
 // is left is redacted again. This only hides more: taking them out first instead would show a code
 // beside what they part it from ("1234", then "50" after a point, reads as an amount). cut says s
 // is the start of a longer text, so a link that now reaches its end goes, as in redactCut. What was
-// taken out at either end can leave white space there, which goes too.
+// taken out at either end can leave white space there, which goes too. Where only spaces and line
+// ends change, as in much ordinary mail, nothing is redacted again: that would mask more of it.
 func dropInvisible(s string, cut bool) string {
 	visible := compose.DropInvisible(s)
 	if visible == s {
 		return s
 	}
-	visible = strings.TrimSpace(redactBy(visible, againRules))
+	if withoutSpaces(visible) == withoutSpaces(s) {
+		return strings.TrimSpace(visible)
+	}
+	// A digit masked now can leave a variation selector that was part of its keycap.
+	visible = strings.TrimSpace(compose.DropInvisible(redactBy(visible, againRules)))
 	if cut {
 		visible = strings.TrimRightFunc(dropLinkAtEnd(visible), unicode.IsSpace)
 	}
 	return visible
+}
+
+// withoutSpaces is s without its spaces and tabs, and with "\n" for line ends.
+func withoutSpaces(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r == '\t' || unicode.Is(unicode.Zs, r) {
+			return -1
+		}
+		return r
+	}, strings.ReplaceAll(s, "\r\n", "\n"))
 }
 
 // redactBy is redact with rules in place of mainRules.

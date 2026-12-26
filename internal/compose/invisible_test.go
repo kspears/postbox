@@ -24,9 +24,12 @@ func TestDropInvisible(t *testing.T) {
 		"annotations, object mark":     {"a\ufff9b\ufffac\ufffb\ufffcd", "abcd"},
 		"musical, shorthand, Khmer":    {"a\U0001d173b\U0001bca0c\u17b4d\u17b5", "abcd"},
 		"Hangul fillers":               {"a\u115fb\u1160c\u3164d\uffa0e", "abc d e"},
-		"controls are drawn as a gap":  {"a\x00b\x01c\x1b[0m\x7fd\u0080\u0085\u009f", "a b c [0m d   "},
+		"controls are drawn as a gap":  {"a\x00b\x01c\x1b[0m\x7fd\u0080\u0085\u009fe\vf", "a b c [0m d   e f"},
 		"blank Braille":                {"a\u2800b", "a b"},
-		"white space stays":            {"a\tb\nc\r\nd\u00a0e\u2009f\u3000g\u2028h", "a\tb\nc\r\nd\u00a0e\u2009f\u3000g\u2028h"},
+		"tabs, spaces, lines, Ogham":   {"a\tb\n\n  c  d\u1680e", "a\tb\n\n  c  d\u1680e"},
+		"spaces of other widths":       {"a\u00a0b\u2000\u2009c\u200a\u202fd\u205fe\u3000f", "a b  c  d e f"},
+		"no width in a browser":        {"a\fb\rc\u2028d\u2029e\r\nf\r\r\ng", "abcde\nf\ng"},
+		"space at the end of a line":   {"a \t \n \t\n b \u00a0\r\nc\u200b \n\nd \u200b\t", "a\n\n b\nc\n\nd"},
 		"not UTF-8":                    {"a\xffb\u200bc\xe2\x80", "a\xffbc\xe2\x80"},
 		"joiners among Latin letters":  {"a\u200cb\u200dc", "abc"},
 		"joiner between other emoji":   {"😀\u200d😀 👩\u200d❄", "😀😀 👩❄"},
@@ -40,7 +43,7 @@ func TestDropInvisible(t *testing.T) {
 		"joiner where letters join":     {"ب\u200dب", "بب"},
 		"joiners in a row":              {"ه\u200d\u200d\u200c\u200d", "ه\u200d"},
 		"joiner and another":            {"ه\u200d\u200b ا", "ه ا"},
-		"non-joiner after a virama end": {"क्\u200c ", "क् "},
+		"non-joiner after a virama end": {"क्\u200c .", "क् ."},
 	} {
 		got := DropInvisible(c.in)
 		if got != c.want {
@@ -164,6 +167,16 @@ func TestDropInvisibleSmuggling(t *testing.T) {
 			return b.String()
 		},
 		"controls": func(c byte) string { return string(rune(c&0x1F | 0x80)) },
+		"form feeds": func(c byte) string {
+			var b strings.Builder
+			for i := range 8 {
+				b.WriteString([]string{"\f", "\u2028"}[c>>i&1])
+			}
+			return b.String()
+		},
+		"widths of space": func(c byte) string {
+			return string(rune(0x2000)+rune(c>>4)%11) + string(rune(0x2000)+rune(c&15)%11)
+		},
 	}
 	for how, letter := range spell {
 		var hidden strings.Builder
@@ -199,5 +212,17 @@ func TestDropInvisibleLong(t *testing.T) {
 		if took := time.Since(start); took > 3*time.Second {
 			t.Errorf("%+q repeated to 1 MiB took %v", unit, took)
 		}
+	}
+}
+
+// White space a person cannot see at the end of lines spells nothing.
+func TestDropInvisibleLineEnds(t *testing.T) {
+	var with, without strings.Builder
+	for i := range 200 {
+		with.WriteString("Line" + strings.Repeat(" ", i%7) + strings.Repeat("\t", i%3) + strings.Repeat("\u2003", i%2) + "\n")
+		without.WriteString("Line\n")
+	}
+	if got := DropInvisible(with.String()); got != without.String() {
+		t.Errorf("%q", got)
 	}
 }

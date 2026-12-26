@@ -10,15 +10,27 @@ import (
 
 // DropInvisible returns s without the characters a person cannot see, which a sender can spell a
 // message to a model with: control and format characters, variation selectors, tag characters and
-// the others Unicode has a font draw nothing for. One drawn as a gap becomes a space.
+// the others Unicode has a font draw nothing for, and white space at the end of a line. One drawn as
+// a gap becomes a space, and so does a space of another width, which looks much the same.
 //
 // One that emoji or a script needs stays, only where it can change what is drawn (see kept). So
 // none stands beside another, but for a variation selector and the joiner after it, and the tags of
 // a flag.
 func DropInvisible(s string) string {
-	if !strings.ContainsFunc(s, invisible) {
+	if strings.ContainsFunc(s, invisible) {
+		s = dropInvisible(s)
+	}
+	if !strings.Contains(s, " \n") && !strings.Contains(s, "\t\n") && strings.TrimRight(s, " \t") == s {
 		return s
 	}
+	lines := strings.Split(s, "\n")
+	for i, l := range lines {
+		lines[i] = strings.TrimRight(l, " \t")
+	}
+	return strings.Join(lines, "\n")
+}
+
+func dropInvisible(s string) string {
 	var b strings.Builder
 	for i := 0; i < len(s); {
 		r, n := utf8.DecodeRuneInString(s[i:])
@@ -35,21 +47,28 @@ func DropInvisible(s string) string {
 	return b.String()
 }
 
-// invisible reports a character DropInvisible may take out. White space is not one, nor are the
-// format characters that are drawn, such as the Arabic number sign.
+// invisible reports a character DropInvisible may take out or write as a space. The format
+// characters that are drawn, such as the Arabic number sign, are not.
 func invisible(r rune) bool {
-	return unicode.Is(gaps, r) || r == '\uFFFC' ||
+	return unicode.Is(gaps, r) || strings.ContainsRune(noWidth, r) ||
 		!seen(r) && !unicode.IsSpace(r) && !unicode.Is(unicode.Prepended_Concatenation_Mark, r)
 }
 
-// gaps are the characters drawn as a gap that are not white space to a reader: the control
-// characters but tab and the line breaks, the Hangul fillers and the blank Braille pattern.
+// noWidth are characters Chromium draws nothing for, in no width, that seen or unicode.IsSpace
+// passes: the carriage return, the form feed, the line and paragraph separators and the object
+// replacement character.
+const noWidth = "\r\f\u2028\u2029\uFFFC"
+
+// gaps are the characters drawn as a gap: the control characters but tab and those that end a line
+// or have no width, the spaces but the plain one and the Ogham one, which has a line through it,
+// the Hangul fillers and the blank Braille pattern.
 var gaps = &unicode.RangeTable{
 	R16: []unicode.Range16{
-		{0x00, 0x08, 1}, {0x0E, 0x1F, 1}, {0x7F, 0x9F, 1},
-		{0x2800, 0x2800, 1}, {0x3164, 0x3164, 1}, {0xFFA0, 0xFFA0, 1},
+		{0x00, 0x08, 1}, {0x0B, 0x0B, 1}, {0x0E, 0x1F, 1}, {0x7F, 0xA0, 1},
+		{0x2000, 0x200A, 1}, {0x202F, 0x202F, 1}, {0x205F, 0x205F, 1}, {0x2800, 0x2800, 1},
+		{0x3000, 0x3000, 1}, {0x3164, 0x3164, 1}, {0xFFA0, 0xFFA0, 1},
 	},
-	LatinOffset: 3,
+	LatinOffset: 4,
 }
 
 const (
@@ -73,7 +92,7 @@ func kept(before, s string) int {
 	switch {
 	case r == emojiVar && (unicode.Is(textEmoji, prev) || next == '\u20E3' && strings.ContainsRune("0123456789#*", prev)),
 		r == zwj && joinsEmoji(before, next),
-		(r == zwj || r == zwnj) && !invisible(prev) && !invisible(next) && joinsLetters(before, r, s[n:]):
+		(r == zwj || r == zwnj) && !invisible(prev) && (!invisible(next) || unicode.Is(gaps, next)) && joinsLetters(before, r, s[n:]):
 		return n
 	case prev == '🏴':
 		for _, flag := range []string{"gbeng", "gbsct", "gbwls"} {

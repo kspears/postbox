@@ -27,6 +27,7 @@ var unseen = map[string]string{
 	"unassigned ignored": "\u2065\ufff0\U000e0fff",
 	"operators":          "\u2061\u2064\u206a",
 	"annotation, object": "\ufff9\ufffb\ufffc",
+	"form feed, lines":   "\f\u2028\u2029",
 }
 
 // No field of any result has them, and what a person sees is left as it was.
@@ -87,6 +88,19 @@ func TestInvisibleCharactersGo(t *testing.T) {
 		older := entry{Sender: v("Al~ice <alice@example.test>"), Subject: m.Subject}
 		check("an entry of an older log", entryOut(older), `Alice <alice@example.test>"`, `"Your order"`)
 		check("an error", errorResult(v("The mail server could not do that: Fr~om")).Content[0].(*mcp.TextContent).Text, "From")
+	}
+	// A limit that splits a flag's tags, or parts a joiner from what it joins, leaves none.
+	for _, s := range []string{"🏴\U000e0067\U000e0062\U000e0073\U000e0063\U000e0074\U000e007f", "👩\u200d💻"} {
+		for pad := range maxHeaderSubject {
+			got := subjectOut(strings.Repeat("x", pad)+s+strings.Repeat("y", maxHeaderSubject), false)
+			if compose.DropInvisible(got) != got {
+				t.Fatalf("cut after %d: %+q", pad, got)
+			}
+		}
+	}
+	// A digit masked only now takes its keycap's selector with it.
+	if got := subjectOut("Card 4111\u200b1111\u200b1111\u200b1111\ufe0f\u20e3", false); got != "Card [card ••1111]\u20e3" {
+		t.Errorf("masked keycap: %+q", got)
 	}
 	// A control character is drawn as a gap.
 	if got := subjectOut("a\x01b\u009fc", false); got != "a b c" {
@@ -174,12 +188,12 @@ func TestInvisibleCharactersKeepMasks(t *testing.T) {
 func TestInvisibleCharactersAssembled(t *testing.T) {
 	pieces := []string{"https://", "http://", "x.test/", "?t=", "user:pw@", "AbCdEfGhIjKlMnOpQrStUv", "a8f3k2m9", "x7q4w1z6b5n0",
 		"4111", "1111 1111", "4111111111111111", "482913", "482 913", "code", "one time", "[code]", "[number ••1234]", "1234", "12", "7",
-		"123-45-6789", "2026-12-11", "07:15", "555-123-4567", "0.123451206", "$", ".", ",", "-", " ", " ", "\u00a0", "\n", "/", "words", "(", ")", "[", "]", "\ue000", "\xff"}
+		"123-45-6789", "2026-12-11", "07:15", "555-123-4567", "0.123451206", "$", ".", ",", "-", " ", " ", "\u00a0", "\n", "\r\n", "\u2009", "/", "words", "(", ")", "[", "]", "\ue000", "\xff"}
 	var between []string
 	for _, x := range unseen {
 		between = append(between, x)
 	}
-	between = append(between, "\u200b", "\u200b", "\x01", "\u2800")
+	between = append(between, "\r", "\f", "\u200b", "\u200b", "\x01", "\u2800")
 	r := rand.New(rand.NewPCG(3, 4))
 	changed := 0
 	for range 50_000 {
@@ -205,8 +219,10 @@ func TestInvisibleCharactersAssembled(t *testing.T) {
 		if again := dropInvisible(got, false); again != got {
 			t.Fatalf("%+q: dropped again is %+q, not %+q", in, again, got)
 		}
-		if plain := redact(without.String()); dropInvisible(plain, false) != plain {
-			t.Fatalf("%+q has nothing to take out and changes", without.String())
+		// Other spaces and line ends alone mask no more than before.
+		plain := redact(without.String())
+		if got, want := dropInvisible(plain, false), compose.DropInvisible(plain); got != want && got != strings.TrimSpace(want) {
+			t.Fatalf("%+q has nothing to take out and changes:\n got  %+q\n want %+q", without.String(), got, want)
 		}
 	}
 	if changed < 1000 {
