@@ -249,10 +249,11 @@ clients hide, such as text after a self-closed `<template/>`, is sent as the rea
 `head` left open hides what follows in Postbox's reader, and Claude reads the same. The
 untrusted-content wrapper, not this filter, is what keeps such text from being taken as
 instructions. A conversation's `snippet` is the one Postbox shows in its list, which can include
-text the message hides. Characters a person cannot see, such as zero-width characters and Unicode's
-tag characters, are left out of what senders write before Claude reads it, but for the few that
-emoji, Arabic script and Indic scripts need, and white space is reduced to how it looks in plain
-text; an email address that held one starts with `[…]`. Codes, card and account numbers, SSNs and
+text the message hides. Characters a person cannot see, such as zero-width characters and
+Unicode's tag characters, are left out of what senders write before Claude reads it, but for
+the few that emoji need. That takes the joiners and non-joiners out of Persian, Arabic and
+Indic text, whose letters stay the same. White space is reduced to how it looks in plain text;
+an email address that held one starts with `[…]`. Codes, card and account numbers, SSNs and
 link tokens are masked before text leaves the server, best effort: long digit runs with no
 separator, digits glued to letters, links glued to the word before them, codes written digit by
 digit and full-width digits get through (see

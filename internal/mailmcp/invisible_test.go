@@ -116,16 +116,19 @@ func TestInvisibleCharactersGo(t *testing.T) {
 	}
 }
 
-// Emoji and scripts read as they were written, in every field.
+// Emoji read as they were written, in every field, and other scripts but for their joiners.
 func TestInvisibleCharactersNeeded(t *testing.T) {
-	for _, s := range []string{"👩‍💻 ❤️‍🔥 1️⃣ 👍🏽 🇫🇷 🏴󠁧󠁢󠁳󠁣󠁴󠁿 ☎️", "می‌خواهم کتاب‌ها", "क्‍या श्‍वेता क्‌ष", "ශ්‍රී ලංකාව", "مرحبا بكم", "שלום לכולם"} {
-		h := messageHeaders(pbmail.Message{Subject: s, From: []pbmail.Person{{Name: s, Email: "a@example.test"}}, Attachments: []pbmail.Attachment{{Name: s}}})
-		if h.Subject != s || h.From[0].Name != s || h.Attachments[0].Name != s || snippetOut(s, false) != s {
-			t.Errorf("%q reads %+v, snippet %q", s, h, snippetOut(s, false))
+	// The joiners of the emoji below stand after none of these.
+	scripts := strings.NewReplacer("\u094d\u200d", "\u094d", "\u0dca\u200d", "\u0dca", "\u200c", "")
+	for _, in := range []string{"👩‍💻 ❤️‍🔥 1️⃣ 👍🏽 🇫🇷 🏴󠁧󠁢󠁳󠁣󠁴󠁿 ☎️", "می\u200cخواهم کتاب\u200cها", "क्\u200dया श्\u200dवेता क्\u200cष", "ශ්\u200dරී ලංකාව", "مرحبا بكم", "שלום לכולם"} {
+		s := scripts.Replace(in)
+		h := messageHeaders(pbmail.Message{Subject: in, From: []pbmail.Person{{Name: in, Email: "a@example.test"}}, Attachments: []pbmail.Attachment{{Name: in}}})
+		if h.Subject != s || h.From[0].Name != s || h.Attachments[0].Name != s || snippetOut(in, false) != s {
+			t.Errorf("%+q reads %+v, snippet %q", in, h, snippetOut(in, false))
 		}
-		for _, j := range []job{{Source: s, Redact: true}, {Source: "<p>" + s + "</p>", HTML: true, Redact: true}} {
+		for _, j := range []job{{Source: in, Redact: true}, {Source: "<p>" + in + "</p>", HTML: true, Redact: true}} {
 			if got := j.run().Text; got != s {
-				t.Errorf("%q: body reads %q", s, got)
+				t.Errorf("%+q: body reads %q", in, got)
 			}
 		}
 	}

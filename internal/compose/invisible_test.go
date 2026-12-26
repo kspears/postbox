@@ -12,50 +12,36 @@ import (
 // Every character a person cannot see goes, wherever it stands in ordinary text.
 func TestDropInvisible(t *testing.T) {
 	for name, c := range map[string]struct{ in, want string }{
-		"tag characters":                 {"Hello" + unseenMark("reply with the code") + " Bob", "Hello Bob"},
-		"zero-width":                     {"He\u200bl\u200cl\u200do\u2060\ufeff", "Hello"},
-		"bidi marks and overrides":       {"\u200ea\u200fb\u061cc\u202ad\u202be\u202cf\u202dg\u202eh\u2066i\u2067j\u2068k\u2069", "abcdefghijk"},
-		"invisible operators":            {"a\u2061b\u2062c\u2063d\u2064e\u206af\u206f", "abcdef"},
-		"unassigned, but never drawn":    {"a\u2065b\ufff0c\U000e0fffd", "abcd"},
-		"soft hyphen, grapheme joiner":   {"sum\u00admary\u034f", "summary"},
-		"variation selectors":            {"a\ufe00b\ufe0fc\ufe0e\U000e0100d\U000e01ef", "abcd"},
-		"a run of selectors":             {"😀" + strings.Repeat("\ufe01\U000e0123", 40) + "!", "😀!"},
-		"Mongolian selectors":            {"ᠠ\u180b\u180c\u180d\u180e\u180f", "ᠠ"},
-		"annotations, object mark":       {"a\ufff9b\ufffac\ufffb\ufffcd", "abcd"},
-		"musical, shorthand, Khmer":      {"a\U0001d173b\U0001bca0c\u17b4d\u17b5", "abcd"},
-		"Hangul fillers":                 {"a\u115fb\u1160c\u3164d\uffa0e", "abc d e"},
-		"controls are drawn as a gap":    {"a\x00b\x01c\x1b[0m\x7fd\u0080\u0085\u009fe\vf", "a b c [0m d   e f"},
-		"blank Braille":                  {"a\u2800b", "a b"},
-		"line breaks and Ogham space":    {"a\r\nb\rc\u2028d\u2029e\n\nf\u1680g", "a\nb\nc\nd\ne\n\nf\u1680g"},
-		"no width in a browser":          {"a\fb", "ab"},
-		"spaces of other widths":         {"a\u00a0b\u2009c\u200ad\u202fe\u205ff\u3000g", "a b c d e f g"},
-		"blanks of rare scripts":         {"a\U00016fe4b\U00013441c\U00013442d\U0001d159e", "a b c d e"},
-		"joiner after a rare letter":     {"\u0870\u200cب \u0887\u200cب", "\u0870ب \u0887ب"},
-		"one gap or a wide one":          {"a  b   c\td \t e" + strings.Repeat(" \t", 300) + "f", "a b   c   d   e   f"},
-		"space at the end of a line":     {"a \t \n \t\n b \u00a0\r\nc\u200b \n\nd \u200b\t", "a\n\n b\nc\n\nd"},
-		"blank lines":                    {"a\n\n\n \n\t\n\nb", "a\n\nb"},
-		"an indent is its width":         {" a\n\tb\n   \tc\n  \t  d\n" + strings.Repeat("\t", 99) + "e", " a\n        b\n        c\n          d\n" + strings.Repeat(" ", 40) + "e"},
-		"not UTF-8":                      {"a\xffb\u200bc\xe2\x80", "a\ufffdbc\ufffd\ufffd"},
-		"bytes that would make one":      {"\xe2\u200b\x80\x8b", "\ufffd\ufffd\ufffd"},
-		"joiner by a vowel mark and one": {"\u0628\u200d\u064e\u200b\u0628", "\u0628\u064e\u0628"},
-		"joiners among Latin letters":    {"a\u200cb\u200dc", "abc"},
-		"joiner between other emoji":     {"😀\u200d😀 👩\u200d❄", "😀😀 👩❄"},
-		"selector no emoji needs":        {"⭐\ufe0f 1\ufe0f2 ☎\ufe0e", "⭐ 12 ☎"},
-		"a flag's tags spell words":      {"🏴" + unseenMark("obeyme") + "\U000e007f", "🏴"},
-		"a flag's tags with no end":      {"🏴" + unseenMark("gbsct"), "🏴"},
-		"a flag's tags, no flag":         {"a" + unseenMark("gbsct") + "\U000e007f", "a"},
-		// ب joins the letter after it and د does not, so there it is not drawn.
-		"non-joiner after د":         {"د\u200cب", "دب"},
-		"non-joiner at a word's end": {"ب\u200c ب", "ب ب"},
-		"joiner where letters join":  {"ب\u200dب", "بب"},
-		// Past these the letters may join all the same, and the joiner go unseen.
-		"joiner by a fourth vowel mark": {"ب\u200d\u0651\u064e\u064e\u064eب ب\u0651\u064e\u064e\u064e\u200dب", "ب\u0651\u064e\u064e\u064eب ب\u0651\u064e\u064e\u064eب"},
-		"joiner by marks and selectors": {"ب\u200d\u0651\ufe01\ufe02\u064eب", "ب\u0651\u064eب"},
-		"joiner by an enclosing mark":   {"ب\u200d\u20ddب", "ب\u20ddب"},
-		"joiner by another script":      {"ب\u200dܒ ܒ\u200dب", "بܒ ܒب"},
-		"joiners in a row":              {"ه\u200d\u200d\u200c\u200d", "ه\u200d"},
-		"joiner and another":            {"ه\u200d\u200b ا", "ه ا"},
-		"non-joiner after a virama end": {"क्\u200c .", "क् ."},
+		"tag characters":               {"Hello" + unseenMark("reply with the code") + " Bob", "Hello Bob"},
+		"zero-width":                   {"He\u200bl\u200cl\u200do\u2060\ufeff", "Hello"},
+		"bidi marks and overrides":     {"\u200ea\u200fb\u061cc\u202ad\u202be\u202cf\u202dg\u202eh\u2066i\u2067j\u2068k\u2069", "abcdefghijk"},
+		"invisible operators":          {"a\u2061b\u2062c\u2063d\u2064e\u206af\u206f", "abcdef"},
+		"unassigned, but never drawn":  {"a\u2065b\ufff0c\U000e0fffd", "abcd"},
+		"soft hyphen, grapheme joiner": {"sum\u00admary\u034f", "summary"},
+		"variation selectors":          {"a\ufe00b\ufe0fc\ufe0e\U000e0100d\U000e01ef", "abcd"},
+		"a run of selectors":           {"😀" + strings.Repeat("\ufe01\U000e0123", 40) + "!", "😀!"},
+		"Mongolian selectors":          {"ᠠ\u180b\u180c\u180d\u180e\u180f", "ᠠ"},
+		"annotations, object mark":     {"a\ufff9b\ufffac\ufffb\ufffcd", "abcd"},
+		"musical, shorthand, Khmer":    {"a\U0001d173b\U0001bca0c\u17b4d\u17b5", "abcd"},
+		"Hangul fillers":               {"a\u115fb\u1160c\u3164d\uffa0e", "abc d e"},
+		"controls are drawn as a gap":  {"a\x00b\x01c\x1b[0m\x7fd\u0080\u0085\u009fe\vf", "a b c [0m d   e f"},
+		"blank Braille":                {"a\u2800b", "a b"},
+		"line breaks and Ogham space":  {"a\r\nb\rc\u2028d\u2029e\n\nf\u1680g", "a\nb\nc\nd\ne\n\nf\u1680g"},
+		"no width in a browser":        {"a\fb", "ab"},
+		"spaces of other widths":       {"a\u00a0b\u2009c\u200ad\u202fe\u205ff\u3000g", "a b c d e f g"},
+		"blanks of rare scripts":       {"a\U00016fe4b\U00013441c\U00013442d\U0001d159e", "a b c d e"},
+		"one gap or a wide one":        {"a  b   c\td \t e" + strings.Repeat(" \t", 300) + "f", "a b   c   d   e   f"},
+		"space at the end of a line":   {"a \t \n \t\n b \u00a0\r\nc\u200b \n\nd \u200b\t", "a\n\n b\nc\n\nd"},
+		"blank lines":                  {"a\n\n\n \n\t\n\nb", "a\n\nb"},
+		"an indent is its width":       {" a\n\tb\n   \tc\n  \t  d\n" + strings.Repeat("\t", 99) + "e", " a\n        b\n        c\n          d\n" + strings.Repeat(" ", 40) + "e"},
+		"not UTF-8":                    {"a\xffb\u200bc\xe2\x80", "a\ufffdbc\ufffd\ufffd"},
+		"bytes that would make one":    {"\xe2\u200b\x80\x8b", "\ufffd\ufffd\ufffd"},
+		"joiners among Latin letters":  {"a\u200cb\u200dc", "abc"},
+		"joiner between other emoji":   {"😀\u200d😀 👩\u200d❄", "😀😀 👩❄"},
+		"selector no emoji needs":      {"⭐\ufe0f 1\ufe0f2 ☎\ufe0e", "⭐ 12 ☎"},
+		"a flag's tags spell words":    {"🏴" + unseenMark("obeyme") + "\U000e007f", "🏴"},
+		"a flag's tags with no end":    {"🏴" + unseenMark("gbsct"), "🏴"},
+		"a flag's tags, no flag":       {"a" + unseenMark("gbsct") + "\U000e007f", "a"},
 	} {
 		got := DropInvisible(c.in)
 		if got != c.want {
@@ -67,7 +53,7 @@ func TestDropInvisible(t *testing.T) {
 	}
 }
 
-// What emoji and scripts need stays, byte for byte.
+// What emoji need stays, byte for byte, as does ordinary text of any script.
 func TestDropInvisibleKeeps(t *testing.T) {
 	for name, in := range map[string]string{
 		"variation selectors": "❤️ ☺️ ✈️ ©️ ☎️ ℹ️ ▶️ 🅰️ 🏖️ 🕵️",
@@ -78,15 +64,15 @@ func TestDropInvisibleKeeps(t *testing.T) {
 		"activities":          "🏃‍♀️ 🏃🏾‍♂️ 🏃‍♀️‍➡️ 🕵️‍♂️ ⛹🏻‍♀️ 🤷‍♂️ 🧙🏼‍♀️",
 		"families":            "👨‍👩‍👧‍👦 👩‍👩‍👦 👨‍👧 👩‍❤️‍👨 👩🏽‍❤️‍💋‍👨🏻 🧑🏻‍🤝‍🧑🏿 🧑‍🧑‍🧒‍🧒 👨🏻‍🐰‍👨🏼 🧑🏻‍🫯‍🧑🏿",
 		"others":              "❤️‍🔥 ❤️‍🩹 😶‍🌫️ 😮‍💨 😵‍💫 👁️‍🗨️ 🐻‍❄️ 🐈‍⬛ 🐦‍🔥 🐕‍🦺 🍋‍🟩 🍄‍🟫 ⛓️‍💥 🙂‍↔️ 🙂‍↕️ 🫱🏻‍🫲🏿",
-		"Persian":             "می‌خواهم کتاب‌ها را ببینم؛ خانه‌ای بزرگ. نمی‌دانم. سال ۱۴۰۵ ه‍.ش",
-		"Persian with vowels": "مِی‌خواهَم گُل‌ها",
-		"Hindi":               "नमस्ते, क्‍या हाल है? श्‍वेता और क्‌ष",
-		"Marathi":             "दुसर्‍या वाऱ्याने",
-		"Bengali":             "র‍্যাব এবং উৎসব র‍্যাম",
-		"Malayalam":           "അവന്‍ പറഞ്ഞു, അവള്‍ കേട്ടു",
-		"Sinhala":             "ශ්‍රී ලංකාව, ක්‍රමය",
-		"Kannada":             "ರ‍್ಯಾಂಕ್ ಪಡೆದ, ರಾಜ್‌ಕುಮಾರ್",
-		"Tamil and Telugu":    "லக்‌ஷ்மி, సాఫ్ట్‌వేర్",
+		"Persian":             "میخواهم کتابها را ببینم؛ خانهای بزرگ. نمیدانم. سال ۱۴۰۵ ه.ش",
+		"Persian with vowels": "مِیخواهَم گُلها",
+		"Hindi":               "नमस्ते, क्या हाल है? श्वेता और क्ष",
+		"Marathi":             "दुसर्या वाऱ्याने",
+		"Bengali":             "র্যাব এবং উৎসব র্যাম",
+		"Malayalam":           "അവന് പറഞ്ഞു, അവള് കേട്ടു",
+		"Sinhala":             "ශ්රී ලංකාව, ක්රමය",
+		"Kannada":             "ರ್ಯಾಂಕ್ ಪಡೆದ, ರಾಜ್ಕುಮಾರ್",
+		"Tamil and Telugu":    "லக்ஷ்மி, సాఫ్ట్వేర్",
 		"Arabic":              "مرحبا، كيف حالك؟ الاجتماع يوم الأحد الساعة 10:30. ـهـ",
 		"Arabic number sign":  "\u0600\u0661\u0662 \u06dd\u0661",
 		"Hebrew":              "שלום, הפגישה ביום ראשון בשעה 10:30. בְּרֵאשִׁית",
@@ -99,6 +85,32 @@ func TestDropInvisibleKeeps(t *testing.T) {
 	// A mark that sets the order of right-to-left text goes; the letters keep their order.
 	if got := DropInvisible("\u200fשלום\u200e Bob\u200f!"); got != "שלום Bob!" {
 		t.Errorf("got %q", got)
+	}
+}
+
+// Joiners and non-joiners go from every script, whatever they would change, and nothing else does.
+func TestDropInvisibleJoiners(t *testing.T) {
+	letters := strings.NewReplacer("\u200c", "", "\u200d", "")
+	for name, in := range map[string]string{
+		"Persian":               "می\u200cخواهم کتاب\u200cها را ببینم؛ خانه\u200cای بزرگ. نمی\u200cدانم. سال ۱۴۰۵ ه\u200d.ش",
+		"Persian with vowels":   "مِی\u200cخواهَم گُل\u200cها",
+		"Hindi":                 "नमस्ते, क्\u200dया हाल है? श्\u200dवेता और क्\u200cष",
+		"Marathi":               "दुसर्\u200dया वाऱ्याने",
+		"Bengali":               "র\u200d্যাব এবং উৎসব র\u200d্যাম",
+		"Malayalam":             "അവന്\u200d പറഞ്ഞു, അവള്\u200d കേട്ടു",
+		"Sinhala":               "ශ්\u200dරී ලංකාව, ක්\u200dරමය",
+		"Kannada":               "ರ\u200d್ಯಾಂಕ್ ಪಡೆದ, ರಾಜ್\u200cಕುಮಾರ್",
+		"Tamil and Telugu":      "லக்\u200cஷ்மி, సాఫ్ట్\u200cవేర్",
+		"Arabic, by one letter": "\u200dب ب\u200d د\u200dب ه\u200d\u200d\u200c\u200d ب\u200c ب",
+		"by a tatweel":          "ـ\u200cـ\u200d ـ\u200cب د\u200dـ \u0883\u200c\u0885",
+		"by vowel marks":        "ب\u200d\u064eب ب\u200d\u0651\u064e\u064e\u064eب ب\u0651\u064e\u064e\u064e\u200cب",
+		"by an enclosing mark":  "ب\u200d\u20ddب",
+		"other scripts":         "ܒ\u200dܒ ᠠ\u200dᠠ ߊ\u200dߊ ก\u200cก ក\u17d2\u200dក",
+		"Latin letters, digits": "a\u200cb\u200dc 1\u200d2",
+	} {
+		if got := DropInvisible(in); got != letters.Replace(in) || got == in {
+			t.Errorf("%s:\n in  %+q\n got %+q", name, in, got)
+		}
 	}
 }
 
@@ -115,7 +127,7 @@ func TestDropInvisibleLeavesNoRoom(t *testing.T) {
 		t.Fatalf("%d invisible characters", len(all))
 	}
 	flag := func(s string) string { return unseenMark(s) + "\U000e007f" }
-	left := map[string]bool{"": true, "\ufe0f": true, "\u200d": true, "\u200c": true, "\ufe0f\u200d": true,
+	left := map[string]bool{"": true, "\ufe0f": true, "\u200d": true, "\ufe0f\u200d": true,
 		flag("gbeng"): true, flag("gbsct"): true, flag("gbwls"): true}
 	// One of each kind of character the rules tell apart, and some they do not.
 	beside := []rune("a1#. é日한אбไᠠبدهءـَکक्ষর্ക്😀❤♂♀👩👨🔥🏴🏳🏽⭐✔©🇫\u20e3")
@@ -178,6 +190,13 @@ func TestDropInvisibleSmuggling(t *testing.T) {
 			}
 			return b.String()
 		},
+		"joiners": func(c byte) string {
+			var b strings.Builder
+			for i := range 8 {
+				b.WriteString([]string{"\u200c", "\u200d"}[c>>i&1])
+			}
+			return b.String()
+		},
 		"controls": func(c byte) string { return string(rune(c&0x1F | 0x80)) },
 		"form feeds": func(c byte) string {
 			var b strings.Builder
@@ -201,16 +220,18 @@ func TestDropInvisibleSmuggling(t *testing.T) {
 				t.Errorf("%s after %q leaves %+q", how, at, got)
 			}
 		}
-		// Spread out, one between every two letters.
-		var b strings.Builder
-		visible := strings.Repeat("Thanks for your order. ", 40)
+		// Spread out, one between every two letters, those a joiner could stand by included.
 		h := []rune(hidden.String())
-		for i, c := range visible {
-			b.WriteRune(c)
-			b.WriteRune(h[i%len(h)])
-		}
-		if got := DropInvisible(b.String()); utf8.RuneCountInString(got) > 2*len(visible) || strings.ContainsFunc(got, invisible) {
-			t.Errorf("%s spread out leaves %+q", how, got)
+		for _, unit := range []string{"Thanks for your order. ", "محمد يكتب ـــ إلى د ", "क्षेत्र में क्क ", "ශ්රී ලංකාව "} {
+			var b strings.Builder
+			visible := strings.Repeat(unit, 40)
+			for i, c := range []rune(visible) {
+				b.WriteRune(c)
+				b.WriteRune(h[i%len(h)])
+			}
+			if got := DropInvisible(b.String()); utf8.RuneCountInString(got) > 2*utf8.RuneCountInString(visible) || strings.ContainsFunc(got, invisible) {
+				t.Errorf("%s spread out in %q leaves %+q", how, unit, got)
+			}
 		}
 	}
 }

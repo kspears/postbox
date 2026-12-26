@@ -5,8 +5,6 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
-
-	"golang.org/x/text/unicode/norm"
 )
 
 // DropInvisible returns s without what a person cannot see and a sender can spell a message to a
@@ -14,9 +12,10 @@ import (
 // font draw nothing for. White space, which can spell one too, says no more than what it looks like
 // (see LayOut), and a character drawn as a gap counts as white space.
 //
-// An invisible character that emoji or a script needs stays, only where it can change what is drawn
-// (see kept). So none stands beside another, but for a variation selector and the joiner after it,
-// and the tags of a flag.
+// An invisible character that an emoji needs stays, only where it can change what is drawn (see
+// kept). So none stands beside another, but for a variation selector and the joiner after it, and
+// the tags of a flag. The joiners and non-joiners of Persian, Arabic and Indic text go like any
+// other: the letters stay, and what a font draws alike with one or without leaves room to spell in.
 func DropInvisible(s string) string { return LayOut(DropUndrawn(s)) }
 
 // DropUndrawn is DropInvisible for a text to lay out later: each run of white space keeps its
@@ -103,7 +102,6 @@ func LayOut(s string) string {
 }
 
 const (
-	zwnj     = '\u200C'
 	zwj      = '\u200D'
 	emojiVar = '\uFE0F' // asks for the character before it as an emoji
 )
@@ -113,17 +111,14 @@ const (
 //
 //   - an emoji variation selector after a character drawn as text without it, or in a keycap;
 //   - a zero-width joiner between two emoji Unicode joins into one;
-//   - the tags of the flags of England, Scotland and Wales;
-//   - a zero-width joiner or non-joiner, with no other invisible character beside it, that changes
-//     how the letters around it are joined (see joinsLetters).
+//   - the tags of the flags of England, Scotland and Wales.
 func kept(before, s string) int {
 	r, n := utf8.DecodeRuneInString(s)
 	next, _ := utf8.DecodeRuneInString(s[n:])
 	prev, _ := utf8.DecodeLastRuneInString(before)
 	switch {
 	case r == emojiVar && (unicode.Is(textEmoji, prev) || next == '\u20E3' && strings.ContainsRune("0123456789#*", prev)),
-		r == zwj && joinsEmoji(before, next),
-		(r == zwj || r == zwnj) && !invisible(prev) && !invisible(next) && joinsLetters(before, r, s[n:]):
+		r == zwj && joinsEmoji(before, next):
 		return n
 	case prev == '🏴':
 		for _, flag := range []string{"gbeng", "gbsct", "gbwls"} {
@@ -148,73 +143,6 @@ func joinsEmoji(before string, next rune) bool {
 	}
 	return strings.ContainsRune(first, prev)
 }
-
-// joinsLetters reports whether joiner, a zero-width joiner or non-joiner between before and after,
-// changes how the letters beside it are drawn: in Arabic script, or beside the virama of an Indic
-// one, whose conjuncts it makes or parts.
-func joinsLetters(before string, joiner rune, after string) bool {
-	prev, _ := utf8.DecodeLastRuneInString(before)
-	next, _ := utf8.DecodeRuneInString(after)
-	if virama(prev) {
-		return joiner == zwj || unicode.IsLetter(next)
-	}
-	if joiner == zwj && (prev == '\u09B0' || prev == '\u0CB0') && virama(next) {
-		return true // Bengali and Kannada: ra keeps its full form
-	}
-	for range maxVowelMarks {
-		if r, n := utf8.DecodeLastRuneInString(before); unicode.Is(unicode.Mn, r) {
-			before = before[:len(before)-n]
-		}
-		if r, n := utf8.DecodeRuneInString(after); unicode.Is(unicode.Mn, r) {
-			after = after[n:]
-		}
-	}
-	prev, _ = utf8.DecodeLastRuneInString(before)
-	next, _ = utf8.DecodeRuneInString(after)
-	left := arabicLetter(prev) && !unicode.Is(joinsNoNext, prev)
-	right := arabicLetter(next) && !unicode.Is(joinsNone, next)
-	if joiner == zwnj {
-		return left && right // parts two that would join
-	}
-	return left != right && joiningKnown(prev) && joiningKnown(next) // draws the one letter as if joined
-}
-
-// joiningKnown reports whether left and right in joinsLetters are right about r, an Arabic letter or
-// a character that joins none. A letter of another script may join, as may what stands past a mark
-// or an invisible character, and a joiner there go unseen.
-func joiningKnown(r rune) bool {
-	if unicode.IsLetter(r) {
-		return arabicLetter(r)
-	}
-	return unicode.In(r, unicode.Common, unicode.Arabic) && !unicode.IsMark(r) && !invisible(r)
-}
-
-// maxVowelMarks is how many vowel marks after an Arabic letter are looked past.
-const maxVowelMarks = 3
-
-func virama(r rune) bool {
-	return r >= utf8.RuneSelf && norm.NFC.PropertiesString(string(r)).CCC() == 9
-}
-
-func arabicLetter(r rune) bool {
-	return r >= 0x620 && r <= 0x8FF && unicode.IsLetter(r) && (unicode.Is(unicode.Arabic, r) || r == '\u0640')
-}
-
-// joinsNone are the Arabic letters that join no other, and joinsNoNext those and the ones that
-// join only the letter before them (Joining_Type U and R).
-var (
-	joinsNone = &unicode.RangeTable{R16: []unicode.Range16{
-		{0x621, 0x621, 1}, {0x674, 0x674, 1}, {0x6E5, 0x6E6, 1}, {0x887, 0x887, 1},
-		{0x8AD, 0x8AD, 1}, {0x8C9, 0x8C9, 1},
-	}}
-	joinsNoNext = &unicode.RangeTable{R16: []unicode.Range16{
-		{0x621, 0x625, 1}, {0x627, 0x629, 2}, {0x62F, 0x632, 1}, {0x648, 0x648, 1}, {0x671, 0x677, 1},
-		{0x688, 0x699, 1}, {0x6C0, 0x6C0, 1}, {0x6C3, 0x6CB, 1}, {0x6CD, 0x6CF, 2}, {0x6D2, 0x6D3, 1},
-		{0x6D5, 0x6D5, 1}, {0x6E5, 0x6E6, 1}, {0x6EE, 0x6EF, 1}, {0x759, 0x75B, 1}, {0x76B, 0x76C, 1},
-		{0x771, 0x771, 1}, {0x773, 0x774, 1}, {0x778, 0x779, 1}, {0x870, 0x882, 1}, {0x887, 0x887, 1},
-		{0x88E, 0x88E, 1}, {0x8AA, 0x8AE, 1}, {0x8B1, 0x8B2, 1}, {0x8B9, 0x8B9, 1}, {0x8C9, 0x8C9, 1},
-	}}
-)
 
 // textEmoji are the emoji drawn as text without a variation selector (Emoji and not
 // Emoji_Presentation in Unicode 17), but for the keycap characters.

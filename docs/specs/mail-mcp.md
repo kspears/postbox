@@ -608,33 +608,30 @@ and `body`.
   read back. Where a character other than white space went, the text is redacted once more, with
   two spaces as one. That takes the word in a `[code]` mark for a code word too, so another short
   number near one can go. Webmail and the mailbox keep what is left out here, and so does the quote
-  `save_draft` writes. What emoji and scripts need stays, each only where it can change what is
-  drawn, though not every font has another form to draw:
+  `save_draft` writes. What an emoji needs stays, only where it can change what is drawn, though
+  not every font has another form to draw:
   - U+FE0F after an emoji that is drawn as text without it (❤️), and in a keycap (1️⃣);
   - a zero-width joiner between two emoji that one of Unicode 17's sequences joins (👩‍💻);
-  - the tags of the flags of England, Scotland and Wales, the only ones Unicode recommends;
-  - in Arabic script, a zero-width non-joiner between two letters that would join, and a joiner
-    beside one that has nothing to join, a letter of another script or a fourth vowel mark on
-    either side counting as something; in Indic scripts, a joiner after a virama, a non-joiner
-    between a virama and a letter, and a joiner between a Bengali or Kannada ra and a virama.
-    One beside another invisible character goes.
+  - the tags of the flags of England, Scotland and Wales, the only ones Unicode recommends.
 
-  So between two visible characters at most one of these stays, or a U+FE0F and a joiner. In most
-  places nothing can; elsewhere a sender chooses between staying or not of one or two of them, or,
-  after 🏴, of a joiner or one of the three flags: under two and a half bits, each paid for with
-  emoji or with Arabic or Indic letters; between Latin letters none stay. Four limits remain. In a
-  text in an Indic script, a joiner or non-joiner after a virama can go unseen where the font draws
-  the same without it, so a short message fits in a thousand letters of such a text. Whether a gap in a line
-  of a body is wide is read, one bit a gap, which in plain text goes unseen only where the line
-  wraps or a tab happens to be narrow, and so is how far a line is indented. In HTML a sender can
-  style a space to any width, a pixel's included, and so spell a message in ordinary spaces; as
-  they can write whole sentences in white or in letters a pixel high, which are read too, nothing
-  is done about the spaces alone. A character no font has a picture for is kept, though some
-  systems draw an empty space for it instead of a box. A page of a body can end between two
-  characters of an emoji, the next page starting with the rest. What this gives up: marks that
-  order right-to-left text go, the letters staying in the order they are read; so do the variant a
-  selector picks of a Chinese or Japanese character or a Mongolian letter, joiners in other
-  scripts, and a selector that changes nothing (after ⭐). An emoji sequence newer than Unicode 17
+  So nothing can stay but beside an emoji or in a keycap: at most a U+FE0F and a joiner, or, after
+  🏴, a joiner or one of the three flags. Four limits remain. Where a font draws an emoji the same
+  with its U+FE0F or joiner as without, whether one is there goes unseen, one or two bits for each
+  emoji a sender shows. Whether a gap in a line of a body is wide is read, one bit a gap, which in
+  plain text goes unseen only where the line wraps or a tab happens to be narrow, and so is how far
+  a line is indented. In HTML a sender can style a space to any width, a pixel's included, and so
+  spell a message in ordinary spaces; as they can write whole sentences in white or in letters a
+  pixel high, which are read too, nothing is done about the spaces alone. A character no font has a
+  picture for is kept, though some systems draw an empty space for it instead of a box. Characters
+  that are drawn but look alike, such as a Cyrillic а and a Latin a, or é as one character or two,
+  are visible ones and read as sent. A page of a body can end between two
+  characters of an emoji, the next page starting with the rest. What this gives up: the
+  zero-width joiners and non-joiners of Persian, Arabic, Indic and other scripts go, so Persian
+  می‌خواهم reads میخواهم and some Indic words lose a letter's special form, the letters staying the
+  same and in the same order. Many fonts draw some letters alike with one or without, which would
+  leave room for a hidden message. Marks that order right-to-left text go too, the letters staying
+  in the order they are read, as do the variant a selector picks of a Chinese or Japanese character
+  or a Mongolian letter, and a selector that changes nothing (after ⭐). An emoji sequence newer than Unicode 17
   reads as its parts, and an empty cell between two tabs of a plain-text table is not told from
   none. Nothing says that something was taken out: bulk mail pads its preview text with such
   characters, so a mark would stand in much ordinary mail. The exception is an email address in a
@@ -1616,7 +1613,7 @@ Live, by hand, after the deploy:
 | A reply with a folder message's Message-ID | Both kept, each under its folder and uid; webmail keeps the folder's alone, as on main (an open question in postbox.md) | A sender who received the reply can send a message with its Message-ID, which hid the real reply on main | agent default |
 | Message-IDs in reply searches | Longer than 984 characters left out; at most 20 and 12 KiB a search | 984 is the most RFC 5322's line holds as `Message-ID: <…>`; three ids of 24,000 characters passed dovecot's 64 KiB command line, which failed the folder's list and the conversation | agent default |
 | go-message's comment parsing | A copy of go-message v0.18.2 in `third_party/go-message`, its `consumeComment` building the comment in a `strings.Builder`, put in place by a `replace` in `go.mod`; drop the copy, the `replace`, the Dockerfile's `COPY third_party/` and Dependabot's ignore entry once an upstream release parses comments in linear time (`third_party/go-message/POSTBOX.md`). While it stands, govulncheck does not check go-message (it looks the module up by its replace path) and Dependabot ignores it, so go-message advisories are checked by hand; the `replace` names no version, so it applies to every go-message version | v0.18.2 and upstream master parse a Message-ID's comments in quadratic time, and the IMAP library runs that parser on every attached message's envelope, which no check on the message's own header reaches; a time limit per message was the other option | Kevin, 2026-12-19 |
-| Characters a person cannot see | Left out of every result after redaction, and the rest redacted again; those emoji, Arabic script and Indic scripts need stay where they can change what is drawn; white space reads as it looks in plain text, not as the characters it is made of; not reported, but for an email address, which is marked | A sender can spell a message to a model in them that no person sees. After redaction, so nothing masked with one in place shows; reporting them would mark much ordinary bulk mail | agent default |
+| Characters a person cannot see | Left out of every result after redaction, and the rest redacted again; those emoji need stay where they can change what is drawn, and the joiners Persian, Arabic and Indic text use go; white space reads as it looks in plain text, not as the characters it is made of; not reported, but for an email address, which is marked | A sender can spell a message to a model in them that no person sees. After redaction, so nothing masked with one in place shows; reporting them would mark much ordinary bulk mail. Joiners in those scripts often look the same as none, and three narrower rules for them each left room for a message | Kevin, 2026-12-25 (no joiners but in emoji); the rest agent default |
 | Resource limits | 512 KiB of a body read, two conversions at once, 4 requests in progress per mailbox (a known pair counted before it waits for a connection, a place held until its tool finishes), 1,024 connections open, 30 s to write an answer, a 512 KiB request body, caps on every free-text argument and on sender-written header values, ENVELOPE only for headers up to 32 KiB whose Message-ID and In-Reply-To are at most 1 KiB, header fields and structures read in batches weighed by header and message size, and in a list for a conversation's oldest and newest 100 messages only, at most 384 KiB of them at once across the process, and at most 20 people of a list kept | One message or one app password cannot exhaust the container (0.5 CPU, 256 MiB) every mailbox shares; each cap sits well above legitimate use. A conversation read's headers are capped at 1 MiB and read one conversation at a time (see the header budget and conversations read at once) | agent default, 2026-12-16 |
 
 ## Open questions
