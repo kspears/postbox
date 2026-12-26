@@ -137,8 +137,7 @@ func entryOut(e entry) entry {
 // ends with, or every one of a draft's recipients when any reads otherwise, as an address can hold
 // what stands between them.
 func (e *entry) markOlder() {
-	if i := strings.IndexByte(e.Sender, '<') + 1; readsOtherwise(e.Sender[i:]) {
-		i = strings.LastIndexByte(e.Sender, '<') + 1
+	if i := strings.LastIndexByte(e.Sender, '<') + 1; readsOtherwise(e.Sender[i:]) {
 		e.Sender = e.Sender[:i] + cutMark + e.Sender[i:]
 	}
 	if to, ok := strings.CutPrefix(e.Reason, "to "); ok && e.Action == actDraftSaved && readsOtherwise(to) {

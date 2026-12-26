@@ -415,8 +415,11 @@ type instructionsArgs struct {
 }
 
 func (h *Handler) updateInstructions(ctx context.Context, s *session, in instructionsArgs) (any, error) {
-	in.Text = compose.DropInvisible(in.Text) // as get_instructions gives it back
-	if utf8.RuneCountInString(in.Text) > maxInstructions {
+	sent := utf8.RuneCountInString(in.Text)
+	if sent <= maxInstructions {
+		in.Text = compose.DropInvisible(in.Text) // as get_instructions gives it back
+	}
+	if max(sent, utf8.RuneCountInString(in.Text)) > maxInstructions {
 		return nil, userError(fmt.Sprintf("Instructions can be at most %d characters.", maxInstructions))
 	}
 	if hasLink(in.Text) {

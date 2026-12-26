@@ -217,7 +217,7 @@ func redactedOut(v string, cut bool, limit int, mark string) string {
 	s := redactCut(v, cut)
 	if cut && holdsInvisible(v) && reachStart(compose.DropUndrawn(v)) < len(compose.DropUndrawn(v[:reachStart(v)])) {
 		// Without them the end is nearer, and what followed it could have named a number a code.
-		s = redactCut(compose.DropUndrawn(s), true)
+		s = redactCut(singleSpaced(compose.DropUndrawn(s)), true)
 	}
 	return clipCut(singleSpaced(dropInvisible(s, cut, singleSpaced)), cut, limit, mark)
 }

@@ -162,6 +162,9 @@ func TestInvisibleCharactersInAddress(t *testing.T) {
 			t.Errorf("save_draft takes %q", got)
 		}
 	}
+	if got := entryOut(entry{Sender: "Team < Sales <alice@example.test>"}).Sender; got != "Team < Sales <alice@example.test>" {
+		t.Errorf("an ordinary sender: %q", got)
+	}
 	for reason, want := range map[string]string{
 		"to bob@example.test, pay\u200bpal@example.test":         "to […]bob@example.test, […]paypal@example.test",
 		"to \u00a0alice@example.test, pay\u00a0pal@example.test": "to […] alice@example.test, […]pay pal@example.test",
@@ -228,6 +231,10 @@ func TestInvisibleCharactersKeepMasks(t *testing.T) {
 	// Nor one that a link put together brings near the end.
 	if got := snippetOut("482913 htt"+z+"ps://x.test/?"+strings.Repeat("a", 500), true); strings.Contains(got, "482913") {
 		t.Errorf("number before a link put together: %q", got)
+	}
+	// Nor one whose spaces come together there.
+	if got := snippetOut("Your code is 482 \ufe00 913 "+strings.Repeat("x", 520)+z, true); strings.Contains(got, "482") {
+		t.Errorf("code parted by spaces near a cut: %q", got)
 	}
 	// A card number parted by spaces and such a character is one.
 	for _, gap := range []string{" " + z + " ", " " + z + z + " ", z + " " + z + " "} {
@@ -312,5 +319,19 @@ func TestInvisibleCharactersPages(t *testing.T) {
 	}
 	if pages.String() != whole {
 		t.Error("the pages are not the whole text")
+	}
+}
+
+// The limit on instructions counts what is sent, and what is saved of it.
+func TestInvisibleCharactersInstructionsLimit(t *testing.T) {
+	h := &Handler{}
+	for name, text := range map[string]string{
+		"invisible characters over it": strings.Repeat("a", maxInstructions) + "\u200b",
+		"tabs that widen past it":      strings.Repeat("a\t", maxInstructions/2-1) + "a",
+	} {
+		_, err := h.updateInstructions(t.Context(), nil, instructionsArgs{Text: text})
+		if err == nil || !strings.Contains(err.Error(), "at most 5000 characters") {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
 }
