@@ -528,7 +528,7 @@ func TestHiddenTextKeepsMasks(t *testing.T) {
 	for doc, want := range map[string]string{
 		`<label hidden>x</label><p>Call 555-123-4567 24 hours a day</p>`:               "Call 555-123-4567 24 hours a day",
 		`<label hidden>x</label><p>Press 1 555-123-4567</p><p>Got 0.123451206 SOL</p>`: "Press 1 555-123-4567\nGot 0.123451206 SOL",
-		`Account <label hidden>12</label> 555-123-4567 24 now`:                         "Account   [number] now",
+		`Account <label hidden>12</label> 555-123-4567 24 now`:                         "Account [number] now",
 		`Call 555-123-4567 24<label hidden> 9876</label> hours`:                        "Call [number] hours",
 		`Call 555-123-4567<label hidden> 9876</label> 24 hours`:                        "Call [number] hours",
 		`Call 555-123-4567 2<label hidden>x</label>4 hours`:                            "Call [number]   4 hours",

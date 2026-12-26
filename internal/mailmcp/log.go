@@ -139,7 +139,8 @@ func entryOut(e entry) entry {
 // emailIn finds the addresses in an entry's text, with any space but a plain one that is in them.
 var emailIn = regexp.MustCompile(`[^ <>,\t\n]*@[^ <>,\t\n]*`)
 
-// markEmails puts cutMark before each address in s that clipEmail would put it before.
+// markEmails puts cutMark before each address in s, unless it is quoted with a space or a comma in
+// it, that clipEmail would put it before.
 func markEmails(s string) string {
 	return emailIn.ReplaceAllStringFunc(s, func(email string) string {
 		if readsOtherwise(email) {

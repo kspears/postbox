@@ -208,11 +208,17 @@ func TestInvisibleCharactersKeepMasks(t *testing.T) {
 	// from the code as main reads.
 	for in, want := range map[string]string{
 		"[co" + z + "de] 482913": "[code] [code]",
+		"[code] 482" + z + "913": "[code] [code]",
+		"<p>one <b> two</b></p>": "one two",
 		"<p>code " + strings.Repeat("a", 37) + "<label hidden>x</label>482" + z + "913</p>": "code " + strings.Repeat("a", 37) + "   [code]",
 	} {
 		if got := (job{Source: in, HTML: in[0] == '<', Redact: true}).run().Text; got != want {
 			t.Errorf("%+q reads %q, want %q", in, got, want)
 		}
+	}
+	// The quote of a draft keeps the gap as it was.
+	if got := (job{Source: "<p>Account<label hidden>12</label>34</p>", HTML: true}).run().Text; got != "Account  34" {
+		t.Errorf("quote: %q", got)
 	}
 	// Nor does a number that taking characters out brings near the end, where what followed could
 	// have named it a code.
@@ -220,8 +226,9 @@ func TestInvisibleCharactersKeepMasks(t *testing.T) {
 		t.Errorf("cut number: %q", got)
 	}
 	// Characters taken out far from the end cost a short snippet nothing.
-	if in := "Ship\u00adping news: order 88 " + strings.Repeat("is on its way ", 20); snippetOut(in, true) != snippetOut(strings.ReplaceAll(in, "\u00ad", ""), true) {
-		t.Errorf("short snippet: %q", snippetOut(in, true))
+	in := "Ship\u00adping news: " + strings.Repeat("order 88 of 12 May is on its way, ", 10)
+	if got, want := snippetOut(in, true), snippetOut(strings.ReplaceAll(in, "\u00ad", ""), true); got != want || len(got) < 100 {
+		t.Errorf("short snippet: %q, want %q", got, want)
 	}
 	// A cut body shows no digit still.
 	if got := (job{Source: "Card 4111" + z + "1111 and 1️⃣", Redact: true, Cut: true}).run().Text; strings.ContainsAny(got, "0123456789") {

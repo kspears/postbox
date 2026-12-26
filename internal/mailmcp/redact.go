@@ -32,46 +32,41 @@ import (
 // masked, so showing one shows nothing else.
 //
 // Text keeps its own space characters.
-func redact(s string) string { return redactBy(s, mainRules) }
+func redact(s string) string {
+	if s == "" {
+		return s
+	}
+	s = reURL.ReplaceAllStringFunc(s, redactURL)
+	mayExempt := strings.IndexByte(s, mainRules.exemptEnd) < 0 && strings.IndexByte(s, spaceRules.exemptEnd) < 0
+	s, first := redactNumbers(s, mainRules, mayExempt)
+	s, second := redactNumbers(s, spaceRules, mayExempt)
+	s, numbers := exemptEdits(s, first, second)
+	runs := linkRuns(s)
+	return applyEdits(s, append(hideQueries(s, runs), outside(numbers, runs)...))
+}
 
 // dropInvisible is what the model reads of s, a text already redacted: without the characters a
-// person cannot see, and with white space that says only what it looks like. cut says s is the start
-// of a longer text.
-func dropInvisible(s string, cut bool) string { return layOut(redactAgain(s, cut)) }
-
-// layOut is s with its white space as compose.LayOut writes it, and none at its ends. It comes after
-// redaction, as numbers a wide gap holds apart could be masked as one once it is narrower.
-func layOut(s string) string { return strings.TrimSpace(compose.LayOut(s)) }
-
-// redactAgain is s, a text already redacted, without the characters a person cannot see. One of
-// those can part a number, a code or a link from the rest of it, so what is left is redacted again.
-// This only hides more: taking them out first instead would show a code beside what they part it
-// from ("1234", then "50" after a point, reads as an amount). Where only white space changes, as in
-// much ordinary mail, nothing is redacted again: that would mask more than before.
-//
-// In a cut text, taking characters out can bring a link to the end, so it goes, and those taken out
-// near the end can bring a number close enough to it for what followed to matter, so the text is then
-// redacted as redactCut does. A cut body shows no digit already (see redactCutBody).
-func redactAgain(s string, cut bool) string {
-	visible := compose.DropUndrawn(s)
-	if withoutSpaces(visible) == withoutSpaces(s) {
-		return visible
-	}
-	rules := againRules
-	if strings.Count(visible, "[code]") > strings.Count(s, "[code]") {
-		rules = mainRules // one is the sender's own word in brackets, not a mark
-	}
-	end := s[reachStart(s):]
-	switch {
-	case !cut:
-		visible = redactBy(visible, rules)
-	case strings.ContainsAny(visible, "0123456789") && withoutSpaces(compose.DropUndrawn(end)) != withoutSpaces(end):
-		visible = redactCutBy(visible, rules)
-	default:
-		visible = dropLinkAtEnd(strings.TrimSpace(redactBy(visible, rules)))
+// person cannot see, and with white space that says only what it looks like. One of those characters
+// can part a number, a code or a link from the rest of it, so what is left is redacted again. This
+// only hides more: taking them out first instead would show a code beside what they part it from
+// ("1234", then "50" after a point, reads as an amount). Where only white space changes, as in much
+// ordinary mail, nothing is redacted again, and the white space is laid out last, as numbers a wide
+// gap holds apart could be masked as one: either would mask more than before. cut says s is the
+// start of a longer text, so a link that now reaches its end goes, as in redactCut.
+func dropInvisible(s string, cut bool) string {
+	if holdsInvisible(s) {
+		s = strings.TrimSpace(redact(compose.DropUndrawn(s)))
+		if cut {
+			s = dropLinkAtEnd(s)
+		}
 	}
 	// A digit masked now can leave a variation selector that was part of its keycap.
-	return compose.DropUndrawn(visible)
+	return strings.TrimSpace(compose.DropInvisible(s))
+}
+
+// holdsInvisible reports whether DropUndrawn changes more of s than its white space.
+func holdsInvisible(s string) bool {
+	return withoutSpaces(compose.DropUndrawn(s)) != withoutSpaces(s)
 }
 
 // withoutSpaces is s without its spaces, tabs and line breaks. Those left in are taken out or
@@ -83,20 +78,6 @@ func withoutSpaces(s string) string {
 		}
 		return r
 	}, s)
-}
-
-// redactBy is redact with rules in place of mainRules.
-func redactBy(s string, rules numberRules) string {
-	if s == "" {
-		return s
-	}
-	s = reURL.ReplaceAllStringFunc(s, redactURL)
-	mayExempt := strings.IndexByte(s, mainRules.exemptEnd) < 0 && strings.IndexByte(s, spaceRules.exemptEnd) < 0
-	s, first := redactNumbers(s, rules, mayExempt)
-	s, second := redactNumbers(s, spaceRules, mayExempt)
-	s, numbers := exemptEdits(s, first, second)
-	runs := linkRuns(s)
-	return applyEdits(s, append(hideQueries(s, runs), outside(numbers, runs)...))
 }
 
 // edit replaces s[from:to] with text.
@@ -167,8 +148,6 @@ type numberRules struct {
 	// they are a group of their own. So the step writes no word the text did not show, and
 	// leaves no part of a word behind.
 	wholeWords bool
-	// redacted says the text is redacted already: the word of a [code] mark in it names no code.
-	redacted bool
 	// exemptEnd ends the mark of an exempt number in place of "]" until exemptEdits. It is a
 	// byte valid UTF-8 never holds, and no rule of redactNumbers tells it from "]". Text that
 	// holds one of these bytes has nothing exempt.
@@ -321,13 +300,6 @@ var (
 	spaceRules = newNumberRules(`\p{Zs}`, true, 0xff)
 )
 
-// againRules are mainRules for a text redacted already (see redactAgain).
-var againRules = func() numberRules {
-	r := mainRules
-	r.redacted = true
-	return r
-}()
-
 // newNumberRules builds the rules with sp as the class of characters that count as a space.
 //
 //   - date finds a date with a four-digit year, written year first (2026-12-11) or day or month
@@ -359,7 +331,6 @@ func newNumberRules(sp string, wholeWords bool, exemptEnd byte) numberRules {
 		codeWord: regexp.MustCompile(`(?i)\b(?:code|codes|otp|passcode|pin|verification|verify|one[-` + sp + `]time|2fa|mfa|` +
 			`two[-` + sp + `]factor|security|sign[-` + sp + `]in|login|log[-` + sp + `]in|authenticat\w*)\b`),
 		wholeWords: wholeWords,
-		redacted:   wholeWords,
 		exemptEnd:  exemptEnd,
 	}
 }
@@ -381,7 +352,7 @@ const codeWindow = 40
 // so one pass over all three decides every number: the work grows with the text's length.
 func redactCodes(s string, r numberRules) string {
 	words := r.codeWord.FindAllStringIndex(s, -1)
-	if r.redacted {
+	if r.wholeWords {
 		// The word of a [code] mark an earlier step wrote names no code; any other word in
 		// brackets is the sender's and does.
 		words = slices.DeleteFunc(words, func(w []int) bool {
@@ -855,15 +826,11 @@ func dropMarkCut(s string) string {
 //     ends before it.
 //   - white space at the end goes.
 func redactCut(text string, cut bool) string {
+	s := redact(text)
 	if !cut {
-		return redact(text)
+		return s
 	}
-	return redactCutBy(text, mainRules)
-}
-
-// redactCutBy is redactCut for a cut text, with rules in place of mainRules.
-func redactCutBy(text string, rules numberRules) string {
-	s, s2 := redactBy(text, rules), redactBy(text[:reachStart(text)], rules)
+	s2 := redact(text[:reachStart(text)])
 	k := 0
 	for k < len(s) && k < len(s2) && s[k] == s2[k] {
 		k++

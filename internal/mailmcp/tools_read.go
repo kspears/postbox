@@ -214,7 +214,12 @@ func snippetOut(v string, cut bool) string {
 // redactedOut is a text a sender wrote, for a result: redacted, on one line, without the characters a
 // person cannot see, and cut as clipCut does.
 func redactedOut(v string, cut bool, limit int, mark string) string {
-	return clipCut(singleSpaced(dropInvisible(redactCut(v, cut), cut)), cut, limit, mark)
+	s := redactCut(v, cut)
+	if cut && holdsInvisible(v[reachStart(v):]) {
+		// Without them the end is nearer, and what followed it could have named a number a code.
+		s = redactCut(compose.DropUndrawn(s), true)
+	}
+	return clipCut(singleSpaced(dropInvisible(s, cut)), cut, limit, mark)
 }
 
 // clipCut cuts v to at most limit characters, on a character boundary, ending it in mark when

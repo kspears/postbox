@@ -603,8 +603,11 @@ and `body`.
   wide, 40 at most, and blank lines after another go. Any other text of a sender's is one line,
   with one space between words. This goes for bodies, subjects, snippets, the names and types of
   attachments, people's names, the values in `activity` but for folder names, the instructions
-  `get_instructions` gives and the text of errors, folder names in it included. Webmail and the
-  mailbox keep them, and so does the quote `save_draft` writes. What emoji and scripts need stays,
+  `get_instructions` gives and the text of errors, folder names in it included.
+  `update_instructions` checks and saves the text as it will be read back. Where a character other
+  than white space went, the text is redacted once more, which takes the word in a `[code]` mark
+  for a code word too, so another short number near one can go. Webmail and the mailbox keep what
+  is left out here, and so does the quote `save_draft` writes. What emoji and scripts need stays,
   each only where it can change what is drawn, though not every font has another form to draw:
   - U+FE0F after an emoji that is drawn as text without it (❤️), and in a keycap (1️⃣);
   - a zero-width joiner between two emoji that one of Unicode 17's sequences joins (👩‍💻);
@@ -634,11 +637,11 @@ and `body`.
   none. Nothing says that something was taken out: bulk mail pads its preview text with such
   characters, so a mark would stand in much ordinary mail. The exception is an email address in a
   field of its own, which without them, or with a plain space for one of theirs, is another
-  address: it starts with `[…]`, and `save_draft` refuses it as not an address. One written in a
-  body or a subject reads as a person sees it there. A reply by `reply_to` goes to the address as
-  it was sent. Folder names, but in errors, are given exactly, as the tools take them back; they
-  are the owner's, not a sender's. `search` looks for the words as sent, so a word a sender wrote
-  such a character into may not be found as it reads.
+  address: it starts with `[…]`, and `save_draft` refuses it as not an address. One written in any
+  other text, a body, a subject or a name, reads as a person sees it there. A reply by `reply_to`
+  goes to the address as it was sent. Folder names, but in errors, are given exactly, as the tools
+  take them back; they are the owner's, not a sender's. `search` looks for the words as sent, so a
+  word a sender wrote such a character into may not be found as it reads.
 - A conversation of more than 100 messages in its folder is read as the folder's newest 100
   by arrival: the arrival time of every message of the thread is read, one fetch per 1,000
   messages, and only the 100 kept have their headers, structure and bodies read. `messages_omitted` counts the
