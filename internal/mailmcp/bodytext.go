@@ -168,9 +168,13 @@ var word = regexp.MustCompile(`<(?:\[\w+ ••\d+\]|[^\s\p{Z}>])+>|[^\s\p{Z}]+`
 
 var goneLine = regexp.MustCompile(`(?m)^[ \t]*` + compose.Dropped + `[ \t` + compose.Dropped + `]*(?:\n|\z)`)
 
+// wideGap is two characters of white space with a tab, which text from HTML has nowhere else, so
+// that compose.LayOut leaves a wide gap there.
+const wideGap = " \t"
+
 // closeGaps takes compose.Dropped out of s, with the lines that hold nothing else. A number is
-// kept two spaces from a letter or digit the text taken out parted it from: no number rule of
-// redact reads across two, so the numbers of a table's cells are not taken for one.
+// kept a wideGap from a letter or digit the text taken out parted it from: no number rule of redact
+// reads across one, so the numbers of a table's cells are not taken for one.
 func closeGaps(s string) string {
 	parts := strings.Split(goneLine.ReplaceAllString(s, ""), compose.Dropped)
 	var b strings.Builder
@@ -181,7 +185,7 @@ func closeGaps(s string) string {
 		}
 		next, _ := utf8.DecodeRuneInString(part)
 		if unicode.IsDigit(last) && (unicode.IsDigit(next) || unicode.IsLetter(next)) || unicode.IsLetter(last) && unicode.IsDigit(next) {
-			b.WriteString("  ")
+			b.WriteString(wideGap)
 		}
 		b.WriteString(part)
 		last, _ = utf8.DecodeLastRuneInString(part)

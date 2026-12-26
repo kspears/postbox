@@ -6,6 +6,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/kspears/postbox/internal/compose"
 )
 
 // redact masks secrets in mail text before it leaves the server: one-time codes, card numbers,
@@ -41,6 +43,54 @@ func redact(s string) string {
 	s, numbers := exemptEdits(s, first, second)
 	runs := linkRuns(s)
 	return applyEdits(s, append(hideQueries(s, runs), outside(numbers, runs)...))
+}
+
+// dropInvisible is what the model reads of s, a body already redacted: without the characters a
+// person cannot see, and with white space that says only what it looks like. One of those characters
+// can part a number, a code or a link from the rest of it, so what is left is redacted again. This
+// only hides more: taking them out first instead would show a code beside what they part it from
+// ("1234", then "50" after a point, reads as an amount). Where only white space changes, as in much
+// ordinary mail, nothing is redacted again, and the white space is laid out last, as numbers a wide
+// gap holds apart could be masked as one: either would mask more than before. cut says s is the
+// start of a longer text, so a link that now reaches its end goes, as in redactCut.
+func dropInvisible(s string, cut bool) string {
+	if holdsInvisible(s) {
+		s = strings.TrimSpace(redact(narrowGaps(compose.DropUndrawn(s))))
+		if cut {
+			s = dropLinkAtEnd(s)
+		}
+	}
+	// A digit masked now can leave a variation selector that was part of its keycap.
+	return strings.TrimSpace(compose.DropInvisible(s))
+}
+
+var gapIn = regexp.MustCompile(`[^ \t\n][ \t]{2,}`)
+
+// narrowGaps is s with one space for two in a line, which compose.LayOut writes as one, so that no gap
+// a character leaves parts a number that reads as one. Wider gaps stay, as their numbers do not.
+func narrowGaps(s string) string {
+	return gapIn.ReplaceAllStringFunc(s, func(gap string) string {
+		if before, ok := strings.CutSuffix(gap, "  "); ok && strings.TrimRight(before, " \t") == before {
+			return before + " "
+		}
+		return gap
+	})
+}
+
+// holdsInvisible reports whether DropUndrawn changes more of s than its white space.
+func holdsInvisible(s string) bool {
+	return withoutSpaces(compose.DropUndrawn(s)) != withoutSpaces(s)
+}
+
+// withoutSpaces is s without its spaces, tabs and line breaks. Those left in are taken out or
+// written as spaces only by DropUndrawn.
+func withoutSpaces(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsSpace(r) && !strings.ContainsRune("\f\v\u0085", r) {
+			return -1
+		}
+		return r
+	}, s)
 }
 
 // edit replaces s[from:to] with text.
@@ -789,20 +839,35 @@ func dropMarkCut(s string) string {
 //     ends before it.
 //   - white space at the end goes.
 func redactCut(text string, cut bool) string {
-	s := redact(text)
 	if !cut {
-		return s
+		return redact(text)
 	}
-	s2 := redact(text[:reachStart(text)])
-	k := 0
-	for k < len(s) && k < len(s2) && s[k] == s2[k] {
-		k++
+	return redactCutAt(text, len(text))
+}
+
+// redactCutAt is redactCut for a cut text of which nothing past end is to show, though it can still
+// decide about what stands before.
+func redactCutAt(text string, end int) string {
+	s := redact(text)
+	k := sharedStart(s, redact(text[:min(reachStart(text), end)]))
+	k += plainRun(s[k:])
+	if end < len(text) {
+		k = min(k, sharedStart(s, redact(text[:end])))
 	}
-	for k > 0 && k < len(s) && !utf8.RuneStart(s[k]) {
-		k--
-	}
-	s = dropLinkAtEnd(dropMarkCut(s[:k+plainRun(s[k:])]))
+	s = dropLinkAtEnd(dropMarkCut(s[:k]))
 	return strings.TrimRightFunc(s, unicode.IsSpace)
+}
+
+// sharedStart is how much of a and b is the same from their start, in whole characters.
+func sharedStart(a, b string) int {
+	n := 0
+	for n < len(a) && n < len(b) && a[n] == b[n] {
+		n++
+	}
+	for n > 0 && n < len(a) && !utf8.RuneStart(a[n]) {
+		n--
+	}
+	return n
 }
 
 // dropLinkAtEnd is s without a link whose run reaches its end, from the link's http.

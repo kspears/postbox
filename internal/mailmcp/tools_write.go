@@ -296,7 +296,7 @@ func failure(err error) string {
 	if errors.Is(err, pbmail.ErrUnreachable) {
 		return msgServerAbsent
 	}
-	return err.Error()
+	return plainLine(err.Error())
 }
 
 type restoreArgs struct {
@@ -404,7 +404,7 @@ func (h *Handler) doRestore(ctx context.Context, s *session, ids []string, since
 			// mail server stopped answering mid-move, the move may have happened unrecorded.
 			note := msgNeverMoved
 			if m.Reason == msgServerAbsent {
-				note = fmt.Sprintf("It may not have moved; if it did, it is in %s.", m.ToFolder)
+				note = fmt.Sprintf("It may not have moved; if it did, it is in %s.", plainLine(m.ToFolder))
 			}
 			out = append(out, restoreOut{Entry: m.ID, Result: "not_found", Note: note})
 			continue
@@ -440,7 +440,7 @@ func (h *Handler) doRestore(ctx context.Context, s *session, ids []string, since
 		if !found {
 			note := msgNotThere
 			if m.State != stateDone {
-				note = fmt.Sprintf("Not where it was; it may be in %s.", m.ToFolder)
+				note = fmt.Sprintf("Not where it was; it may be in %s.", plainLine(m.ToFolder))
 			}
 			out = append(out, restoreOut{Entry: m.ID, Result: "not_found", Note: note})
 			continue

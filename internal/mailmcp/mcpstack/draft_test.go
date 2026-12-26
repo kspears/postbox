@@ -114,8 +114,11 @@ func TestInstructions(t *testing.T) {
 		}
 		time.Sleep(1100 * time.Millisecond) // internal dates count whole seconds
 	}
+	if msg, isErr := callText(t, cs, "update_instructions", map[string]any{"text": "See example.\ufe00com"}); !isErr || !strings.Contains(msg, "web address") {
+		t.Errorf("a web address with an invisible character: %q", msg)
+	}
 	update("Trash newsletters.")
-	update("Trash newsletters.\nKeep anything from the school.")
+	update("Trash newsletters.\nKeep anything\u200b from the school.") // read back without what the owner cannot see
 
 	// Saved text is not in force until the owner flags it.
 	get()

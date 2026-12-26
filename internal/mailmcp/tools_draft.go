@@ -215,7 +215,7 @@ func people(addrs []string) ([]compose.Person, error) {
 func recipients(people []compose.Person) string {
 	var b strings.Builder
 	for i, p := range people {
-		email := clip(p.Email, maxEmail)
+		email := clipEmail(p.Email, maxEmail)
 		if i > 0 {
 			if b.Len()+len(email) > maxLogReason-50 {
 				fmt.Fprintf(&b, ", %s %d more", cutMark, len(people)-i)
@@ -397,7 +397,8 @@ func (h *Handler) getInstructions(ctx context.Context, s *session, _ noArgs) (an
 	if err != nil {
 		return nil, err
 	}
-	out := map[string]any{"text": st.inForce.text, "changed": ""}
+	// The owner, who put the text in force, could not see an invisible character in it.
+	out := map[string]any{"text": compose.DropInvisible(st.inForce.text), "changed": ""}
 	if st.inForce.uid != 0 {
 		out["changed"] = rfc3339(st.inForce.saved)
 	}
@@ -414,7 +415,11 @@ type instructionsArgs struct {
 }
 
 func (h *Handler) updateInstructions(ctx context.Context, s *session, in instructionsArgs) (any, error) {
-	if utf8.RuneCountInString(in.Text) > maxInstructions {
+	sent := utf8.RuneCountInString(in.Text)
+	if sent <= maxInstructions {
+		in.Text = compose.DropInvisible(in.Text) // as get_instructions gives it back
+	}
+	if max(sent, utf8.RuneCountInString(in.Text)) > maxInstructions {
 		return nil, userError(fmt.Sprintf("Instructions can be at most %d characters.", maxInstructions))
 	}
 	if hasLink(in.Text) {

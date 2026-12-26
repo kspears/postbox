@@ -88,7 +88,7 @@ func entryDay(id string) (time.Time, bool) {
 // these values; restore finds a message by its folders and uids.
 func (e *entry) describe(m pbmail.Message) {
 	if len(m.From) > 0 {
-		name, email := clip(m.From[0].Name, maxName), clip(m.From[0].Email, maxEmail)
+		name, email := clip(m.From[0].Name, maxName), clipEmail(m.From[0].Email, maxEmail)
 		e.Sender = email
 		if name != "" {
 			e.Sender = name + " <" + email + ">"
@@ -121,13 +121,33 @@ func (e *entry) describeDraft(d *compose.Draft) {
 }
 
 // entryOut is an entry as activity shows it: the subject redacted, and the values a sender
-// can write cut, for entries written before they were cut on the way in.
+// can write cut and without invisible characters, for entries written before that was done on the
+// way in.
 func entryOut(e entry) entry {
 	e.Subject = subjectOut(e.Subject, false)
+	e.markOlder()
 	e.Sender = clip(e.Sender, maxName+maxEmail+3)
 	e.Reason = clip(e.Reason, maxLogReason)
 	e.MessageID = clip(e.MessageID, maxMessageID)
+	e.Text = compose.DropInvisible(e.Text)
 	return e
+}
+
+// markOlder marks the addresses of an entry written before clipEmail marked them: the one a sender
+// is or ends with, or every one of a draft's recipients when any reads otherwise, as an address can
+// hold what stands between them. A name and an address can both hold a `<`, so what follows the
+// first is judged as well, but for the spaces it starts with, which a name can have there.
+func (e *entry) markOlder() {
+	first, i := 0, 0
+	if strings.HasSuffix(e.Sender, ">") { // a name stands before the address
+		first, i = strings.IndexByte(e.Sender, '<')+1, strings.LastIndexByte(e.Sender, '<')+1
+	}
+	if readsOtherwise(e.Sender[i:]) || readsOtherwise(strings.TrimLeft(e.Sender[first:], " ")) {
+		e.Sender = e.Sender[:i] + cutMark + e.Sender[i:]
+	}
+	if to, ok := strings.CutPrefix(e.Reason, "to "); ok && e.Action == actDraftSaved && readsOtherwise(to) {
+		e.Reason = "to " + cutMark + strings.ReplaceAll(to, ", ", ", "+cutMark)
+	}
 }
 
 // logFolderName is the folder inside the server's folder that holds the activity log, so the

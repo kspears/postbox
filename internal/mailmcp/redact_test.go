@@ -737,7 +737,8 @@ var stripThenRedactSeeds = []string{
 }
 
 // With Strip and Redact both set, job.run takes the quotes out and redacts what is left, as
-// origin/main does; a cut body is redacted as redactCutBody does, whatever was taken out.
+// origin/main does; a cut body is redacted as redactCutBody does, whatever was taken out. What a
+// person cannot see goes last.
 func TestStripThenRedact(t *testing.T) {
 	for _, in := range slices.Concat(stripThenRedactSeeds, redactSeeds) {
 		for _, cut := range []bool{false, true} {
@@ -748,7 +749,7 @@ func TestStripThenRedact(t *testing.T) {
 			if cut || bodyCut {
 				want = redactCutBody(s)
 			}
-			if got != want {
+			if want = dropInvisible(want, cut || bodyCut); got != want {
 				t.Errorf("%q (cut %v):\n got  %q\n want %q", in, cut, got, want)
 			}
 		}

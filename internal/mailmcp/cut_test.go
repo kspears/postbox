@@ -132,7 +132,7 @@ func TestRedactCut(t *testing.T) {
 	for in, want := range map[string]string{
 		"Your weekly digest is here":             "Your weekly digest is here…",
 		"Your code is 482913":                    "Your code is…",
-		"Thanks!\n" + quoteOmitted + "\nSee you": "Thanks!\n" + quoteOmitted + "\nSee you…",
+		"Thanks!\n" + quoteOmitted + "\nSee you": "Thanks! " + quoteOmitted + " See you…",
 		"Visit https://x.test/a":                 "Visit…",
 		"Totals [card ••1111] then":              "Totals…",
 	} {
@@ -200,7 +200,7 @@ func TestCutReplyAboveQuote(t *testing.T) {
 	// A code word only the quote holds does not count for the reply's numbers, as on
 	// origin/main (open question 11 of the spec).
 	asked := "Here it is 482913\r\n\r\n> what's the login code they sent?\r\n> Did the bank text you?"
-	if r := (job{Source: asked, Strip: true, Redact: true}).run(); r.Text != "Here it is 482913\r\n\r\n"+quoteOmitted || !r.Quote {
+	if r := (job{Source: asked, Strip: true, Redact: true}).run(); r.Text != "Here it is 482913\n\n"+quoteOmitted || !r.Quote {
 		t.Errorf("code word in the quote: %q", r.Text)
 	}
 	// The text goes on after the quote the cut fell in.
@@ -286,7 +286,7 @@ func TestClipDisplayCuts(t *testing.T) {
 	for in, want := range map[string]string{
 		pre + "Card 4111 1111 1111 1111": pre + "Card" + cutMark,
 		pre + " code 482913 here":        pre + " code" + cutMark,
-		pre + "word   and more":          pre + "word" + cutMark,
+		pre + "words   and more":         pre + "words" + cutMark,
 	} {
 		if got := subjectOut(in, false); got != want {
 			t.Errorf("subject %q:\n got %q\nwant %q", in[len(pre):], got, want)
@@ -295,7 +295,7 @@ func TestClipDisplayCuts(t *testing.T) {
 			t.Errorf("log %q:\n got %q\nwant %q", in[len(pre):], got, want)
 		}
 	}
-	if got := clip(strings.Repeat("b", maxName-2)+"  c", maxName); got != strings.Repeat("b", maxName-2)+cutMark {
+	if got := clip(strings.Repeat("b", maxName-1)+"  c", maxName); got != strings.Repeat("b", maxName-1)+cutMark {
 		t.Errorf("name: %q", got)
 	}
 }

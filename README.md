@@ -240,7 +240,8 @@ form styled `display:none`, is left out as well, though Postbox's reader shows i
 Inside `@media` for screens only rules that hide count, whatever the window size they are for,
 so Claude can miss a variant of a responsive message but never sees text a rule shows only at
 some size. Text is still sent when it is hidden another way: by a compound or descendant
-selector (`div.x`, `.a .b`), white on white, a zero height with hidden overflow, positioning
+selector (`div.x`, `.a .b`), white on white, in letters a pixel high, a zero height with hidden
+overflow, positioning
 off screen, opacity nested to under 0.1 or set with `calc()`, inside a closed `<details>`, which
 Postbox's reader shows collapsed, or by a style rule past the first 512 KiB of the body, which
 Claude reads as cut while webmail reads 4 MiB. Text that Postbox's reader shows but other mail
@@ -248,9 +249,14 @@ clients hide, such as text after a self-closed `<template/>`, is sent as the rea
 `head` left open hides what follows in Postbox's reader, and Claude reads the same. The
 untrusted-content wrapper, not this filter, is what keeps such text from being taken as
 instructions. A conversation's `snippet` is the one Postbox shows in its list, which can include
-text the message hides. Codes, card and account numbers, SSNs and link tokens are masked before text
-leaves the server, best effort: long digit runs with no separator, digits glued to letters, links
-glued to the word before them, codes written digit by digit and full-width digits get through (see
+text the message hides. Characters a person cannot see, such as zero-width characters and
+Unicode's tag characters, are left out of what senders write before Claude reads it, but for
+the few that emoji need. That takes the joiners and non-joiners out of Persian, Arabic and
+Indic text, whose letters stay the same. White space is reduced to how it looks in plain text;
+an email address that held one starts with `[…]`. Codes, card and account numbers, SSNs and
+link tokens are masked before text leaves the server, best effort: long digit runs with no
+separator, digits glued to letters, links glued to the word before them, codes written digit by
+digit and full-width digits get through (see
 the spec). The server reads at most 512 KiB of a message's body; Claude reads a longer one as its
 start, marked `body_cut`, and a reply to it quotes that start. The same goes for a body too complex
 to convert within the server's work budget or with a broken transfer encoding. The text of a body

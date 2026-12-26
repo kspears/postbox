@@ -16,6 +16,7 @@ import (
 
 	"github.com/emersion/go-imap/v2"
 
+	"github.com/kspears/postbox/internal/compose"
 	pbmail "github.com/kspears/postbox/internal/mail"
 	"github.com/kspears/postbox/internal/slots"
 )
@@ -141,9 +142,31 @@ const (
 	cutMark          = pbmail.CutMark
 )
 
-// clip cuts v to at most limit characters, on a character boundary, ending it in cutMark when
-// anything was cut, as clipCut does: every display cut goes through clipCut.
-func clip(v string, limit int) string { return clipCut(v, false, limit, cutMark) }
+// clip is v cut to at most limit characters as clipCut does, on one line and without the characters a
+// person cannot see. They go after the cut, so taking them out brings nothing past it into view.
+func clip(v string, limit int) string {
+	shown, cut := clipCut(v, false, limit, ""), utf8.RuneCountInString(v) > limit
+	return clipCut(plainLine(shown), cut, limit, cutMark)
+}
+
+// singleSpaced is v on one line with one space between words, as a browser draws a header or a name.
+func singleSpaced(v string) string { return strings.Join(strings.Fields(v), " ") }
+
+// plainLine is v on one line without the characters a person cannot see.
+func plainLine(v string) string { return singleSpaced(compose.DropInvisible(v)) }
+
+// clipEmail is clip for a text with an email address. With a character taken out of it or a space
+// changed it would be another address, which a draft could then go to, so such a text starts with
+// cutMark, which save_draft refuses.
+func clipEmail(v string, limit int) string {
+	if readsOtherwise(v) {
+		v = cutMark + v
+	}
+	return clip(v, limit)
+}
+
+// readsOtherwise reports whether clip changes v, other than by cutting it.
+func readsOtherwise(v string) bool { return plainLine(v) != v }
 
 // peopleOut is a list of people for a result: the first maxPeople, each cut, and then one
 // with no address saying how many more there were.
@@ -156,7 +179,7 @@ func peopleOut(ps []pbmail.Person, left int) []pbmail.Person {
 	}
 	out := make([]pbmail.Person, 0, min(len(ps), maxPeople+1))
 	for _, p := range ps[:min(len(ps), maxPeople)] {
-		out = append(out, pbmail.Person{Name: clip(p.Name, maxName), Email: clip(p.Email, maxEmail)})
+		out = append(out, pbmail.Person{Name: clip(p.Name, maxName), Email: clipEmail(p.Email, maxEmail)})
 	}
 	switch more := len(ps) - len(out) + left; {
 	case cut:
@@ -172,10 +195,10 @@ func peopleOut(ps []pbmail.Person, left int) []pbmail.Person {
 // cut says the mail package cut it at that limit and ended it in cutMark, so its end is
 // redacted as redactCut does.
 func subjectOut(v string, cut bool) string {
-	if !cut {
-		return clip(redact(v), maxHeaderSubject)
+	if cut {
+		v = strings.TrimSuffix(v, cutMark)
 	}
-	return clipCut(redactCut(strings.TrimSuffix(v, cutMark), true), true, maxHeaderSubject, cutMark)
+	return redactedOut(v, cut, maxHeaderSubject, cutMark)
 }
 
 // maxSnippet is the most characters of a snippet in a result. The mail package reads
@@ -189,17 +212,42 @@ const (
 // snippetOut is a snippet for a result: redacted, at most maxSnippet characters, and ending in
 // "…" when cut says the mail package read only the start of the text.
 func snippetOut(v string, cut bool) string {
-	return clipCut(redactCut(v, cut), cut, maxSnippet, "…")
+	return redactedOut(v, cut, maxSnippet, "…")
 }
 
-// clipCut is clip with mark as the cut mark, which also ends v when cut says v is already the
-// start of something longer. The mark follows the last word, and a redaction mark the limit
-// would split goes whole.
+// redactedOut is a text a sender wrote, for a result: redacted, on one line, without the characters a
+// person cannot see, and cut as clipCut does. Without them, and with one space for each gap, a number
+// can come together, or near the word that names it a code, so the text is redacted once more as it
+// will read. That is done on all of it, as a cut before then could leave a number and lose its word,
+// and shows nothing past where the text as sent reaches limit, or the first redaction ends it.
+func redactedOut(v string, cut bool, limit int, mark string) string {
+	asRead := func(s string) string { return singleSpaced(compose.DropUndrawn(s)) }
+	masked := redact(v)
+	s := masked
+	if cut {
+		s = redactCut(v, true)
+	}
+	if all := asRead(masked); all != masked {
+		end := sharedStart(all, asRead(clipCut(s, false, limit, "")))
+		if cut {
+			s = redactCutAt(all, end)
+		} else if s = redact(all); end < len(all) {
+			s, cut = dropMarkCut(s[:sharedStart(s, redact(all[:end]))]), true
+		}
+	}
+	return clipCut(plainLine(s), cut, limit, mark)
+}
+
+// clipCut cuts v to at most limit characters, on a character boundary, ending it in mark when
+// anything was cut or cut says v is already the start of something longer. The mark follows the
+// last word, and a redaction mark the limit would split goes whole. Every display cut goes through
+// it (see clip and redactedOut).
 func clipCut(v string, cut bool, limit int, mark string) string {
 	n := 0
 	for i := range v {
 		if n == limit {
-			return strings.TrimRightFunc(dropMarkCut(v[:i]), unicode.IsSpace) + mark
+			// The limit can split the tags of a flag, or take the emoji after a joiner.
+			return strings.TrimRightFunc(compose.DropInvisible(dropMarkCut(v[:i])), unicode.IsSpace) + mark
 		}
 		n++
 	}
@@ -682,7 +730,8 @@ func messageHeaders(m pbmail.Message) messageOut {
 		Kept: isKept(m.Folder, m.Flags), Attachments: []attachmentOut{},
 	}
 	for _, a := range m.Attachments[:min(len(m.Attachments), maxAttachments)] {
-		name := clipCut(redactCut(firstBytes(a.Name, maxNameRedacted), len(a.Name) > maxNameRedacted), len(a.Name) > maxNameRedacted, maxName, cutMark)
+		long := len(a.Name) > maxNameRedacted
+		name := redactedOut(firstBytes(a.Name, maxNameRedacted), long, maxName, cutMark)
 		o.Attachments = append(o.Attachments, attachmentOut{Name: name, Type: clip(a.Type, maxName), Size: a.Size})
 	}
 	if n := len(m.Attachments) - maxAttachments; n > 0 {
