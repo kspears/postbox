@@ -249,6 +249,24 @@ func TestInvisibleCharactersKeepMasks(t *testing.T) {
 	if got := snippetOut("Your code is 482 \ufe00 913 "+strings.Repeat("x", 520)+z, true); strings.Contains(got, "482") {
 		t.Errorf("code parted by spaces near a cut: %q", got)
 	}
+	// What stands past a cut, or beyond a gap or a run of them the limit cut off, still names a code.
+	far, run := strings.Repeat(" ", 300), strings.Repeat(z, 344)
+	for what, got := range map[string]string{
+		"a word the cut leaves out":   snippetOut(run+"482"+z+"913 [verification code] "+strings.Repeat("x", 172), true),
+		"a split word it leaves out":  snippetOut(run+"482913 [verification co"+z+"de] "+strings.Repeat("x", 172), true),
+		"a word far before":           subjectOut("Your verification code is"+far+"482913", false),
+		"a word far after":            subjectOut("482913"+far+"is your code", false),
+		"a name cut before the word":  redactedOut(strings.Repeat(z, 250)+"482913"+strings.Repeat(" ", 268), true, maxName, cutMark),
+		"a plain name cut before one": redactedOut("482913"+strings.Repeat(" ", 1018), true, maxName, cutMark),
+	} {
+		if strings.Contains(got, "913") {
+			t.Errorf("%s: %q", what, got)
+		}
+	}
+	// Nor does a link left out near a cut come back, glued to the word before it.
+	if got := snippetOut("one t"+z+"ime"+z+"http://user@b.test/y sent", true); strings.Contains(got, "b.test") {
+		t.Errorf("link near a cut: %q", got)
+	}
 	// A card number parted by spaces and such a character is one.
 	for _, gap := range []string{" " + z + " ", " " + z + z + " ", z + " " + z + " "} {
 		in := "Card " + strings.Join([]string{"4111", "1111", "1111", "1111"}, gap)
@@ -296,7 +314,7 @@ func TestInvisibleCharactersAssembled(t *testing.T) {
 		}
 		in := with.String()
 		masked := redact(in)
-		got := dropInvisible(masked, false, narrowGaps)
+		got := dropInvisible(masked, false)
 		// The last four digits of a number masked now are part of the one shown before.
 		if more := shownMore(reLastFour.ReplaceAllString(got, "[]"), compose.DropInvisible(masked)); len(more) > 0 {
 			t.Fatalf("%+q:\n got    %+q\n before %+q\n shows %v", in, got, masked, more)
@@ -304,12 +322,12 @@ func TestInvisibleCharactersAssembled(t *testing.T) {
 		if got != compose.DropInvisible(masked) {
 			changed++
 		}
-		if again := dropInvisible(got, false, narrowGaps); again != got {
+		if again := dropInvisible(got, false); again != got {
 			t.Fatalf("%+q: dropped again is %+q, not %+q", in, again, got)
 		}
 		// Other spaces and line ends alone mask no more than before.
 		plain := redact(without.String())
-		if got, want := dropInvisible(plain, false, narrowGaps), compose.DropInvisible(plain); got != want && got != strings.TrimSpace(want) {
+		if got, want := dropInvisible(plain, false), compose.DropInvisible(plain); got != want && got != strings.TrimSpace(want) {
 			t.Fatalf("%+q has nothing to take out and changes:\n got  %+q\n want %+q", without.String(), got, want)
 		}
 	}

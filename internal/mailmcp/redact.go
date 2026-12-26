@@ -45,19 +45,17 @@ func redact(s string) string {
 	return applyEdits(s, append(hideQueries(s, runs), outside(numbers, runs)...))
 }
 
-// dropInvisible is what the model reads of s, a text already redacted: without the characters a
+// dropInvisible is what the model reads of s, a body already redacted: without the characters a
 // person cannot see, and with white space that says only what it looks like. One of those characters
 // can part a number, a code or a link from the rest of it, so what is left is redacted again. This
 // only hides more: taking them out first instead would show a code beside what they part it from
 // ("1234", then "50" after a point, reads as an amount). Where only white space changes, as in much
 // ordinary mail, nothing is redacted again, and the white space is laid out last, as numbers a wide
 // gap holds apart could be masked as one: either would mask more than before. cut says s is the
-// start of a longer text, so a link that now reaches its end goes, as in redactCut. spaced writes
-// white space for the second redaction as the result will show it, so that no gap a character leaves
-// parts a number there that reads as one.
-func dropInvisible(s string, cut bool, spaced func(string) string) string {
+// start of a longer text, so a link that now reaches its end goes, as in redactCut.
+func dropInvisible(s string, cut bool) string {
 	if holdsInvisible(s) {
-		s = strings.TrimSpace(redact(spaced(compose.DropUndrawn(s))))
+		s = strings.TrimSpace(redact(narrowGaps(compose.DropUndrawn(s))))
 		if cut {
 			s = dropLinkAtEnd(s)
 		}
@@ -68,8 +66,8 @@ func dropInvisible(s string, cut bool, spaced func(string) string) string {
 
 var gapIn = regexp.MustCompile(`[^ \t\n][ \t]{2,}`)
 
-// narrowGaps is s with one space for two in a line, which compose.LayOut writes as one. Wider gaps
-// stay, as their numbers do not read as one.
+// narrowGaps is s with one space for two in a line, which compose.LayOut writes as one, so that no gap
+// a character leaves parts a number that reads as one. Wider gaps stay, as their numbers do not.
 func narrowGaps(s string) string {
 	return gapIn.ReplaceAllStringFunc(s, func(gap string) string {
 		if before, ok := strings.CutSuffix(gap, "  "); ok && strings.TrimRight(before, " \t") == before {
@@ -841,20 +839,35 @@ func dropMarkCut(s string) string {
 //     ends before it.
 //   - white space at the end goes.
 func redactCut(text string, cut bool) string {
-	s := redact(text)
 	if !cut {
-		return s
+		return redact(text)
 	}
-	s2 := redact(text[:reachStart(text)])
-	k := 0
-	for k < len(s) && k < len(s2) && s[k] == s2[k] {
-		k++
+	return redactCutAt(text, len(text))
+}
+
+// redactCutAt is redactCut for a cut text of which nothing past end is to show, though it can still
+// decide about what stands before.
+func redactCutAt(text string, end int) string {
+	s := redact(text)
+	k := sharedStart(s, redact(text[:min(reachStart(text), end)]))
+	k += plainRun(s[k:])
+	if end < len(text) {
+		k = min(k, sharedStart(s, redact(text[:end])))
 	}
-	for k > 0 && k < len(s) && !utf8.RuneStart(s[k]) {
-		k--
-	}
-	s = dropLinkAtEnd(dropMarkCut(s[:k+plainRun(s[k:])]))
+	s = dropLinkAtEnd(dropMarkCut(s[:k]))
 	return strings.TrimRightFunc(s, unicode.IsSpace)
+}
+
+// sharedStart is how much of a and b is the same from their start, in whole characters.
+func sharedStart(a, b string) int {
+	n := 0
+	for n < len(a) && n < len(b) && a[n] == b[n] {
+		n++
+	}
+	for n > 0 && n < len(a) && !utf8.RuneStart(a[n]) {
+		n--
+	}
+	return n
 }
 
 // dropLinkAtEnd is s without a link whose run reaches its end, from the link's http.

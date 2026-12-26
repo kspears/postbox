@@ -212,14 +212,22 @@ func snippetOut(v string, cut bool) string {
 }
 
 // redactedOut is a text a sender wrote, for a result: redacted, on one line, without the characters a
-// person cannot see, and cut as clipCut does.
+// person cannot see, and cut as clipCut does. Without them, and with one space for each gap, a number
+// can come together, or near the word that names it a code, so the text is redacted once more as it
+// will read. That is done on all of it, as a cut before then could leave a number and lose its word,
+// and shows nothing the first redaction left out near the end.
 func redactedOut(v string, cut bool, limit int, mark string) string {
+	asRead := func(s string) string { return singleSpaced(compose.DropUndrawn(s)) }
 	s := redactCut(v, cut)
-	if cut && holdsInvisible(v) && reachStart(compose.DropUndrawn(v)) < len(compose.DropUndrawn(v[:reachStart(v)])) {
-		// Without them the end is nearer, and what followed it could have named a number a code.
-		s = redactCut(singleSpaced(compose.DropUndrawn(s)), true)
+	if masked := redact(v); asRead(masked) != masked {
+		all := asRead(masked)
+		if cut {
+			s = redactCutAt(all, sharedStart(all, asRead(s)))
+		} else {
+			s = redact(all)
+		}
 	}
-	return clipCut(singleSpaced(dropInvisible(s, cut, singleSpaced)), cut, limit, mark)
+	return clipCut(singleSpaced(compose.DropInvisible(s)), cut, limit, mark)
 }
 
 // clipCut cuts v to at most limit characters, on a character boundary, ending it in mark when
