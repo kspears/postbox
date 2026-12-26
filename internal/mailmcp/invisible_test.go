@@ -283,6 +283,20 @@ func TestInvisibleCharactersKeepMasks(t *testing.T) {
 	if got := subjectOut("Lunch"+strings.Repeat(" ", 100)+"at "+z+"noon", false); got != "Lunch at noon" {
 		t.Errorf("short padding: %q", got)
 	}
+	// An error is one line, whatever the name it quotes holds.
+	if got := errorResult("No folder Bills\u20282026\n  x.").Content[0].(*mcp.TextContent).Text; got != "No folder Bills 2026 x." {
+		t.Errorf("error: %q", got)
+	}
+	// A bracket the sender left open is kept where nothing is cut.
+	for _, in := range []string{"Meeting  [tentative", "Meeting" + z + " [tentative"} {
+		if got := subjectOut(in, false); got != "Meeting [tentative" {
+			t.Errorf("open bracket %+q reads %q", in, got)
+		}
+	}
+	// So is what follows a mark of the sender's own.
+	if got := subjectOut("Fwd:  [list] and so on […] […", false); got != "Fwd: [list] and so on […] […" {
+		t.Errorf("a mark in the text: %q", got)
+	}
 	// Nor does a link left out near a cut come back, glued to the word before it.
 	if got := snippetOut("one t"+z+"ime"+z+"http://user@b.test/y sent", true); strings.Contains(got, "b.test") {
 		t.Errorf("link near a cut: %q", got)

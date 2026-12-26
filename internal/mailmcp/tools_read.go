@@ -146,11 +146,14 @@ const (
 // person cannot see. They go after the cut, so taking them out brings nothing past it into view.
 func clip(v string, limit int) string {
 	shown, cut := clipCut(v, false, limit, ""), utf8.RuneCountInString(v) > limit
-	return clipCut(singleSpaced(compose.DropInvisible(shown)), cut, limit, cutMark)
+	return clipCut(plainLine(shown), cut, limit, cutMark)
 }
 
 // singleSpaced is v on one line with one space between words, as a browser draws a header or a name.
 func singleSpaced(v string) string { return strings.Join(strings.Fields(v), " ") }
+
+// plainLine is v on one line without the characters a person cannot see.
+func plainLine(v string) string { return singleSpaced(compose.DropInvisible(v)) }
 
 // clipEmail is clip for a text with an email address. With a character taken out of it or a space
 // changed it would be another address, which a draft could then go to, so such a text starts with
@@ -163,7 +166,7 @@ func clipEmail(v string, limit int) string {
 }
 
 // readsOtherwise reports whether clip changes v, other than by cutting it.
-func readsOtherwise(v string) bool { return singleSpaced(compose.DropInvisible(v)) != v }
+func readsOtherwise(v string) bool { return plainLine(v) != v }
 
 // peopleOut is a list of people for a result: the first maxPeople, each cut, and then one
 // with no address saying how many more there were.
@@ -225,17 +228,14 @@ func redactedOut(v string, cut bool, limit int, mark string) string {
 		s = redactCut(v, true)
 	}
 	if all := asRead(masked); all != masked {
-		shown := strings.TrimSuffix(clipCut(s, false, limit, mark), mark)
-		end := sharedStart(all, asRead(shown))
+		end := sharedStart(all, asRead(clipCut(s, false, limit, "")))
 		if cut {
 			s = redactCutAt(all, end)
-		} else {
-			s = redact(all)
-			s = dropMarkCut(s[:sharedStart(s, redact(all[:end]))])
+		} else if s = redact(all); end < len(all) {
+			s, cut = dropMarkCut(s[:sharedStart(s, redact(all[:end]))]), true
 		}
-		cut = cut || end < len(all)
 	}
-	return clipCut(singleSpaced(compose.DropInvisible(s)), cut, limit, mark)
+	return clipCut(plainLine(s), cut, limit, mark)
 }
 
 // clipCut cuts v to at most limit characters, on a character boundary, ending it in mark when

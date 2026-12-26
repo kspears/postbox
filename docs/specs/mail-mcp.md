@@ -608,10 +608,10 @@ and `body`.
   read back. The text is redacted once more as it will read, in a body only where a character other
   than white space went, with two spaces as one. That takes the word in a `[code]` mark for a code
   word too, so another short number near one can go, as can amounts in a subject parted by wide
-  gaps. A length limit counts a text as it was sent, so nothing past it comes into view when a run
-  of spaces or of such characters goes. Webmail and the mailbox keep what is left out here, and so
-  does the quote `save_draft` writes. What an emoji needs stays, only where it can change what is
-  drawn, though not every font has another form to draw:
+  gaps. The length limit of a one-line text counts it as it was sent, so nothing past it comes into
+  view when a run of spaces or of such characters goes. Webmail and the mailbox keep what is left
+  out here, and so does the quote `save_draft` writes. What an emoji needs stays, only where it can
+  change what is drawn, though not every font has another form to draw:
   - U+FE0F after an emoji that is drawn as text without it (❤️), and in a keycap (1️⃣);
   - a zero-width joiner between two emoji that one of Unicode 17's sequences joins (👩‍💻);
   - the tags of the flags of England, Scotland and Wales, the only ones Unicode recommends.
@@ -858,11 +858,10 @@ These steps leave a text's own space characters. Characters a person cannot see 
 above), and what is left is redacted once more, as one can stand inside a number, a code or a link,
 unless only the white space of a body changed; white space is laid out last. In a body a code more
 than 40 characters from its word is shown even where the gap between them is white space, which
-reads as three spaces at most. Where the first pass masked some of
-the digits such a character parts, the few beside its mark can stay: the second pass never hides
-less, but not always as much as when the number is typed plainly. A link's token that such a
-character parts is shown, joined, where the first pass masked a user name in the same link. The
-rules:
+reads as three spaces at most. Where the first pass masked some of the digits such a character
+parts, the few beside its mark can stay: the second pass never hides less, but not always as much as
+when the number is typed plainly. A link's token is shown where a form feed stands in the link after
+something the first pass masked there, such as a user name or a number. The rules:
 
 - A one-time code, 4 to 8 digits or two groups of 3 or 4, within 40 characters of a word such
   as code, OTP, passcode, PIN, verification, security, sign-in or login, becomes `[code]`;
