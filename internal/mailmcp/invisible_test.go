@@ -263,6 +263,26 @@ func TestInvisibleCharactersKeepMasks(t *testing.T) {
 			t.Errorf("%s: %q", what, got)
 		}
 	}
+	// Taking out a run of spaces or of such characters brings nothing into view past where a length
+	// limit cuts the text as sent, not in the fields that are not redacted either.
+	for _, pad := range []string{strings.Repeat(" ", 400), strings.Repeat(z, 400), strings.Repeat("\u3000"+z, 200)} {
+		for _, late := range []string{"482913", "lunch at noon", "https://b.test/r/7cY3ad478227YX56268283d687\u00a0code 482913 ok", "http://user@b.test/r/7cY3ad47822\f7YX56268283d687 x"} {
+			in := "Hi" + pad + late
+			for what, got := range map[string]string{
+				"subject": subjectOut(in, false), "cut subject": subjectOut(in+cutMark, true),
+				"snippet": snippetOut(in, false), "cut snippet": snippetOut(in+strings.Repeat(" x", 300), true),
+				"name": clip(in, maxName),
+			} {
+				if got != "Hi"+cutMark && got != "Hi…" {
+					t.Errorf("%s %+q reads %q", what, in, got)
+				}
+			}
+		}
+	}
+	// Spaces and such characters that come to less than the limit cut nothing.
+	if got := subjectOut("Lunch"+strings.Repeat(" ", 100)+"at "+z+"noon", false); got != "Lunch at noon" {
+		t.Errorf("short padding: %q", got)
+	}
 	// Nor does a link left out near a cut come back, glued to the word before it.
 	if got := snippetOut("one t"+z+"ime"+z+"http://user@b.test/y sent", true); strings.Contains(got, "b.test") {
 		t.Errorf("link near a cut: %q", got)

@@ -607,9 +607,11 @@ and `body`.
   give, folder names in it included. `update_instructions` checks and saves the text as it will be
   read back. The text is redacted once more as it will read, in a body only where a character other
   than white space went, with two spaces as one. That takes the word in a `[code]` mark for a code
-  word too, so another short number near one can go. Webmail and the mailbox keep what is left out
-  here, and so does the quote `save_draft` writes. What an emoji needs stays, only where it can
-  change what is drawn, though not every font has another form to draw:
+  word too, so another short number near one can go, as can amounts in a subject parted by wide
+  gaps. A length limit counts a text as it was sent, so nothing past it comes into view when a run
+  of spaces or of such characters goes. Webmail and the mailbox keep what is left out here, and so
+  does the quote `save_draft` writes. What an emoji needs stays, only where it can change what is
+  drawn, though not every font has another form to draw:
   - U+FE0F after an emoji that is drawn as text without it (❤️), and in a keycap (1️⃣);
   - a zero-width joiner between two emoji that one of Unicode 17's sequences joins (👩‍💻);
   - the tags of the flags of England, Scotland and Wales, the only ones Unicode recommends.
@@ -617,10 +619,10 @@ and `body`.
   So nothing can stay but beside an emoji or in a keycap: at most a U+FE0F and a joiner, or, after
   🏴, a joiner or one of the three flags. These limits remain:
   - Where a font draws an emoji the same with its U+FE0F, joiner or flag tags as without, whether
-    they are there goes unseen, one or two bits for each emoji a sender shows.
+    they are there goes unseen, one or two bits for each emoji a sender shows, a little more for 🏴.
   - Whether a gap in a line of a body is wide is read, one bit a gap, and so is how far a line is
     indented. In plain text a wide gap goes unseen only where the line wraps or a tab happens to be
-    narrow. In HTML spaces on both sides of a tag read as a wide gap where a browser draws one
+    narrow. In HTML three spaces with tags between them read as a wide gap where a browser draws one
     space, and a space can be styled to any width, a pixel's included, so a message can be spelled in
     ordinary spaces. A sender can write whole sentences in white or in letters a pixel high too,
     which are read, so nothing is done about the spaces alone.
@@ -858,7 +860,9 @@ unless only the white space of a body changed; white space is laid out last. In 
 than 40 characters from its word is shown even where the gap between them is white space, which
 reads as three spaces at most. Where the first pass masked some of
 the digits such a character parts, the few beside its mark can stay: the second pass never hides
-less, but not always as much as when the number is typed plainly. The rules:
+less, but not always as much as when the number is typed plainly. A link's token that such a
+character parts is shown, joined, where the first pass masked a user name in the same link. The
+rules:
 
 - A one-time code, 4 to 8 digits or two groups of 3 or 4, within 40 characters of a word such
   as code, OTP, passcode, PIN, verification, security, sign-in or login, becomes `[code]`;

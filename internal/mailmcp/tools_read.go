@@ -142,10 +142,11 @@ const (
 	cutMark          = pbmail.CutMark
 )
 
-// clip is v on one line, without the characters a person cannot see, cut to at most limit characters
-// as clipCut does.
+// clip is v cut to at most limit characters as clipCut does, on one line and without the characters a
+// person cannot see. They go after the cut, so taking them out brings nothing past it into view.
 func clip(v string, limit int) string {
-	return clipCut(singleSpaced(compose.DropInvisible(v)), false, limit, cutMark)
+	shown, cut := clipCut(v, false, limit, ""), utf8.RuneCountInString(v) > limit
+	return clipCut(singleSpaced(compose.DropInvisible(shown)), cut, limit, cutMark)
 }
 
 // singleSpaced is v on one line with one space between words, as a browser draws a header or a name.
@@ -215,17 +216,24 @@ func snippetOut(v string, cut bool) string {
 // person cannot see, and cut as clipCut does. Without them, and with one space for each gap, a number
 // can come together, or near the word that names it a code, so the text is redacted once more as it
 // will read. That is done on all of it, as a cut before then could leave a number and lose its word,
-// and shows nothing the first redaction left out near the end.
+// and shows nothing past where the text as sent reaches limit, or the first redaction ends it.
 func redactedOut(v string, cut bool, limit int, mark string) string {
 	asRead := func(s string) string { return singleSpaced(compose.DropUndrawn(s)) }
-	s := redactCut(v, cut)
-	if masked := redact(v); asRead(masked) != masked {
-		all := asRead(masked)
+	masked := redact(v)
+	s := masked
+	if cut {
+		s = redactCut(v, true)
+	}
+	if all := asRead(masked); all != masked {
+		shown := strings.TrimSuffix(clipCut(s, false, limit, mark), mark)
+		end := sharedStart(all, asRead(shown))
 		if cut {
-			s = redactCutAt(all, sharedStart(all, asRead(s)))
+			s = redactCutAt(all, end)
 		} else {
 			s = redact(all)
+			s = dropMarkCut(s[:sharedStart(s, redact(all[:end]))])
 		}
+		cut = cut || end < len(all)
 	}
 	return clipCut(singleSpaced(compose.DropInvisible(s)), cut, limit, mark)
 }
@@ -233,7 +241,7 @@ func redactedOut(v string, cut bool, limit int, mark string) string {
 // clipCut cuts v to at most limit characters, on a character boundary, ending it in mark when
 // anything was cut or cut says v is already the start of something longer. The mark follows the
 // last word, and a redaction mark the limit would split goes whole. Every display cut goes through
-// it, after the characters a person cannot see are taken out of all of v (see clip and redactedOut).
+// it (see clip and redactedOut).
 func clipCut(v string, cut bool, limit int, mark string) string {
 	n := 0
 	for i := range v {
