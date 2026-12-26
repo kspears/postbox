@@ -47,14 +47,14 @@ func invisible(r rune) bool {
 		!seen(r) && !unicode.IsSpace(r) && !unicode.Is(unicode.Prepended_Concatenation_Mark, r)
 }
 
-// gaps are the characters drawn as a gap that are not white space: the control characters, the
-// Hangul fillers and the blank Braille pattern.
+// gaps are the characters drawn as a gap that are not white space to a reader: the control
+// characters but tab and the line breaks, the Hangul fillers and the blank Braille pattern.
 var gaps = &unicode.RangeTable{
 	R16: []unicode.Range16{
-		{0x00, 0x08, 1}, {0x0E, 0x1F, 1}, {0x7F, 0x84, 1}, {0x86, 0x9F, 1},
+		{0x00, 0x08, 1}, {0x0E, 0x1F, 1}, {0x7F, 0x9F, 1},
 		{0x2800, 0x2800, 1}, {0x3164, 0x3164, 1}, {0xFFA0, 0xFFA0, 1},
 	},
-	LatinOffset: 4,
+	LatinOffset: 3,
 }
 
 const (
