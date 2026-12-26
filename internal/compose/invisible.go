@@ -69,10 +69,10 @@ const (
 
 var gapRun = regexp.MustCompile(`[ \t]*\t[ \t]*|  +`)
 
-// LayOut writes the white space of s so that it says no more than what a person sees of it: how far
-// a line is indented, up to maxIndent, and whether a gap in it is wide, three spaces for a tab or for
-// more spaces than two. White space at the end of a line goes, and so does a blank line after
-// another.
+// LayOut writes the white space of s so that it says no more than what a person sees of it in plain
+// text: how far a line is indented, up to maxIndent, and whether a gap in it is wide, three spaces
+// for a tab or for more spaces than two. White space at the end of a line goes, and so does a blank
+// line after another.
 func LayOut(s string) string {
 	if !strings.ContainsAny(s, "\t\n") && !strings.Contains(s, "  ") {
 		return strings.TrimRight(s, " ")
