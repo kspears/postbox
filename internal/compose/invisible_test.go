@@ -29,6 +29,8 @@ func TestDropInvisible(t *testing.T) {
 		"line breaks and Ogham space":  {"a\r\nb\rc\u2028d\u2029e\n\nf\u1680g", "a\nb\nc\nd\ne\n\nf\u1680g"},
 		"no width in a browser":        {"a\fb", "ab"},
 		"spaces of other widths":       {"a\u00a0b\u2009c\u200ad\u202fe\u205ff\u3000g", "a b c d e f g"},
+		"blanks of rare scripts":       {"a\U00016fe4b\U00013441c\U00013442d\U0001d159e", "a b c d e"},
+		"joiner after a rare letter":   {"\u0870\u200cب \u0887\u200cب", "\u0870ب \u0887ب"},
 		"one gap or a wide one":        {"a  b   c\td \t e" + strings.Repeat(" \t", 300) + "f", "a b   c   d   e   f"},
 		"space at the end of a line":   {"a \t \n \t\n b \u00a0\r\nc\u200b \n\nd \u200b\t", "a\n\n b\nc\n\nd"},
 		"blank lines":                  {"a\n\n\n \n\t\n\nb", "a\n\nb"},

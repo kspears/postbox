@@ -40,16 +40,22 @@ func redact(s string) string { return redactBy(s, mainRules) }
 // beside what they part it from ("1234", then "50" after a point, reads as an amount). Where only
 // white space changes, as in much ordinary mail, nothing is redacted again, and the white space is
 // laid out last, as numbers it holds apart would be masked as one: either would mask more than
-// before. cut says s is the start of a longer text, so a link that now reaches its end goes, as in
-// redactCut.
+// before. cut says s is the start of a longer text: taking characters out can bring a number or a
+// link close enough to its end for what followed to matter, so it is redacted as redactCut does. A
+// cut body shows no digit already (see redactCutBody), so only a link can go.
 func dropInvisible(s string, cut bool) string {
 	visible := compose.DropUndrawn(s)
 	if withoutSpaces(visible) != withoutSpaces(s) {
-		// A digit masked now can leave a variation selector that was part of its keycap.
-		visible = strings.TrimSpace(compose.DropUndrawn(redactBy(visible, againRules)))
-		if cut {
-			visible = dropLinkAtEnd(visible)
+		switch {
+		case !cut:
+			visible = redactBy(visible, againRules)
+		case strings.ContainsAny(visible, "0123456789"):
+			visible = redactCutBy(visible, againRules)
+		default:
+			visible = dropLinkAtEnd(strings.TrimSpace(redactBy(visible, againRules)))
 		}
+		// A digit masked now can leave a variation selector that was part of its keycap.
+		visible = strings.TrimSpace(compose.DropUndrawn(visible))
 	}
 	if visible = compose.LayOut(visible); visible != s {
 		visible = strings.TrimSpace(visible)
@@ -838,11 +844,15 @@ func dropMarkCut(s string) string {
 //     ends before it.
 //   - white space at the end goes.
 func redactCut(text string, cut bool) string {
-	s := redact(text)
 	if !cut {
-		return s
+		return redact(text)
 	}
-	s2 := redact(text[:reachStart(text)])
+	return redactCutBy(text, mainRules)
+}
+
+// redactCutBy is redactCut for a cut text, with rules in place of mainRules.
+func redactCutBy(text string, rules numberRules) string {
+	s, s2 := redactBy(text, rules), redactBy(text[:reachStart(text)], rules)
 	k := 0
 	for k < len(s) && k < len(s2) && s[k] == s2[k] {
 		k++

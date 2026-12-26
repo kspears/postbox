@@ -508,6 +508,7 @@ func TestHiddenTextKeepsMasks(t *testing.T) {
 		`<table><tr><td><label hidden>Qty </label>2</td><td><label hidden>Price </label>40</td></tr></table>`:                                                                                  "2   40",
 		`<table><tr><td>Qty</td><td>2</td><td><label hidden>-</label>14 March</td></tr></table>`:                                                                                               "Qty2   14 March",
 		`<label hidden>Your code is</label><p>482 913</p><p>Room 482, seat 913. ` + strings.Repeat("a ", 30) + `Order 482 913</p>`:                                                             "[number]\nRoom 482, seat 913. " + strings.Repeat("a ", 30) + "Order [number]",
+		`code ` + strings.Repeat("a", 37) + `<label hidden>x</label>482913`:                                                                                                                    "code " + strings.Repeat("a", 37) + "   [code]",
 		`Your code: 48291<label hidden> or </label> 3377`:                                                                                                                                      "Your code: [number]",
 		`<form hidden>Login</form><p>Ref 100234 2026-12-14 10:30, 45.99 USD</p>`:                                                                                                               "Ref [number] 2026-12-14 10:30, 45.99 USD",
 		`<style>.m{display:none}</style><table><tr><td><label class=m>Order: </label>88213</td><td><label class=m>Qty: </label>2</td><td><label class=m>Price: </label>4000</td></tr></table>`: "88213   2   4000",
@@ -527,7 +528,7 @@ func TestHiddenTextKeepsMasks(t *testing.T) {
 	for doc, want := range map[string]string{
 		`<label hidden>x</label><p>Call 555-123-4567 24 hours a day</p>`:               "Call 555-123-4567 24 hours a day",
 		`<label hidden>x</label><p>Press 1 555-123-4567</p><p>Got 0.123451206 SOL</p>`: "Press 1 555-123-4567\nGot 0.123451206 SOL",
-		`Account <label hidden>12</label> 555-123-4567 24 now`:                         "Account [number] now",
+		`Account <label hidden>12</label> 555-123-4567 24 now`:                         "Account   [number] now",
 		`Call 555-123-4567 24<label hidden> 9876</label> hours`:                        "Call [number] hours",
 		`Call 555-123-4567<label hidden> 9876</label> 24 hours`:                        "Call [number] hours",
 		`Call 555-123-4567 2<label hidden>x</label>4 hours`:                            "Call [number]   4 hours",

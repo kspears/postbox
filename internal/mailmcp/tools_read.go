@@ -151,15 +151,18 @@ func clip(v string, limit int) string {
 // singleSpaced is v on one line with one space between words, as a browser draws a header or a name.
 func singleSpaced(v string) string { return strings.Join(strings.Fields(v), " ") }
 
-// clipEmail is clip for a text with an email address. Without a character it holds it would be
-// another address, which a draft could then go to, so a text that loses any but a space starts with
+// clipEmail is clip for a text with an email address. With a character taken out of it or a space
+// changed it would be another address, which a draft could then go to, so such a text starts with
 // cutMark, which save_draft refuses.
 func clipEmail(v string, limit int) string {
-	if withoutSpaces(compose.DropInvisible(v)) != withoutSpaces(v) {
+	if readsOtherwise(v) {
 		v = cutMark + v
 	}
 	return clip(v, limit)
 }
+
+// readsOtherwise reports whether clip changes v, other than by cutting it.
+func readsOtherwise(v string) bool { return singleSpaced(compose.DropInvisible(v)) != v }
 
 // peopleOut is a list of people for a result: the first maxPeople, each cut, and then one
 // with no address saying how many more there were.

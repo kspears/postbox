@@ -49,7 +49,8 @@ func invisible(r rune) bool {
 
 // plainSpace writes each kind of line break as "\n", and as a space each character drawn as a gap:
 // the control characters but tab and form feed, the spaces of other widths but the Ogham one, which
-// has a line through it, the Hangul fillers and the blank Braille pattern.
+// has a line through it, the Hangul fillers, the blank Braille pattern and the blanks of the Khitan, hieroglyph and music
+// notations.
 var plainSpace = func() *strings.Replacer {
 	pairs := []string{"\r\n", "\n", "\r", "\n", "\u2028", "\n", "\u2029", "\n"}
 	for r := range rune(0x3165) {
@@ -59,7 +60,7 @@ var plainSpace = func() *strings.Replacer {
 			pairs = append(pairs, string(r), " ")
 		}
 	}
-	return strings.NewReplacer(append(pairs, "\uFFA0", " ")...)
+	return strings.NewReplacer(append(pairs, "\uFFA0", " ", "\U00016FE4", " ", "\U00013441", " ", "\U00013442", " ", "\U0001D159", " ")...)
 }()
 
 const (
@@ -189,14 +190,15 @@ func arabicLetter(r rune) bool {
 // join only the letter before them (Joining_Type U and R).
 var (
 	joinsNone = &unicode.RangeTable{R16: []unicode.Range16{
-		{0x621, 0x621, 1}, {0x674, 0x674, 1}, {0x6E5, 0x6E6, 1}, {0x8AD, 0x8AD, 1},
+		{0x621, 0x621, 1}, {0x674, 0x674, 1}, {0x6E5, 0x6E6, 1}, {0x887, 0x887, 1},
+		{0x8AD, 0x8AD, 1}, {0x8C9, 0x8C9, 1},
 	}}
 	joinsNoNext = &unicode.RangeTable{R16: []unicode.Range16{
 		{0x621, 0x625, 1}, {0x627, 0x629, 2}, {0x62F, 0x632, 1}, {0x648, 0x648, 1}, {0x671, 0x677, 1},
 		{0x688, 0x699, 1}, {0x6C0, 0x6C0, 1}, {0x6C3, 0x6CB, 1}, {0x6CD, 0x6CF, 2}, {0x6D2, 0x6D3, 1},
 		{0x6D5, 0x6D5, 1}, {0x6E5, 0x6E6, 1}, {0x6EE, 0x6EF, 1}, {0x759, 0x75B, 1}, {0x76B, 0x76C, 1},
-		{0x771, 0x771, 1}, {0x773, 0x774, 1}, {0x778, 0x779, 1}, {0x8AA, 0x8AE, 1}, {0x8B1, 0x8B2, 1},
-		{0x8B9, 0x8B9, 1},
+		{0x771, 0x771, 1}, {0x773, 0x774, 1}, {0x778, 0x779, 1}, {0x870, 0x882, 1}, {0x887, 0x887, 1},
+		{0x88E, 0x88E, 1}, {0x8AA, 0x8AE, 1}, {0x8B1, 0x8B2, 1}, {0x8B9, 0x8B9, 1}, {0x8C9, 0x8C9, 1},
 	}}
 )
 

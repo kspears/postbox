@@ -125,8 +125,16 @@ func (e *entry) describeDraft(d *compose.Draft) {
 // way in.
 func entryOut(e entry) entry {
 	e.Subject = subjectOut(e.Subject, false)
-	e.Sender = clipEmail(e.Sender, maxName+maxEmail+3)
-	e.Reason = clip(e.Reason, maxLogReason)
+	// The name before the address may change unmarked.
+	if readsOtherwise(e.Sender[max(strings.IndexByte(e.Sender, '<'), 0):]) {
+		e.Sender = cutMark + e.Sender
+	}
+	e.Sender = clip(e.Sender, maxName+maxEmail+3)
+	if e.Action == actDraftSaved {
+		e.Reason = clipEmail(e.Reason, maxLogReason) // its recipients (see describeDraft)
+	} else {
+		e.Reason = clip(e.Reason, maxLogReason)
+	}
 	e.MessageID = clip(e.MessageID, maxMessageID)
 	e.Text = compose.DropInvisible(e.Text)
 	return e

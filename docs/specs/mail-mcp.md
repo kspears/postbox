@@ -565,7 +565,9 @@ and `body`.
   with that text in place stays masked without it: the text can name a code, or part a number from
   the next word, from which three spaces part it now. None are added where white space already stood,
   so numbers left with one space between them can be masked as one: a table's row of numbers with
-  hidden labels, and a line break between its cells, reads "[number]" (known limit). Numbers are
+  hidden labels, and a line break between its cells, reads "[number]" (known limit). A number that
+  only hidden text names a code is shown when a character no person sees splits it as well, as
+  neither half was masked with that text in place (known limit). Numbers are
   compared by value: one that is masked with the text in place is "[number]" wherever it stands,
   even where it was shown, but in a link that was shown whole. A number the hidden text had digits
   joined to is "[number]" too, unless the same number also stands alone and was shown: no digits are
@@ -617,24 +619,25 @@ and `body`.
   after 🏴, of a joiner or one of the three flags: under two and a half bits, each paid for with
   emoji or with Arabic or Indic letters; between Latin letters none stay. Four limits remain. In a
   text in an Indic script, a joiner after a virama can go unseen where the font draws the same
-  without it. Whether a gap in a line of a body is wide is read, one bit a gap, which in plain text
-  goes unseen only where the line wraps or a tab happens to be narrow, and so is how far a line is
-  indented. In HTML a sender can style a space to any width, a pixel's included, and so spell a
-  message in ordinary spaces; as they can write whole sentences in white or in letters a pixel
-  high, which are read too, nothing is done about the spaces alone. A character no font has a
-  picture for is kept, though some systems draw an empty space for it instead of a box. A page of a
-  body can end between two characters of an emoji, the next page starting with the rest. What this
-  gives up: marks that order right-to-left text go, the letters staying in the order they are read;
-  so do the variant a selector picks of a Chinese or Japanese character or a Mongolian letter,
-  joiners in other scripts, and a selector that changes nothing (after ⭐). An emoji sequence newer
-  than Unicode 17 reads as its parts, and an empty cell between two tabs of a plain-text table is
-  not told from none. Nothing says that something was taken out: bulk mail pads its preview text
-  with such characters, so a mark would stand in much ordinary mail. The exception is an email
-  address, which without them is another address: it starts with `[…]`, and `save_draft` refuses it
-  as not an address. A reply by `reply_to` goes to the address as it was sent. Folder names, but in
-  errors, are given exactly, as the tools take them back; they are the owner's, not a sender's.
-  `search` looks for the words as sent, so a word a sender wrote such a character into may not be
-  found as it reads.
+  without it, so a short message fits in a thousand letters of such a text. Whether a gap in a line
+  of a body is wide is read, one bit a gap, which in plain text goes unseen only where the line
+  wraps or a tab happens to be narrow, and so is how far a line is indented. In HTML a sender can
+  style a space to any width, a pixel's included, and so spell a message in ordinary spaces; as
+  they can write whole sentences in white or in letters a pixel high, which are read too, nothing
+  is done about the spaces alone. A character no font has a picture for is kept, though some
+  systems draw an empty space for it instead of a box. A page of a body can end between two
+  characters of an emoji, the next page starting with the rest. What this gives up: marks that
+  order right-to-left text go, the letters staying in the order they are read; so do the variant a
+  selector picks of a Chinese or Japanese character or a Mongolian letter, joiners in other
+  scripts, and a selector that changes nothing (after ⭐). An emoji sequence newer than Unicode 17
+  reads as its parts, and an empty cell between two tabs of a plain-text table is not told from
+  none. Nothing says that something was taken out: bulk mail pads its preview text with such
+  characters, so a mark would stand in much ordinary mail. The exception is an email address, which
+  without them, or with a plain space for one of theirs, is another address: it starts with `[…]`,
+  and `save_draft` refuses it as not an address. A reply by `reply_to` goes to the address as it
+  was sent. Folder names, but in errors, are given exactly, as the tools take them back; they are
+  the owner's, not a sender's. `search` looks for the words as sent, so a word a sender wrote such
+  a character into may not be found as it reads.
 - A conversation of more than 100 messages in its folder is read as the folder's newest 100
   by arrival: the arrival time of every message of the thread is read, one fetch per 1,000
   messages, and only the 100 kept have their headers, structure and bodies read. `messages_omitted` counts the
@@ -841,7 +844,7 @@ a decimal fraction):
 
 These steps leave a text's own space characters. Characters a person cannot see go next (see `body`
 above), and what is left is redacted once more, as one can stand inside a number, a code or a link,
-unless only white space changed. The rules:
+unless only white space changed; white space is laid out last. The rules:
 
 - A one-time code, 4 to 8 digits or two groups of 3 or 4, within 40 characters of a word such
   as code, OTP, passcode, PIN, verification, security, sign-in or login, becomes `[code]`;

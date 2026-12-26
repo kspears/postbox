@@ -155,8 +155,16 @@ func TestInvisibleCharactersInAddress(t *testing.T) {
 	if got := entryOut(entry{Sender: "Jean\u00a0Dupont <jean@example.test>"}).Sender; got != "Jean Dupont <jean@example.test>" {
 		t.Errorf("an older entry with a no-break space: %q", got)
 	}
-	if _, err := people([]string{clipEmail("pay\u00a0pal@example.test", maxEmail)}); err == nil {
-		t.Error("save_draft takes an address that lost a no-break space")
+	for _, email := range []string{"pay\u00a0pal@example.test", "\u00a0alice@example.test", "alice@example.test\u3000", "\"a  b\"@example.test"} {
+		if got := clipEmail(email, maxEmail); !strings.HasPrefix(got, cutMark) {
+			t.Errorf("%+q reads %q", email, got)
+		} else if _, err := people([]string{got}); err == nil {
+			t.Errorf("save_draft takes %q", got)
+		}
+	}
+	old := entry{Action: actDraftSaved, Reason: "to bob@example.test, pay\u200bpal@example.test"}
+	if got := entryOut(old).Reason; !strings.HasPrefix(got, cutMark) {
+		t.Errorf("an older draft's recipients: %q", got)
 	}
 	if _, err := mail.ParseAddress(p[0].Email); err != nil {
 		t.Errorf("the address itself: %v", err)
@@ -191,6 +199,11 @@ func TestInvisibleCharactersKeepMasks(t *testing.T) {
 	// A link that reaches the end of a cut text goes, though only taking characters out makes it one.
 	if got := snippetOut("See htt"+z+"ps://x.test/reset/abcdef", true); got != "See…" {
 		t.Errorf("cut link: %q", got)
+	}
+	// Nor does a number that taking characters out brings near the end, where what followed could
+	// have named it a code.
+	if got := snippetOut(strings.Repeat(z, 200)+"482913"+strings.Repeat(z, 338), true); strings.Contains(got, "482913") {
+		t.Errorf("cut number: %q", got)
 	}
 	// A cut body shows no digit still.
 	if got := (job{Source: "Card 4111" + z + "1111 and 1️⃣", Redact: true, Cut: true}).run().Text; strings.ContainsAny(got, "0123456789") {

@@ -240,7 +240,8 @@ form styled `display:none`, is left out as well, though Postbox's reader shows i
 Inside `@media` for screens only rules that hide count, whatever the window size they are for,
 so Claude can miss a variant of a responsive message but never sees text a rule shows only at
 some size. Text is still sent when it is hidden another way: by a compound or descendant
-selector (`div.x`, `.a .b`), white on white, in letters a pixel high, a zero height with hidden overflow, positioning
+selector (`div.x`, `.a .b`), white on white, in letters a pixel high, a zero height with hidden
+overflow, positioning
 off screen, opacity nested to under 0.1 or set with `calc()`, inside a closed `<details>`, which
 Postbox's reader shows collapsed, or by a style rule past the first 512 KiB of the body, which
 Claude reads as cut while webmail reads 4 MiB. Text that Postbox's reader shows but other mail

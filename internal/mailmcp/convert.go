@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"runtime/debug"
 	"runtime/metrics"
+	"strings"
 	"time"
 
 	"github.com/kspears/postbox/internal/slots"
@@ -125,6 +126,10 @@ func (j job) run() result {
 		r.Text = text
 	}
 	if j.Redact {
+		if j.HTML {
+			// The two spaces closeGaps writes would read as one (see compose.LayOut).
+			r.Text = strings.ReplaceAll(r.Text, "  ", "   ")
+		}
 		r.Text = dropInvisible(r.Text, j.Cut || r.Cut)
 	}
 	if j.Chars > 0 {
