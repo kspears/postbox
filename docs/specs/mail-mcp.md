@@ -589,6 +589,36 @@ and `body`.
   style="display:none"><button><p>x</p></button></p>`), is read as Postbox's reader shows it, text
   included. Previews are Postbox's own: The same conversion makes `save_draft`'s quote. `snippet` is
   Postbox's own. Remote content is never fetched.
+- No result gives a character a person cannot see, which a sender can spell a message to a model
+  with (`compose.DropInvisible`): format characters, zero-width and bidirectional ones and
+  Unicode's tag characters among them; variation selectors; the others Unicode has a font draw
+  nothing for, unassigned ones included; the object replacement character. One drawn as a gap (a
+  control character, a Hangul filler, the blank Braille pattern) becomes a space. This goes for
+  bodies, subjects, snippets, the names and types of attachments, people's names, the values
+  in `activity` but for folder names, the instructions `get_instructions` gives and the text of
+  errors. Webmail and the mailbox keep them, and so does the quote `save_draft` writes.
+  What emoji and scripts need stays, each only where it can change what is drawn:
+  - U+FE0F after an emoji that is drawn as text without it (❤️), and in a keycap (1️⃣);
+  - a zero-width joiner between two emoji that one of Unicode 17's sequences joins (👩‍💻);
+  - the tags of the flags of England, Scotland and Wales, the only ones Unicode recommends;
+  - in Arabic script, a zero-width non-joiner between two letters that would join, and a joiner
+    beside one that has nothing to join; in Indic scripts, a joiner after a virama, a non-joiner
+    between a virama and a letter, and a joiner between a Bengali or Kannada ra and a virama.
+    One beside another invisible character goes.
+
+  So between two visible characters at most one of these stays, or a U+FE0F and a joiner, and in
+  any one place a sender chooses between two of them at most, or one of the three flags: at
+  most two bits, each paid for with characters a person sees. What this gives up: marks that order
+  right-to-left text go, the letters staying in the order they are read; so do the variant a
+  selector picks of a Chinese or Japanese character or a Mongolian letter, joiners in other
+  scripts, and a selector that changes nothing (after ⭐). An emoji sequence newer than Unicode 17
+  reads as its parts. White space stays as it is, in each of its widths, as a person sees the gap.
+  Nothing says that something was taken out: bulk mail pads its preview text with such
+  characters, so a mark would stand in much ordinary mail. The exception is an email address,
+  which without them is another address: it starts with `[…]`, and `save_draft` refuses it as not
+  an address. A reply by `reply_to` goes to the address as it was sent. Folder names are the
+  owner's, not a sender's, and are given exactly, as the tools take them back. `search` looks for
+  the words as sent, so a word a sender wrote such a character into may not be found as it reads.
 - A conversation of more than 100 messages in its folder is read as the folder's newest 100
   by arrival: the arrival time of every message of the thread is read, one fetch per 1,000
   messages, and only the 100 kept have their headers, structure and bodies read. `messages_omitted` counts the
@@ -793,7 +823,8 @@ a decimal fraction):
    of their own (`[number]` otherwise), so it writes no word the text did not show.
 3. The pass over links' queries described below, which only removes text.
 
-Text keeps its own space characters. The rules:
+Text keeps its own space characters. Characters a person cannot see go next (see `body` above), and
+what is left is redacted once more, as one can stand inside a number, a code or a link. The rules:
 
 - A one-time code, 4 to 8 digits or two groups of 3 or 4, within 40 characters of a word such
   as code, OTP, passcode, PIN, verification, security, sign-in or login, becomes `[code]`;
@@ -910,7 +941,7 @@ Text keeps its own space characters. The rules:
   separator is not masked; digits glued to letters (`ID123456789`, `otp482913`) are not; a link
   glued straight after a letter, digit or `_` (`Reset_https://…?token=…`,
   `2026-12-11https://…`) is not treated as a link; nor are codes written digit by digit, digit
-  groups separated by a tab or a zero-width space, or full-width digits. Step 2 also leaves
+  groups separated by a tab, or full-width digits. Step 2 also leaves
   digits glued to a letter of any script, so a number written with Unicode spaces beside
   non-ASCII letters (a card number written between kana with U+3000 between its groups, as in
   カード4111　1111　1111　1111です) is masked only where step 1's rules, with their ASCII spaces,
@@ -1557,6 +1588,7 @@ Live, by hand, after the deploy:
 | A reply with a folder message's Message-ID | Both kept, each under its folder and uid; webmail keeps the folder's alone, as on main (an open question in postbox.md) | A sender who received the reply can send a message with its Message-ID, which hid the real reply on main | agent default |
 | Message-IDs in reply searches | Longer than 984 characters left out; at most 20 and 12 KiB a search | 984 is the most RFC 5322's line holds as `Message-ID: <…>`; three ids of 24,000 characters passed dovecot's 64 KiB command line, which failed the folder's list and the conversation | agent default |
 | go-message's comment parsing | A copy of go-message v0.18.2 in `third_party/go-message`, its `consumeComment` building the comment in a `strings.Builder`, put in place by a `replace` in `go.mod`; drop the copy, the `replace`, the Dockerfile's `COPY third_party/` and Dependabot's ignore entry once an upstream release parses comments in linear time (`third_party/go-message/POSTBOX.md`). While it stands, govulncheck does not check go-message (it looks the module up by its replace path) and Dependabot ignores it, so go-message advisories are checked by hand; the `replace` names no version, so it applies to every go-message version | v0.18.2 and upstream master parse a Message-ID's comments in quadratic time, and the IMAP library runs that parser on every attached message's envelope, which no check on the message's own header reaches; a time limit per message was the other option | Kevin, 2026-12-19 |
+| Characters a person cannot see | Left out of every result after redaction, and the rest redacted again; those emoji, Arabic script and Indic scripts need stay where they can change what is drawn; not reported, but for an email address, which is marked | A sender can spell a message to a model in them that no person sees. After redaction, so nothing masked with one in place shows; reporting them would mark much ordinary bulk mail | agent default |
 | Resource limits | 512 KiB of a body read, two conversions at once, 4 requests in progress per mailbox (a known pair counted before it waits for a connection, a place held until its tool finishes), 1,024 connections open, 30 s to write an answer, a 512 KiB request body, caps on every free-text argument and on sender-written header values, ENVELOPE only for headers up to 32 KiB whose Message-ID and In-Reply-To are at most 1 KiB, header fields and structures read in batches weighed by header and message size, and in a list for a conversation's oldest and newest 100 messages only, at most 384 KiB of them at once across the process, and at most 20 people of a list kept | One message or one app password cannot exhaust the container (0.5 CPU, 256 MiB) every mailbox shares; each cap sits well above legitimate use. A conversation read's headers are capped at 1 MiB and read one conversation at a time (see the header budget and conversations read at once) | agent default, 2026-12-16 |
 
 ## Open questions
