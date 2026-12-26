@@ -176,7 +176,7 @@ func joinsLetters(before string, joiner rune, after string) bool {
 	if joiner == zwnj {
 		return left && right // parts two that would join
 	}
-	return left != right // draws the one letter as if joined
+	return left != right && !invisible(prev) && !invisible(next) // draws the one letter as if joined
 }
 
 // maxVowelMarks is how many vowel marks after an Arabic letter are looked past.

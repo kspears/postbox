@@ -215,11 +215,11 @@ func snippetOut(v string, cut bool) string {
 // person cannot see, and cut as clipCut does.
 func redactedOut(v string, cut bool, limit int, mark string) string {
 	s := redactCut(v, cut)
-	if cut && holdsInvisible(v[reachStart(v):]) {
+	if cut && holdsInvisible(v) && reachStart(compose.DropUndrawn(v)) < len(compose.DropUndrawn(v[:reachStart(v)])) {
 		// Without them the end is nearer, and what followed it could have named a number a code.
 		s = redactCut(compose.DropUndrawn(s), true)
 	}
-	return clipCut(singleSpaced(dropInvisible(s, cut)), cut, limit, mark)
+	return clipCut(singleSpaced(dropInvisible(s, cut, singleSpaced)), cut, limit, mark)
 }
 
 // clipCut cuts v to at most limit characters, on a character boundary, ending it in mark when

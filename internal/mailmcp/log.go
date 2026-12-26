@@ -3,7 +3,6 @@ package mailmcp
 import (
 	"crypto/rand"
 	"encoding/json"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -126,28 +125,25 @@ func (e *entry) describeDraft(d *compose.Draft) {
 // way in.
 func entryOut(e entry) entry {
 	e.Subject = subjectOut(e.Subject, false)
-	e.Sender = clip(markEmails(e.Sender), maxName+maxEmail+3)
-	if e.Action == actDraftSaved {
-		e.Reason = markEmails(e.Reason) // its recipients (see describeDraft)
-	}
+	e.markOlder()
+	e.Sender = clip(e.Sender, maxName+maxEmail+3)
 	e.Reason = clip(e.Reason, maxLogReason)
 	e.MessageID = clip(e.MessageID, maxMessageID)
 	e.Text = compose.DropInvisible(e.Text)
 	return e
 }
 
-// emailIn finds the addresses in an entry's text, with any space but a plain one that is in them.
-var emailIn = regexp.MustCompile(`[^ <>,\t\n]*@[^ <>,\t\n]*`)
-
-// markEmails puts cutMark before each address in s, unless it is quoted with a space or a comma in
-// it, that clipEmail would put it before.
-func markEmails(s string) string {
-	return emailIn.ReplaceAllStringFunc(s, func(email string) string {
-		if readsOtherwise(email) {
-			return cutMark + email
-		}
-		return email
-	})
+// markOlder marks the addresses of an entry written before clipEmail marked them: the one a sender
+// ends with, or every one of a draft's recipients when any reads otherwise, as an address can hold
+// what stands between them.
+func (e *entry) markOlder() {
+	if i := strings.IndexByte(e.Sender, '<') + 1; readsOtherwise(e.Sender[i:]) {
+		i = strings.LastIndexByte(e.Sender, '<') + 1
+		e.Sender = e.Sender[:i] + cutMark + e.Sender[i:]
+	}
+	if to, ok := strings.CutPrefix(e.Reason, "to "); ok && e.Action == actDraftSaved && readsOtherwise(to) {
+		e.Reason = "to " + cutMark + strings.ReplaceAll(to, ", ", ", "+cutMark)
+	}
 }
 
 // logFolderName is the folder inside the server's folder that holds the activity log, so the

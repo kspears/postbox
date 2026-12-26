@@ -749,7 +749,7 @@ func TestStripThenRedact(t *testing.T) {
 			if cut || bodyCut {
 				want = redactCutBody(s)
 			}
-			if want = dropInvisible(want, cut || bodyCut); got != want {
+			if want = dropInvisible(want, cut || bodyCut, narrowGaps); got != want {
 				t.Errorf("%q (cut %v):\n got  %q\n want %q", in, cut, got, want)
 			}
 		}

@@ -603,12 +603,13 @@ and `body`.
   wide, 40 at most, and blank lines after another go. Any other text of a sender's is one line,
   with one space between words. This goes for bodies, subjects, snippets, the names and types of
   attachments, people's names, the values in `activity` but for folder names, the instructions
-  `get_instructions` gives and the text of errors, folder names in it included.
-  `update_instructions` checks and saves the text as it will be read back. Where a character other
-  than white space went, the text is redacted once more, which takes the word in a `[code]` mark
-  for a code word too, so another short number near one can go. Webmail and the mailbox keep what
-  is left out here, and so does the quote `save_draft` writes. What emoji and scripts need stays,
-  each only where it can change what is drawn, though not every font has another form to draw:
+  `get_instructions` gives and the text of errors and of the reasons and notes `move` and `restore`
+  give, folder names in it included. `update_instructions` checks and saves the text as it will be
+  read back. Where a character other than white space went, the text is redacted once more, with
+  two spaces as one. That takes the word in a `[code]` mark for a code word too, so another short
+  number near one can go. Webmail and the mailbox keep what is left out here, and so does the quote
+  `save_draft` writes. What emoji and scripts need stays, each only where it can change what is
+  drawn, though not every font has another form to draw:
   - U+FE0F after an emoji that is drawn as text without it (❤️), and in a keycap (1️⃣);
   - a zero-width joiner between two emoji that one of Unicode 17's sequences joins (👩‍💻);
   - the tags of the flags of England, Scotland and Wales, the only ones Unicode recommends;

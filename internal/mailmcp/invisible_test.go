@@ -163,7 +163,7 @@ func TestInvisibleCharactersInAddress(t *testing.T) {
 		}
 	}
 	for reason, want := range map[string]string{
-		"to bob@example.test, pay\u200bpal@example.test":         "to bob@example.test, […]paypal@example.test",
+		"to bob@example.test, pay\u200bpal@example.test":         "to […]bob@example.test, […]paypal@example.test",
 		"to \u00a0alice@example.test, pay\u00a0pal@example.test": "to […] alice@example.test, […]pay pal@example.test",
 	} {
 		if got := entryOut(entry{Action: actDraftSaved, Reason: reason}).Reason; got != want {
@@ -225,6 +225,20 @@ func TestInvisibleCharactersKeepMasks(t *testing.T) {
 	if got := snippetOut(strings.Repeat(z, 200)+"482913"+strings.Repeat(z, 338), true); strings.Contains(got, "482913") {
 		t.Errorf("cut number: %q", got)
 	}
+	// Nor one that a link put together brings near the end.
+	if got := snippetOut("482913 htt"+z+"ps://x.test/?"+strings.Repeat("a", 500), true); strings.Contains(got, "482913") {
+		t.Errorf("number before a link put together: %q", got)
+	}
+	// A card number parted by spaces and such a character is one.
+	for _, gap := range []string{" " + z + " ", " " + z + z + " ", z + " " + z + " "} {
+		in := "Card " + strings.Join([]string{"4111", "1111", "1111", "1111"}, gap)
+		if got := (job{Source: in, Redact: true}).run().Text; got != "Card [card ••1111]" {
+			t.Errorf("%+q reads %q", in, got)
+		}
+		if got := subjectOut(strings.ReplaceAll(in, z, z+"\t"), false); got != "Card [card ••1111]" {
+			t.Errorf("subject %+q reads %q", in, got)
+		}
+	}
 	// Characters taken out far from the end cost a short snippet nothing.
 	in := "Ship\u00adping news: " + strings.Repeat("order 88 of 12 May is on its way, ", 10)
 	if got, want := snippetOut(in, true), snippetOut(strings.ReplaceAll(in, "\u00ad", ""), true); got != want || len(got) < 100 {
@@ -262,7 +276,7 @@ func TestInvisibleCharactersAssembled(t *testing.T) {
 		}
 		in := with.String()
 		masked := redact(in)
-		got := dropInvisible(masked, false)
+		got := dropInvisible(masked, false, narrowGaps)
 		// The last four digits of a number masked now are part of the one shown before.
 		if more := shownMore(reLastFour.ReplaceAllString(got, "[]"), compose.DropInvisible(masked)); len(more) > 0 {
 			t.Fatalf("%+q:\n got    %+q\n before %+q\n shows %v", in, got, masked, more)
@@ -270,12 +284,12 @@ func TestInvisibleCharactersAssembled(t *testing.T) {
 		if got != compose.DropInvisible(masked) {
 			changed++
 		}
-		if again := dropInvisible(got, false); again != got {
+		if again := dropInvisible(got, false, narrowGaps); again != got {
 			t.Fatalf("%+q: dropped again is %+q, not %+q", in, again, got)
 		}
 		// Other spaces and line ends alone mask no more than before.
 		plain := redact(without.String())
-		if got, want := dropInvisible(plain, false), compose.DropInvisible(plain); got != want && got != strings.TrimSpace(want) {
+		if got, want := dropInvisible(plain, false, narrowGaps), compose.DropInvisible(plain); got != want && got != strings.TrimSpace(want) {
 			t.Fatalf("%+q has nothing to take out and changes:\n got  %+q\n want %+q", without.String(), got, want)
 		}
 	}

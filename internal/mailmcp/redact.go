@@ -52,16 +52,31 @@ func redact(s string) string {
 // ("1234", then "50" after a point, reads as an amount). Where only white space changes, as in much
 // ordinary mail, nothing is redacted again, and the white space is laid out last, as numbers a wide
 // gap holds apart could be masked as one: either would mask more than before. cut says s is the
-// start of a longer text, so a link that now reaches its end goes, as in redactCut.
-func dropInvisible(s string, cut bool) string {
+// start of a longer text, so a link that now reaches its end goes, as in redactCut. spaced writes
+// white space for the second redaction as the result will show it, so that no gap a character leaves
+// parts a number there that reads as one.
+func dropInvisible(s string, cut bool, spaced func(string) string) string {
 	if holdsInvisible(s) {
-		s = strings.TrimSpace(redact(compose.DropUndrawn(s)))
+		s = strings.TrimSpace(redact(spaced(compose.DropUndrawn(s))))
 		if cut {
 			s = dropLinkAtEnd(s)
 		}
 	}
 	// A digit masked now can leave a variation selector that was part of its keycap.
 	return strings.TrimSpace(compose.DropInvisible(s))
+}
+
+var gapIn = regexp.MustCompile(`[^ \t\n][ \t]{2,}`)
+
+// narrowGaps is s with one space for two in a line, which compose.LayOut writes as one. Wider gaps
+// stay, as their numbers do not read as one.
+func narrowGaps(s string) string {
+	return gapIn.ReplaceAllStringFunc(s, func(gap string) string {
+		if before, ok := strings.CutSuffix(gap, "  "); ok && strings.TrimRight(before, " \t") == before {
+			return before + " "
+		}
+		return gap
+	})
 }
 
 // holdsInvisible reports whether DropUndrawn changes more of s than its white space.

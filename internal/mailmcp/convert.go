@@ -127,7 +127,7 @@ func (j job) run() result {
 		r.Text = text
 	}
 	if j.Redact {
-		r.Text = dropInvisible(r.Text, j.Cut || r.Cut)
+		r.Text = dropInvisible(r.Text, j.Cut || r.Cut, narrowGaps)
 	}
 	if j.Chars > 0 {
 		r.page(j)
