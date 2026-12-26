@@ -16,6 +16,7 @@ import (
 
 	"github.com/emersion/go-imap/v2"
 
+	"github.com/kspears/postbox/internal/compose"
 	pbmail "github.com/kspears/postbox/internal/mail"
 	"github.com/kspears/postbox/internal/slots"
 )
@@ -141,9 +142,22 @@ const (
 	cutMark          = pbmail.CutMark
 )
 
-// clip cuts v to at most limit characters, on a character boundary, ending it in cutMark when
-// anything was cut, as clipCut does: every display cut goes through clipCut.
-func clip(v string, limit int) string { return clipCut(v, false, limit, cutMark) }
+// clip cuts v, less the characters a person cannot see, to at most limit characters, on a
+// character boundary, ending it in cutMark when anything was cut, as clipCut does: every display
+// cut goes through clipCut.
+func clip(v string, limit int) string {
+	return clipCut(compose.DropInvisible(v), false, limit, cutMark)
+}
+
+// clipEmail is clip for a text with an email address. Without a character it holds it would be
+// another address, which a draft could then go to, so a text that loses any starts with cutMark,
+// which save_draft refuses.
+func clipEmail(v string, limit int) string {
+	if compose.DropInvisible(v) != v {
+		v = cutMark + v
+	}
+	return clip(v, limit)
+}
 
 // peopleOut is a list of people for a result: the first maxPeople, each cut, and then one
 // with no address saying how many more there were.
@@ -156,7 +170,7 @@ func peopleOut(ps []pbmail.Person, left int) []pbmail.Person {
 	}
 	out := make([]pbmail.Person, 0, min(len(ps), maxPeople+1))
 	for _, p := range ps[:min(len(ps), maxPeople)] {
-		out = append(out, pbmail.Person{Name: clip(p.Name, maxName), Email: clip(p.Email, maxEmail)})
+		out = append(out, pbmail.Person{Name: clip(p.Name, maxName), Email: clipEmail(p.Email, maxEmail)})
 	}
 	switch more := len(ps) - len(out) + left; {
 	case cut:
@@ -173,9 +187,9 @@ func peopleOut(ps []pbmail.Person, left int) []pbmail.Person {
 // redacted as redactCut does.
 func subjectOut(v string, cut bool) string {
 	if !cut {
-		return clip(redact(v), maxHeaderSubject)
+		return clipCut(shown(redact(v), false), false, maxHeaderSubject, cutMark)
 	}
-	return clipCut(redactCut(strings.TrimSuffix(v, cutMark), true), true, maxHeaderSubject, cutMark)
+	return clipCut(shown(redactCut(strings.TrimSuffix(v, cutMark), true), true), true, maxHeaderSubject, cutMark)
 }
 
 // maxSnippet is the most characters of a snippet in a result. The mail package reads
@@ -189,7 +203,7 @@ const (
 // snippetOut is a snippet for a result: redacted, at most maxSnippet characters, and ending in
 // "…" when cut says the mail package read only the start of the text.
 func snippetOut(v string, cut bool) string {
-	return clipCut(redactCut(v, cut), cut, maxSnippet, "…")
+	return clipCut(shown(redactCut(v, cut), cut), cut, maxSnippet, "…")
 }
 
 // clipCut is clip with mark as the cut mark, which also ends v when cut says v is already the
@@ -682,7 +696,8 @@ func messageHeaders(m pbmail.Message) messageOut {
 		Kept: isKept(m.Folder, m.Flags), Attachments: []attachmentOut{},
 	}
 	for _, a := range m.Attachments[:min(len(m.Attachments), maxAttachments)] {
-		name := clipCut(redactCut(firstBytes(a.Name, maxNameRedacted), len(a.Name) > maxNameRedacted), len(a.Name) > maxNameRedacted, maxName, cutMark)
+		long := len(a.Name) > maxNameRedacted
+		name := clipCut(shown(redactCut(firstBytes(a.Name, maxNameRedacted), long), long), long, maxName, cutMark)
 		o.Attachments = append(o.Attachments, attachmentOut{Name: name, Type: clip(a.Type, maxName), Size: a.Size})
 	}
 	if n := len(m.Attachments) - maxAttachments; n > 0 {

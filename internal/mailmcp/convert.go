@@ -60,7 +60,7 @@ type job struct {
 	Source string `json:"source"`
 	HTML   bool   `json:"html"`
 	Strip  bool   `json:"strip,omitempty"`  // take out the earlier messages it quotes
-	Redact bool   `json:"redact,omitempty"` // redact the text
+	Redact bool   `json:"redact,omitempty"` // redact the text, for the model to read (see shown)
 	// Cut says Source is the start of a longer body, so its text is redacted as redactCutBody
 	// does.
 	Cut bool `json:"cut,omitempty"`
@@ -123,6 +123,9 @@ func (j job) run() result {
 			text = keepShown(text, r.Text)
 		}
 		r.Text = text
+	}
+	if j.Redact {
+		r.Text = shown(r.Text, j.Cut || r.Cut)
 	}
 	if j.Chars > 0 {
 		r.page(j)

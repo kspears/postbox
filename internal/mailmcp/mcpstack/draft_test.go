@@ -115,7 +115,7 @@ func TestInstructions(t *testing.T) {
 		time.Sleep(1100 * time.Millisecond) // internal dates count whole seconds
 	}
 	update("Trash newsletters.")
-	update("Trash newsletters.\nKeep anything from the school.")
+	update("Trash newsletters.\nKeep anything\u200b from the school.") // read back without what the owner cannot see
 
 	// Saved text is not in force until the owner flags it.
 	get()

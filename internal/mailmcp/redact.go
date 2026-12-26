@@ -6,6 +6,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/kspears/postbox/internal/compose"
 )
 
 // redact masks secrets in mail text before it leaves the server: one-time codes, card numbers,
@@ -30,13 +32,33 @@ import (
 // masked, so showing one shows nothing else.
 //
 // Text keeps its own space characters.
-func redact(s string) string {
+func redact(s string) string { return redactBy(s, mainRules) }
+
+// shown is what the model reads of s, a text already redacted: without the characters a person
+// cannot see. One of those can part a number, a code or a link from the rest of it, so what is left
+// is redacted again. This only hides more: taking them out first instead would show a code beside
+// what they part it from ("1234", then "50" after a point, reads as an amount). cut says s is the
+// start of a longer text, so a link that now reaches its end goes, as in redactCut.
+func shown(s string, cut bool) string {
+	visible := compose.DropInvisible(s)
+	if visible == s {
+		return s
+	}
+	visible = strings.TrimSpace(redactBy(visible, againRules))
+	if cut {
+		visible = strings.TrimRightFunc(dropLinkAtEnd(visible), unicode.IsSpace)
+	}
+	return visible
+}
+
+// redactBy is redact with rules in place of mainRules.
+func redactBy(s string, rules numberRules) string {
 	if s == "" {
 		return s
 	}
 	s = reURL.ReplaceAllStringFunc(s, redactURL)
 	mayExempt := strings.IndexByte(s, mainRules.exemptEnd) < 0 && strings.IndexByte(s, spaceRules.exemptEnd) < 0
-	s, first := redactNumbers(s, mainRules, mayExempt)
+	s, first := redactNumbers(s, rules, mayExempt)
 	s, second := redactNumbers(s, spaceRules, mayExempt)
 	s, numbers := exemptEdits(s, first, second)
 	runs := linkRuns(s)
@@ -111,6 +133,8 @@ type numberRules struct {
 	// they are a group of their own. So the step writes no word the text did not show, and
 	// leaves no part of a word behind.
 	wholeWords bool
+	// redacted says the text is redacted already: the word of a [code] mark in it names no code.
+	redacted bool
 	// exemptEnd ends the mark of an exempt number in place of "]" until exemptEdits. It is a
 	// byte valid UTF-8 never holds, and no rule of redactNumbers tells it from "]". Text that
 	// holds one of these bytes has nothing exempt.
@@ -263,6 +287,13 @@ var (
 	spaceRules = newNumberRules(`\p{Zs}`, true, 0xff)
 )
 
+// againRules are mainRules for a text redacted already (see shown).
+var againRules = func() numberRules {
+	r := mainRules
+	r.redacted = true
+	return r
+}()
+
 // newNumberRules builds the rules with sp as the class of characters that count as a space.
 //
 //   - date finds a date with a four-digit year, written year first (2026-12-11) or day or month
@@ -294,6 +325,7 @@ func newNumberRules(sp string, wholeWords bool, exemptEnd byte) numberRules {
 		codeWord: regexp.MustCompile(`(?i)\b(?:code|codes|otp|passcode|pin|verification|verify|one[-` + sp + `]time|2fa|mfa|` +
 			`two[-` + sp + `]factor|security|sign[-` + sp + `]in|login|log[-` + sp + `]in|authenticat\w*)\b`),
 		wholeWords: wholeWords,
+		redacted:   wholeWords,
 		exemptEnd:  exemptEnd,
 	}
 }
@@ -315,7 +347,7 @@ const codeWindow = 40
 // so one pass over all three decides every number: the work grows with the text's length.
 func redactCodes(s string, r numberRules) string {
 	words := r.codeWord.FindAllStringIndex(s, -1)
-	if r.wholeWords {
+	if r.redacted {
 		// The word of a [code] mark an earlier step wrote names no code; any other word in
 		// brackets is the sender's and does.
 		words = slices.DeleteFunc(words, func(w []int) bool {

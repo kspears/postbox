@@ -88,7 +88,7 @@ func entryDay(id string) (time.Time, bool) {
 // these values; restore finds a message by its folders and uids.
 func (e *entry) describe(m pbmail.Message) {
 	if len(m.From) > 0 {
-		name, email := clip(m.From[0].Name, maxName), clip(m.From[0].Email, maxEmail)
+		name, email := clip(m.From[0].Name, maxName), clipEmail(m.From[0].Email, maxEmail)
 		e.Sender = email
 		if name != "" {
 			e.Sender = name + " <" + email + ">"
@@ -121,12 +121,14 @@ func (e *entry) describeDraft(d *compose.Draft) {
 }
 
 // entryOut is an entry as activity shows it: the subject redacted, and the values a sender
-// can write cut, for entries written before they were cut on the way in.
+// can write cut and without invisible characters, for entries written before that was done on the
+// way in.
 func entryOut(e entry) entry {
 	e.Subject = subjectOut(e.Subject, false)
-	e.Sender = clip(e.Sender, maxName+maxEmail+3)
+	e.Sender = clipEmail(e.Sender, maxName+maxEmail+3)
 	e.Reason = clip(e.Reason, maxLogReason)
 	e.MessageID = clip(e.MessageID, maxMessageID)
+	e.Text = compose.DropInvisible(e.Text)
 	return e
 }
 

@@ -1,0 +1,232 @@
+package mailmcp
+
+import (
+	"encoding/json"
+	"math/rand/v2"
+	"net/mail"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/kspears/postbox/internal/compose"
+	pbmail "github.com/kspears/postbox/internal/mail"
+)
+
+// unseen is a sample of each kind of character a person cannot see.
+var unseen = map[string]string{
+	"tags":               "\U000e0049\U000e0067\U000e006e\U000e006f\U000e0072\U000e0065",
+	"zero-width space":   "\u200b",
+	"joiners":            "\u200c\u200d",
+	"word joiner":        "\u2060\ufeff",
+	"bidi":               "\u200e\u200f\u061c\u202a\u202e\u202c\u2066\u2069",
+	"selectors":          "\ufe0f\ufe01\U000e0101\U000e01ef",
+	"soft hyphen":        "\u00ad",
+	"grapheme joiner":    "\u034f",
+	"unassigned ignored": "\u2065\ufff0\U000e0fff",
+	"operators":          "\u2061\u2064\u206a",
+	"annotation, object": "\ufff9\ufffb\ufffc",
+}
+
+// No field of any result has them, and what a person sees is left as it was.
+func TestInvisibleCharactersGo(t *testing.T) {
+	for kind, x := range unseen {
+		v := func(s string) string { return strings.ReplaceAll(s, "~", x) }
+		m := pbmail.Message{
+			Folder: "INBOX", UID: 7, Subject: v("~Your or~der~"),
+			From:        []pbmail.Person{{Name: v("Al~ice~"), Email: "alice@example.test"}},
+			To:          []pbmail.Person{{Name: v("~Bob"), Email: "bob@example.test"}},
+			Cc:          []pbmail.Person{{Name: v("Ca~rol"), Email: "carol@example.test"}},
+			Attachments: []pbmail.Attachment{{Name: v("re~port.pdf~"), Type: v("application/~pdf")}},
+		}
+		check := func(what string, result any, want ...string) {
+			t.Helper()
+			var b strings.Builder
+			enc := json.NewEncoder(&b)
+			enc.SetEscapeHTML(false)
+			if err := enc.Encode(result); err != nil {
+				t.Fatal(err)
+			}
+			got := b.String()
+			if compose.DropInvisible(got) != got {
+				t.Errorf("%s: %s has invisible characters: %+q", kind, what, got)
+			}
+			for _, w := range want {
+				if !strings.Contains(got, w) {
+					t.Errorf("%s: %s does not read %q: %+q", kind, what, w, got)
+				}
+			}
+		}
+		check("read_conversation's headers", messageHeaders(m), `"Your order"`, `"Alice"`, `"Bob"`, `"Carol"`, `"report.pdf"`, `"application/pdf"`)
+		check("list_conversations", conversationOut("INBOX", pbmail.Conversation{
+			Subject: m.Subject, Participants: m.From, Snippet: v("Hel~lo th~ere"), SnippetCut: true,
+		}, nil), `"Your order"`, `"Alice"`, `"Hello there…"`)
+		long := strings.Repeat(v("wo~rd "), 200)
+		check("a long subject", subjectOut(long, false), "word word", cutMark)
+		check("a cut subject", subjectOut(long+cutMark, true), "word word", cutMark)
+
+		for _, b := range []struct {
+			what, source string
+			html         bool
+		}{
+			{"a plain body", "Hel~lo th~ere", false},
+			{"an HTML body", "<p>Hel~lo <b>th~ere</b></p>", true},
+			{"an HTML body read twice", `<p hidden>x</p><svg><style>.a:after{content:"~"}</style></svg><p>Hel~lo th~ere</p><a href="https://x.test/"></a>`, true},
+		} {
+			for _, cut := range []bool{false, true} {
+				r := job{Source: v(b.source), HTML: b.html, Redact: true, Cut: cut, Chars: bodyLimit}.run()
+				check(b.what, r, "Hello there")
+			}
+		}
+
+		e := newEntry(time.Now(), actMoved)
+		e.describe(m)
+		e.Reason, e.Text, e.MessageID = v("A rea~son"), v("Keep ma~il"), v("<a~b@example.test>")
+		check("activity", entryOut(e), `"Alice <alice@example.test>"`, `"Your order"`, `"A reason"`, `"Keep mail"`, `<ab@example.test>`)
+		older := entry{Sender: v("Al~ice <alice@example.test>"), Subject: m.Subject}
+		check("an entry of an older log", entryOut(older), `Alice <alice@example.test>"`, `"Your order"`)
+		check("an error", errorResult(v("The mail server could not do that: Fr~om")).Content[0].(*mcp.TextContent).Text, "From")
+	}
+	// A control character is drawn as a gap.
+	if got := subjectOut("a\x01b\u009fc", false); got != "a b c" {
+		t.Errorf("control characters: %q", got)
+	}
+}
+
+// Emoji and scripts read as they were written, in every field.
+func TestInvisibleCharactersNeeded(t *testing.T) {
+	for _, s := range []string{"👩‍💻 ❤️‍🔥 1️⃣ 👍🏽 🇫🇷 🏴󠁧󠁢󠁳󠁣󠁴󠁿 ☎️", "می‌خواهم کتاب‌ها", "क्‍या श्‍वेता क्‌ष", "ශ්‍රී ලංකාව", "مرحبا بكم", "שלום לכולם"} {
+		h := messageHeaders(pbmail.Message{Subject: s, From: []pbmail.Person{{Name: s, Email: "a@example.test"}}, Attachments: []pbmail.Attachment{{Name: s}}})
+		if h.Subject != s || h.From[0].Name != s || h.Attachments[0].Name != s || snippetOut(s, false) != s {
+			t.Errorf("%q reads %+v, snippet %q", s, h, snippetOut(s, false))
+		}
+		for _, j := range []job{{Source: s, Redact: true}, {Source: "<p>" + s + "</p>", HTML: true, Redact: true}} {
+			if got := j.run().Text; got != s {
+				t.Errorf("%q: body reads %q", s, got)
+			}
+		}
+	}
+}
+
+// An address without a character it holds would be another address: it is marked, in a way
+// save_draft refuses, not passed off as that one.
+func TestInvisibleCharactersInAddress(t *testing.T) {
+	p := []pbmail.Person{{Name: "Pay", Email: "pay\u200bpal@example.test"}}
+	m := pbmail.Message{From: p}
+	var e entry
+	e.describe(m)
+	d := &compose.Draft{To: []compose.Person{{Email: p[0].Email}}}
+	var draft entry
+	draft.describeDraft(d)
+	older := entryOut(entry{Sender: "Pay <pay\u200bpal@example.test>"})
+	for what, got := range map[string]string{"from": messageHeaders(m).From[0].Email, "activity": e.Sender, "a draft's entry": draft.Reason, "an older entry": older.Sender} {
+		if !strings.Contains(got, cutMark) || compose.DropInvisible(got) != got {
+			t.Errorf("%s: %+q", what, got)
+		}
+	}
+	if _, err := people([]string{messageHeaders(m).From[0].Email}); err == nil {
+		t.Error("save_draft takes the marked address")
+	}
+	if _, err := mail.ParseAddress(p[0].Email); err != nil {
+		t.Errorf("the address itself: %v", err)
+	}
+}
+
+// What an invisible character parts is masked as the whole a person sees, and nothing masked with
+// it in place shows without it.
+func TestInvisibleCharactersKeepMasks(t *testing.T) {
+	const z = "\u200b"
+	for in, want := range map[string]string{
+		"Card 4111" + z + "1111" + z + "1111" + z + "1111":                                        "Card [card ••1111]",
+		"Card 4111" + z + " 1111 " + z + "1111 11" + z + "11":                                     "Card [card ••1111]",
+		"SSN 123-" + z + "45-6789":                                                                "SSN [ssn]",
+		"Your code is 48" + z + "2913":                                                            "Your code is 48[code]",
+		"Your co" + z + "de is 482913":                                                            "Your code is [code]",
+		"Your code is 482" + z + "913. Call 1234 in " + strings.Repeat("a while ", 6) + "or 5678": "Your code is [code]. Call [code] in " + strings.Repeat("a while ", 6) + "or 5678",
+		"htt" + z + "ps://x.test/a?token=SECRET":                                                  "https://x.test/a?[…]",
+		"https://x.test/a8f3k2m9x7" + z + "q4w1z6b5n0":                                            "https://x.test/[token]",
+		"https://x.test/a8f3k2m9" + strings.Repeat(z, 12) + "x7":                                  "https://x.test/[token]", // 20 characters with them only
+		"Your code is 1234" + z + ".50":                                                           "Your code is [code].50", // an amount without it
+		"Your code is $" + z + "4829":                                                             "Your code is $[code]",
+		"Order 1234" + z + " and 2026-12-11":                                                      "Order 1234 and 2026-12-11",
+	} {
+		if got := subjectOut(in, false); got != want {
+			t.Errorf("%+q:\n got %q\nwant %q", in, got, want)
+		}
+		if got := (job{Source: in, Redact: true}).run().Text; got != want {
+			t.Errorf("body %+q:\n got %q\nwant %q", in, got, want)
+		}
+	}
+	// A link that reaches the end of a cut text goes, though only taking characters out makes it one.
+	if got := snippetOut("See htt"+z+"ps://x.test/reset/abcdef", true); got != "See…" {
+		t.Errorf("cut link: %q", got)
+	}
+	// A cut body shows no digit still.
+	if got := (job{Source: "Card 4111" + z + "1111 and 1️⃣", Redact: true, Cut: true}).run().Text; strings.ContainsAny(got, "0123456789") {
+		t.Errorf("cut body: %q", got)
+	}
+}
+
+// Over text assembled from what codes, numbers and links are made of, with invisible characters
+// between, shown shows no word or number more often than the redaction before it does; and text
+// with none of them is left as it is.
+func TestInvisibleCharactersAssembled(t *testing.T) {
+	pieces := []string{"https://", "http://", "x.test/", "?t=", "user:pw@", "AbCdEfGhIjKlMnOpQrStUv", "a8f3k2m9", "x7q4w1z6b5n0",
+		"4111", "1111 1111", "4111111111111111", "482913", "482 913", "code", "one time", "[code]", "[number ••1234]", "1234", "12", "7",
+		"123-45-6789", "2026-12-11", "07:15", "555-123-4567", "0.123451206", "$", ".", ",", "-", " ", " ", "\u00a0", "\n", "/", "words", "(", ")", "[", "]", "\ue000", "\xff"}
+	var between []string
+	for _, x := range unseen {
+		between = append(between, x)
+	}
+	between = append(between, "\u200b", "\u200b", "\x01", "\u2800")
+	r := rand.New(rand.NewPCG(3, 4))
+	changed := 0
+	for range 50_000 {
+		var with, without strings.Builder
+		for range 1 + r.IntN(16) {
+			p := pieces[r.IntN(len(pieces))]
+			without.WriteString(p)
+			with.WriteString(p)
+			if r.IntN(3) == 0 {
+				with.WriteString(between[r.IntN(len(between))])
+			}
+		}
+		in := with.String()
+		masked := redact(in)
+		got := shown(masked, false)
+		// The last four digits of a number masked now are part of the one shown before.
+		if more := shownMore(reLastFour.ReplaceAllString(got, "[]"), compose.DropInvisible(masked)); len(more) > 0 {
+			t.Fatalf("%+q:\n got    %+q\n before %+q\n shows %v", in, got, masked, more)
+		}
+		if got != compose.DropInvisible(masked) {
+			changed++
+		}
+		if again := shown(got, false); again != got {
+			t.Fatalf("%+q: shown again is %+q, not %+q", in, again, got)
+		}
+		if plain := redact(without.String()); shown(plain, false) != plain {
+			t.Fatalf("%+q has nothing to take out and changes", without.String())
+		}
+	}
+	if changed < 1000 {
+		t.Errorf("only %d texts had something more to mask", changed)
+	}
+}
+
+// A page read on from an offset goes on where the page before it ended.
+func TestInvisibleCharactersPages(t *testing.T) {
+	source := strings.Repeat("one\u200b two\U000e0041 three 👩‍💻 ", 500)
+	whole := job{Source: source, Redact: true}.run().Text
+	var pages strings.Builder
+	for offset := 0; ; offset += 700 {
+		r := job{Source: source, Redact: true, Chars: 700, Offset: offset}.run()
+		pages.WriteString(r.Text)
+		if !r.Truncated {
+			break
+		}
+	}
+	if pages.String() != whole {
+		t.Error("the pages are not the whole text")
+	}
+}
