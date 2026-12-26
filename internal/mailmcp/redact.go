@@ -37,34 +37,35 @@ func redact(s string) string { return redactBy(s, mainRules) }
 // dropInvisible is what the model reads of s, a text already redacted: without the characters a
 // person cannot see. One of those can part a number, a code or a link from the rest of it, so what
 // is left is redacted again. This only hides more: taking them out first instead would show a code
-// beside what they part it from ("1234", then "50" after a point, reads as an amount). cut says s
-// is the start of a longer text, so a link that now reaches its end goes, as in redactCut. What was
-// taken out at either end can leave white space there, which goes too. Where only spaces and line
-// ends change, as in much ordinary mail, nothing is redacted again: that would mask more of it.
+// beside what they part it from ("1234", then "50" after a point, reads as an amount). Where only
+// white space changes, as in much ordinary mail, nothing is redacted again, and the white space is
+// laid out last, as numbers it holds apart would be masked as one: either would mask more than
+// before. cut says s is the start of a longer text, so a link that now reaches its end goes, as in
+// redactCut.
 func dropInvisible(s string, cut bool) string {
-	visible := compose.DropInvisible(s)
-	if visible == s {
-		return s
+	visible := compose.DropUndrawn(s)
+	if withoutSpaces(visible) != withoutSpaces(s) {
+		// A digit masked now can leave a variation selector that was part of its keycap.
+		visible = strings.TrimSpace(compose.DropUndrawn(redactBy(visible, againRules)))
+		if cut {
+			visible = dropLinkAtEnd(visible)
+		}
 	}
-	if withoutSpaces(visible) == withoutSpaces(s) {
-		return strings.TrimSpace(visible)
-	}
-	// A digit masked now can leave a variation selector that was part of its keycap.
-	visible = strings.TrimSpace(compose.DropInvisible(redactBy(visible, againRules)))
-	if cut {
-		visible = strings.TrimRightFunc(dropLinkAtEnd(visible), unicode.IsSpace)
+	if visible = compose.LayOut(visible); visible != s {
+		visible = strings.TrimSpace(visible)
 	}
 	return visible
 }
 
-// withoutSpaces is s without its spaces and tabs, and with "\n" for line ends.
+// withoutSpaces is s without its spaces, tabs and line breaks. Those left in are taken out or
+// written as spaces only by DropInvisible.
 func withoutSpaces(s string) string {
 	return strings.Map(func(r rune) rune {
-		if r == '\t' || unicode.Is(unicode.Zs, r) {
+		if unicode.IsSpace(r) && !strings.ContainsRune("\f\v\u0085", r) {
 			return -1
 		}
 		return r
-	}, strings.ReplaceAll(s, "\r\n", "\n"))
+	}, s)
 }
 
 // redactBy is redact with rules in place of mainRules.

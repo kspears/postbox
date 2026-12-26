@@ -27,7 +27,7 @@ var unseen = map[string]string{
 	"unassigned ignored": "\u2065\ufff0\U000e0fff",
 	"operators":          "\u2061\u2064\u206a",
 	"annotation, object": "\ufff9\ufffb\ufffc",
-	"form feed, lines":   "\f\u2028\u2029",
+	"form feed":          "\f",
 }
 
 // No field of any result has them, and what a person sees is left as it was.
@@ -89,6 +89,14 @@ func TestInvisibleCharactersGo(t *testing.T) {
 		check("an entry of an older log", entryOut(older), `Alice <alice@example.test>"`, `"Your order"`)
 		check("an error", errorResult(v("The mail server could not do that: Fr~om")).Content[0].(*mcp.TextContent).Text, "From")
 	}
+	// A header, a name and a snippet are one line with one space between words, as they are drawn.
+	spaced := "Your\u00a0\t \u2003order\r\n \u2028shipped  "
+	h := messageHeaders(pbmail.Message{Subject: spaced, From: []pbmail.Person{{Name: spaced}}, Attachments: []pbmail.Attachment{{Name: spaced}}})
+	for what, got := range map[string]string{"subject": h.Subject, "name": h.From[0].Name, "attachment": h.Attachments[0].Name, "snippet": snippetOut(spaced, false)} {
+		if got != "Your order shipped" {
+			t.Errorf("%s: %q", what, got)
+		}
+	}
 	// A limit that splits a flag's tags, or parts a joiner from what it joins, leaves none.
 	for _, s := range []string{"🏴\U000e0067\U000e0062\U000e0073\U000e0063\U000e0074\U000e007f", "👩\u200d💻"} {
 		for pad := range maxHeaderSubject {
@@ -141,6 +149,14 @@ func TestInvisibleCharactersInAddress(t *testing.T) {
 	}
 	if _, err := people([]string{messageHeaders(m).From[0].Email}); err == nil {
 		t.Error("save_draft takes the marked address")
+	}
+	// A space of another kind in the name an older entry has beside the address marks nothing, and
+	// one in an address leaves none that a draft takes.
+	if got := entryOut(entry{Sender: "Jean\u00a0Dupont <jean@example.test>"}).Sender; got != "Jean Dupont <jean@example.test>" {
+		t.Errorf("an older entry with a no-break space: %q", got)
+	}
+	if _, err := people([]string{clipEmail("pay\u00a0pal@example.test", maxEmail)}); err == nil {
+		t.Error("save_draft takes an address that lost a no-break space")
 	}
 	if _, err := mail.ParseAddress(p[0].Email); err != nil {
 		t.Errorf("the address itself: %v", err)

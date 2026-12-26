@@ -1,6 +1,7 @@
 package compose
 
 import (
+	"regexp"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -8,37 +9,28 @@ import (
 	"golang.org/x/text/unicode/norm"
 )
 
-// DropInvisible returns s without the characters a person cannot see, which a sender can spell a
-// message to a model with: control and format characters, variation selectors, tag characters and
-// the others Unicode has a font draw nothing for, and white space at the end of a line. One drawn as
-// a gap becomes a space, and so does a space of another width, which looks much the same.
+// DropInvisible returns s without what a person cannot see and a sender can spell a message to a
+// model with: format characters, variation selectors, tag characters and the others Unicode has a
+// font draw nothing for. White space, which can spell one too, says no more than what it looks like
+// (see LayOut), and a character drawn as a gap counts as white space.
 //
-// One that emoji or a script needs stays, only where it can change what is drawn (see kept). So
-// none stands beside another, but for a variation selector and the joiner after it, and the tags of
-// a flag.
-func DropInvisible(s string) string {
-	if strings.ContainsFunc(s, invisible) {
-		s = dropInvisible(s)
-	}
-	if !strings.Contains(s, " \n") && !strings.Contains(s, "\t\n") && strings.TrimRight(s, " \t") == s {
+// An invisible character that emoji or a script needs stays, only where it can change what is drawn
+// (see kept). So none stands beside another, but for a variation selector and the joiner after it,
+// and the tags of a flag.
+func DropInvisible(s string) string { return LayOut(DropUndrawn(s)) }
+
+// DropUndrawn is DropInvisible for a text to lay out later: each run of white space keeps its
+// length, in plain spaces, tabs and "\n".
+func DropUndrawn(s string) string {
+	s = plainSpace.Replace(s)
+	if !strings.ContainsFunc(s, invisible) {
 		return s
 	}
-	lines := strings.Split(s, "\n")
-	for i, l := range lines {
-		lines[i] = strings.TrimRight(l, " \t")
-	}
-	return strings.Join(lines, "\n")
-}
-
-func dropInvisible(s string) string {
 	var b strings.Builder
 	for i := 0; i < len(s); {
 		r, n := utf8.DecodeRuneInString(s[i:])
 		keep := n
-		if unicode.Is(gaps, r) {
-			b.WriteByte(' ')
-			keep = 0
-		} else if invisible(r) {
+		if invisible(r) {
 			keep = kept(b.String(), s[i:])
 		}
 		b.WriteString(s[i : i+keep])
@@ -47,28 +39,62 @@ func dropInvisible(s string) string {
 	return b.String()
 }
 
-// invisible reports a character DropInvisible may take out or write as a space. The format
-// characters that are drawn, such as the Arabic number sign, are not.
+// invisible reports a character DropUndrawn may take out. The format characters that are drawn,
+// such as the Arabic number sign, are not among them. A form feed is: Postbox's reader draws it in
+// no width.
 func invisible(r rune) bool {
-	return unicode.Is(gaps, r) || strings.ContainsRune(noWidth, r) ||
+	return r == '\uFFFC' || r == '\f' ||
 		!seen(r) && !unicode.IsSpace(r) && !unicode.Is(unicode.Prepended_Concatenation_Mark, r)
 }
 
-// noWidth are characters Chromium draws nothing for, in no width, that seen or unicode.IsSpace
-// passes: the carriage return, the form feed, the line and paragraph separators and the object
-// replacement character.
-const noWidth = "\r\f\u2028\u2029\uFFFC"
+// plainSpace writes each kind of line break as "\n", and as a space each character drawn as a gap:
+// the control characters but tab and form feed, the spaces of other widths but the Ogham one, which
+// has a line through it, the Hangul fillers and the blank Braille pattern.
+var plainSpace = func() *strings.Replacer {
+	pairs := []string{"\r\n", "\n", "\r", "\n", "\u2028", "\n", "\u2029", "\n"}
+	for r := range rune(0x3165) {
+		switch {
+		case strings.ContainsRune("\t\n\r\f \u1680", r):
+		case unicode.In(r, unicode.Cc, unicode.Zs), r == '\u2800', r == '\u3164':
+			pairs = append(pairs, string(r), " ")
+		}
+	}
+	return strings.NewReplacer(append(pairs, "\uFFA0", " ")...)
+}()
 
-// gaps are the characters drawn as a gap: the control characters but tab and those that end a line
-// or have no width, the spaces but the plain one and the Ogham one, which has a line through it,
-// the Hangul fillers and the blank Braille pattern.
-var gaps = &unicode.RangeTable{
-	R16: []unicode.Range16{
-		{0x00, 0x08, 1}, {0x0B, 0x0B, 1}, {0x0E, 0x1F, 1}, {0x7F, 0xA0, 1},
-		{0x2000, 0x200A, 1}, {0x202F, 0x202F, 1}, {0x205F, 0x205F, 1}, {0x2800, 0x2800, 1},
-		{0x3000, 0x3000, 1}, {0x3164, 0x3164, 1}, {0xFFA0, 0xFFA0, 1},
-	},
-	LatinOffset: 4,
+const (
+	tabWidth  = 8
+	maxIndent = 40
+)
+
+var gapRun = regexp.MustCompile(`[ \t]*\t[ \t]*|  +`)
+
+// LayOut writes the white space of s so that it says no more than what a person sees of it: how far
+// a line is indented, up to maxIndent, and whether a gap in it is wide, three spaces for a tab or for
+// more spaces than two. White space at the end of a line goes, and so does a blank line after
+// another.
+func LayOut(s string) string {
+	if !strings.ContainsAny(s, "\t\n") && !strings.Contains(s, "  ") {
+		return strings.TrimRight(s, " ")
+	}
+	lines := strings.Split(s, "\n")
+	for i, l := range lines {
+		l = strings.TrimRight(l, " \t")
+		text := strings.TrimLeft(l, " \t")
+		indent := 0
+		for _, c := range l[:len(l)-len(text)] {
+			if indent++; c == '\t' {
+				indent = (indent + tabWidth - 1) / tabWidth * tabWidth
+			}
+		}
+		lines[i] = strings.Repeat(" ", min(indent, maxIndent)) + gapRun.ReplaceAllStringFunc(text, func(gap string) string {
+			if gap == "  " {
+				return " "
+			}
+			return "   "
+		})
+	}
+	return blankRuns.ReplaceAllString(strings.Join(lines, "\n"), "\n\n")
 }
 
 const (
@@ -92,7 +118,7 @@ func kept(before, s string) int {
 	switch {
 	case r == emojiVar && (unicode.Is(textEmoji, prev) || next == '\u20E3' && strings.ContainsRune("0123456789#*", prev)),
 		r == zwj && joinsEmoji(before, next),
-		(r == zwj || r == zwnj) && !invisible(prev) && (!invisible(next) || unicode.Is(gaps, next)) && joinsLetters(before, r, s[n:]):
+		(r == zwj || r == zwnj) && !invisible(prev) && !invisible(next) && joinsLetters(before, r, s[n:]):
 		return n
 	case prev == '🏴':
 		for _, flag := range []string{"gbeng", "gbsct", "gbwls"} {

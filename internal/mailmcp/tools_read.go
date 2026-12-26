@@ -142,17 +142,20 @@ const (
 	cutMark          = pbmail.CutMark
 )
 
-// clip is v without the characters a person cannot see, cut to at most limit characters as clipCut
-// does.
+// clip is v on one line, without the characters a person cannot see, cut to at most limit characters
+// as clipCut does.
 func clip(v string, limit int) string {
-	return clipCut(compose.DropInvisible(v), false, limit, cutMark)
+	return clipCut(singleSpaced(compose.DropInvisible(v)), false, limit, cutMark)
 }
 
+// singleSpaced is v on one line with one space between words, as a browser draws a header or a name.
+func singleSpaced(v string) string { return strings.Join(strings.Fields(v), " ") }
+
 // clipEmail is clip for a text with an email address. Without a character it holds it would be
-// another address, which a draft could then go to, so a text that loses any starts with cutMark,
-// which save_draft refuses.
+// another address, which a draft could then go to, so a text that loses any but a space starts with
+// cutMark, which save_draft refuses.
 func clipEmail(v string, limit int) string {
-	if compose.DropInvisible(v) != v {
+	if withoutSpaces(compose.DropInvisible(v)) != withoutSpaces(v) {
 		v = cutMark + v
 	}
 	return clip(v, limit)
@@ -205,10 +208,10 @@ func snippetOut(v string, cut bool) string {
 	return redactedOut(v, cut, maxSnippet, "…")
 }
 
-// redactedOut is a text a sender wrote, for a result: redacted, without the characters a person
-// cannot see, and cut as clipCut does.
+// redactedOut is a text a sender wrote, for a result: redacted, on one line, without the characters a
+// person cannot see, and cut as clipCut does.
 func redactedOut(v string, cut bool, limit int, mark string) string {
-	return clipCut(dropInvisible(redactCut(v, cut), cut), cut, limit, mark)
+	return clipCut(singleSpaced(dropInvisible(redactCut(v, cut), cut)), cut, limit, mark)
 }
 
 // clipCut cuts v to at most limit characters, on a character boundary, ending it in mark when
