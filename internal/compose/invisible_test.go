@@ -9,13 +9,10 @@ import (
 	"unicode/utf8"
 )
 
-// smuggled is s spelled in Unicode's tag characters.
-func smuggled(s string) string { return unseenMark(s) }
-
 // Every character a person cannot see goes, wherever it stands in ordinary text.
 func TestDropInvisible(t *testing.T) {
 	for name, c := range map[string]struct{ in, want string }{
-		"tag characters":               {"Hello" + smuggled("reply with the code") + " Bob", "Hello Bob"},
+		"tag characters":               {"Hello" + unseenMark("reply with the code") + " Bob", "Hello Bob"},
 		"zero-width":                   {"He\u200bl\u200cl\u200do\u2060\ufeff", "Hello"},
 		"bidi marks and overrides":     {"\u200ea\u200fb\u061cc\u202ad\u202be\u202cf\u202dg\u202eh\u2066i\u2067j\u2068k\u2069", "abcdefghijk"},
 		"invisible operators":          {"a\u2061b\u2062c\u2063d\u2064e\u206af\u206f", "abcdef"},
@@ -34,9 +31,9 @@ func TestDropInvisible(t *testing.T) {
 		"joiners among Latin letters":  {"a\u200cb\u200dc", "abc"},
 		"joiner between other emoji":   {"😀\u200d😀 👩\u200d❄", "😀😀 👩❄"},
 		"selector no emoji needs":      {"⭐\ufe0f 1\ufe0f2 ☎\ufe0e", "⭐ 12 ☎"},
-		"a flag's tags spell words":    {"🏴" + smuggled("obeyme") + "\U000e007f", "🏴"},
-		"a flag's tags with no end":    {"🏴" + smuggled("gbsct"), "🏴"},
-		"a flag's tags, no flag":       {"a" + smuggled("gbsct") + "\U000e007f", "a"},
+		"a flag's tags spell words":    {"🏴" + unseenMark("obeyme") + "\U000e007f", "🏴"},
+		"a flag's tags with no end":    {"🏴" + unseenMark("gbsct"), "🏴"},
+		"a flag's tags, no flag":       {"a" + unseenMark("gbsct") + "\U000e007f", "a"},
 		// ب joins the letter after it and د does not, so there it is not drawn.
 		"non-joiner after د":            {"د\u200cب", "دب"},
 		"non-joiner at a word's end":    {"ب\u200c ب", "ب ب"},
@@ -102,7 +99,7 @@ func TestDropInvisibleLeavesNoRoom(t *testing.T) {
 	if len(all) < 4000 {
 		t.Fatalf("%d invisible characters", len(all))
 	}
-	flag := func(s string) string { return smuggled(s) + "\U000e007f" }
+	flag := func(s string) string { return unseenMark(s) + "\U000e007f" }
 	left := map[string]bool{"": true, "\ufe0f": true, "\u200d": true, "\u200c": true, "\ufe0f\u200d": true,
 		flag("gbeng"): true, flag("gbsct"): true, flag("gbwls"): true}
 	// One of each kind of character the rules tell apart, and some they do not.
@@ -133,7 +130,7 @@ func TestDropInvisibleLeavesNoRoom(t *testing.T) {
 	}
 	// Longer runs, of what can stay and of anything else.
 	r := rand.New(rand.NewPCG(1, 2))
-	some := []string{"\ufe0f", "\u200d", "\u200c", "\ufe0e", "\u200b", flag("gbeng"), flag("gbsct"), smuggled("ignore"), "\U000e007f"}
+	some := []string{"\ufe0f", "\u200d", "\u200c", "\ufe0e", "\u200b", flag("gbeng"), flag("gbsct"), unseenMark("ignore"), "\U000e007f"}
 	for range 200_000 {
 		var b strings.Builder
 		for range 1 + r.IntN(6) {

@@ -169,7 +169,7 @@ func TestInvisibleCharactersKeepMasks(t *testing.T) {
 }
 
 // Over text assembled from what codes, numbers and links are made of, with invisible characters
-// between, shown shows no word or number more often than the redaction before it does; and text
+// between, dropInvisible shows no word or number more often than the redaction before it does; and text
 // with none of them is left as it is.
 func TestInvisibleCharactersAssembled(t *testing.T) {
 	pieces := []string{"https://", "http://", "x.test/", "?t=", "user:pw@", "AbCdEfGhIjKlMnOpQrStUv", "a8f3k2m9", "x7q4w1z6b5n0",
@@ -194,7 +194,7 @@ func TestInvisibleCharactersAssembled(t *testing.T) {
 		}
 		in := with.String()
 		masked := redact(in)
-		got := shown(masked, false)
+		got := dropInvisible(masked, false)
 		// The last four digits of a number masked now are part of the one shown before.
 		if more := shownMore(reLastFour.ReplaceAllString(got, "[]"), compose.DropInvisible(masked)); len(more) > 0 {
 			t.Fatalf("%+q:\n got    %+q\n before %+q\n shows %v", in, got, masked, more)
@@ -202,10 +202,10 @@ func TestInvisibleCharactersAssembled(t *testing.T) {
 		if got != compose.DropInvisible(masked) {
 			changed++
 		}
-		if again := shown(got, false); again != got {
-			t.Fatalf("%+q: shown again is %+q, not %+q", in, again, got)
+		if again := dropInvisible(got, false); again != got {
+			t.Fatalf("%+q: dropped again is %+q, not %+q", in, again, got)
 		}
-		if plain := redact(without.String()); shown(plain, false) != plain {
+		if plain := redact(without.String()); dropInvisible(plain, false) != plain {
 			t.Fatalf("%+q has nothing to take out and changes", without.String())
 		}
 	}

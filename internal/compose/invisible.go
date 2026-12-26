@@ -22,20 +22,15 @@ func DropInvisible(s string) string {
 	var b strings.Builder
 	for i := 0; i < len(s); {
 		r, n := utf8.DecodeRuneInString(s[i:])
-		switch {
-		case !invisible(r):
-		case unicode.Is(gaps, r):
+		keep := n
+		if unicode.Is(gaps, r) {
 			b.WriteByte(' ')
-			i += n
-			continue
-		default:
-			if n = kept(b.String(), s[i:]); n == 0 {
-				i += utf8.RuneLen(r)
-				continue
-			}
+			keep = 0
+		} else if invisible(r) {
+			keep = kept(b.String(), s[i:])
 		}
-		b.WriteString(s[i : i+n])
-		i += n
+		b.WriteString(s[i : i+keep])
+		i += max(n, keep) // the tags of a flag are kept together
 	}
 	return b.String()
 }
@@ -82,7 +77,7 @@ func kept(before, s string) int {
 		return n
 	case prev == '🏴':
 		for _, flag := range []string{"gbeng", "gbsct", "gbwls"} {
-			if tagged := unseenMark(flag) + "\U000E007F"; strings.HasPrefix(s, tagged) {
+			if tagged := unseenMark(flag + "\x7F"); strings.HasPrefix(s, tagged) {
 				return len(tagged)
 			}
 		}

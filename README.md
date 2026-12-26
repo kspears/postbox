@@ -253,7 +253,8 @@ characters, are left out of everything Claude reads, but for the few that emoji,
 Indic scripts need; an email address that held one starts with `[…]`. Codes, card and account
 numbers, SSNs and link tokens are masked before text leaves the server, best effort: long digit
 runs with no separator, digits glued to letters, links glued to the word before them, codes written
-digit by digit and full-width digits get through (see the spec). The server reads at most 512 KiB of a message's body; Claude reads a longer one as its
+digit by digit and full-width digits get through (see
+the spec). The server reads at most 512 KiB of a message's body; Claude reads a longer one as its
 start, marked `body_cut`, and a reply to it quotes that start. The same goes for a body too complex
 to convert within the server's work budget or with a broken transfer encoding. The text of a body
 marked `body_cut` shows no digits: every number in it reads `[number]` or a mark without its last

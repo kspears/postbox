@@ -142,9 +142,8 @@ const (
 	cutMark          = pbmail.CutMark
 )
 
-// clip cuts v, less the characters a person cannot see, to at most limit characters, on a
-// character boundary, ending it in cutMark when anything was cut, as clipCut does: every display
-// cut goes through clipCut.
+// clip is v without the characters a person cannot see, cut to at most limit characters as clipCut
+// does.
 func clip(v string, limit int) string {
 	return clipCut(compose.DropInvisible(v), false, limit, cutMark)
 }
@@ -186,10 +185,10 @@ func peopleOut(ps []pbmail.Person, left int) []pbmail.Person {
 // cut says the mail package cut it at that limit and ended it in cutMark, so its end is
 // redacted as redactCut does.
 func subjectOut(v string, cut bool) string {
-	if !cut {
-		return clipCut(shown(redact(v), false), false, maxHeaderSubject, cutMark)
+	if cut {
+		v = strings.TrimSuffix(v, cutMark)
 	}
-	return clipCut(shown(redactCut(strings.TrimSuffix(v, cutMark), true), true), true, maxHeaderSubject, cutMark)
+	return redactedOut(v, cut, maxHeaderSubject, cutMark)
 }
 
 // maxSnippet is the most characters of a snippet in a result. The mail package reads
@@ -203,12 +202,19 @@ const (
 // snippetOut is a snippet for a result: redacted, at most maxSnippet characters, and ending in
 // "…" when cut says the mail package read only the start of the text.
 func snippetOut(v string, cut bool) string {
-	return clipCut(shown(redactCut(v, cut), cut), cut, maxSnippet, "…")
+	return redactedOut(v, cut, maxSnippet, "…")
 }
 
-// clipCut is clip with mark as the cut mark, which also ends v when cut says v is already the
-// start of something longer. The mark follows the last word, and a redaction mark the limit
-// would split goes whole.
+// redactedOut is a text a sender wrote, for a result: redacted, without the characters a person
+// cannot see, and cut as clipCut does.
+func redactedOut(v string, cut bool, limit int, mark string) string {
+	return clipCut(dropInvisible(redactCut(v, cut), cut), cut, limit, mark)
+}
+
+// clipCut cuts v to at most limit characters, on a character boundary, ending it in mark when
+// anything was cut or cut says v is already the start of something longer. The mark follows the
+// last word, and a redaction mark the limit would split goes whole. Every display cut goes through
+// it, after the characters a person cannot see are taken out (see clip and redactedOut).
 func clipCut(v string, cut bool, limit int, mark string) string {
 	n := 0
 	for i := range v {
@@ -697,7 +703,7 @@ func messageHeaders(m pbmail.Message) messageOut {
 	}
 	for _, a := range m.Attachments[:min(len(m.Attachments), maxAttachments)] {
 		long := len(a.Name) > maxNameRedacted
-		name := clipCut(shown(redactCut(firstBytes(a.Name, maxNameRedacted), long), long), long, maxName, cutMark)
+		name := redactedOut(firstBytes(a.Name, maxNameRedacted), long, maxName, cutMark)
 		o.Attachments = append(o.Attachments, attachmentOut{Name: name, Type: clip(a.Type, maxName), Size: a.Size})
 	}
 	if n := len(m.Attachments) - maxAttachments; n > 0 {

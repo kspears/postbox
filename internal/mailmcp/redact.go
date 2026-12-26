@@ -34,12 +34,13 @@ import (
 // Text keeps its own space characters.
 func redact(s string) string { return redactBy(s, mainRules) }
 
-// shown is what the model reads of s, a text already redacted: without the characters a person
-// cannot see. One of those can part a number, a code or a link from the rest of it, so what is left
-// is redacted again. This only hides more: taking them out first instead would show a code beside
-// what they part it from ("1234", then "50" after a point, reads as an amount). cut says s is the
-// start of a longer text, so a link that now reaches its end goes, as in redactCut.
-func shown(s string, cut bool) string {
+// dropInvisible is what the model reads of s, a text already redacted: without the characters a
+// person cannot see. One of those can part a number, a code or a link from the rest of it, so what
+// is left is redacted again. This only hides more: taking them out first instead would show a code
+// beside what they part it from ("1234", then "50" after a point, reads as an amount). cut says s
+// is the start of a longer text, so a link that now reaches its end goes, as in redactCut. What was
+// taken out at either end can leave white space there, which goes too.
+func dropInvisible(s string, cut bool) string {
 	visible := compose.DropInvisible(s)
 	if visible == s {
 		return s
@@ -287,7 +288,7 @@ var (
 	spaceRules = newNumberRules(`\p{Zs}`, true, 0xff)
 )
 
-// againRules are mainRules for a text redacted already (see shown).
+// againRules are mainRules for a text redacted already (see dropInvisible).
 var againRules = func() numberRules {
 	r := mainRules
 	r.redacted = true
