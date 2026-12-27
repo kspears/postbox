@@ -48,7 +48,7 @@
   {/if}
   <ul>
     {#each results as r (`${r.folder}\u0000${r.id}`)}
-      <li class:unread={r.unread} class:selected={isSelected(r)}>
+      <li class={{ unread: r.unread, selected: isSelected(r) }}>
         <a
           class="row"
           href={path({ folder: r.folder, conversation: r.id })}

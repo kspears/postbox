@@ -391,7 +391,7 @@
 
 {#snippet confirmForm()}
   {#if waiting}
-    {@const text = waiting.where === 'apps' ? strings.settings.confirmAppPassword : strings.settings.confirm}
+    {const text = $derived(waiting.where === 'apps' ? strings.settings.confirmAppPassword : strings.settings.confirm)}
     <form class="identity" onsubmit={confirm} aria-label={text}>
       <p class="note">{text}</p>
       <label>
