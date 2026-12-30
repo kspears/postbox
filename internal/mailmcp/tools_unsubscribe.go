@@ -2,6 +2,7 @@ package mailmcp
 
 import (
 	"context"
+	"errors"
 	"net/url"
 	"slices"
 
@@ -19,12 +20,16 @@ func (h *Handler) unsubscribe(ctx context.Context, s *session, in unsubscribeArg
 	if err := h.checkFolderArgs(in.Folder); err != nil {
 		return nil, err
 	}
-	return h.logged(ctx, s, func(ctx context.Context) (any, error) { return h.doUnsubscribe(ctx, s, in) })
+	return h.logged(ctx, s, func(ctx context.Context) (any, error) { return h.doUnsubscribe(ctx, s, in, false) })
 }
+
+const msgStays = "It was flagged, answered or moved back since."
 
 const msgJunkUnsubscribe = "Mail in Junk is never unsubscribed from: it would tell the sender the address is read."
 
-func (h *Handler) doUnsubscribe(ctx context.Context, s *session, in unsubscribeArgs) (any, error) {
+// doUnsubscribe makes the request. Triage's leaves a message alone that was flagged, answered or
+// moved back since it was judged, as its moves do: an unsubscribe cannot be undone.
+func (h *Handler) doUnsubscribe(ctx context.Context, s *session, in unsubscribeArgs, triage bool) (any, error) {
 	now := h.now()
 	e := newEntry(now, actUnsubscribed)
 	e.FromFolder, e.FromUID = in.Folder, in.UID
@@ -47,6 +52,9 @@ func (h *Handler) doUnsubscribe(ctx context.Context, s *session, in unsubscribeA
 		if len(msgs) == 0 {
 			return userError(msgNotThere)
 		}
+		if flags := msgs[0].Flags; triage && (msgs[0].Flagged || slices.Contains(flags, imap.FlagAnswered) || isKept(in.Folder, flags)) {
+			return userError(msgStays)
+		}
 		if slices.Contains(msgs[0].Flags, kwSummary) {
 			return userError(msgOwnFolder)
 		}
@@ -67,7 +75,7 @@ func (h *Handler) doUnsubscribe(ctx context.Context, s *session, in unsubscribeA
 			e.Action, e.State, e.Reason, reason = actCouldNotUnsubscribe, stateDone, why, why
 		}
 		if err := h.appendLog(c, s, []entry{e}); err != nil {
-			return userError(msgNoLog)
+			return errors.Join(userError(msgNoLog), err)
 		}
 		return nil
 	})

@@ -377,7 +377,8 @@ func (v instructionsVersion) after(than instructionsVersion) bool {
 	return than.uid == 0 || v.saved.After(than.saved) || v.saved.Equal(than.saved) && v.uid > than.uid
 }
 
-func (h *Handler) getInstructions(ctx context.Context, s *session, _ noArgs) (any, error) {
+// readInstructions is locateInstructions with the text in force.
+func (h *Handler) readInstructions(ctx context.Context, s *session) (instructionsState, error) {
 	var st instructionsState
 	err := h.pool.Do(ctx, s.account(), func(c *pbmail.Conn) error {
 		var err error
@@ -391,14 +392,19 @@ func (h *Handler) getInstructions(ctx context.Context, s *session, _ noArgs) (an
 		if err != nil {
 			return err
 		}
-		st.inForce.text = strings.TrimRight(plainText(texts[st.inForce.uid]), "\n")
+		// The owner, who put the text in force, could not see an invisible character in it.
+		st.inForce.text = compose.DropInvisible(strings.TrimRight(plainText(texts[st.inForce.uid]), "\n"))
 		return nil
 	})
+	return st, err
+}
+
+func (h *Handler) getInstructions(ctx context.Context, s *session, _ noArgs) (any, error) {
+	st, err := h.readInstructions(ctx, s)
 	if err != nil {
 		return nil, err
 	}
-	// The owner, who put the text in force, could not see an invisible character in it.
-	out := map[string]any{"text": compose.DropInvisible(st.inForce.text), "changed": ""}
+	out := map[string]any{"text": st.inForce.text, "changed": ""}
 	if st.inForce.uid != 0 {
 		out["changed"] = rfc3339(st.inForce.saved)
 	}

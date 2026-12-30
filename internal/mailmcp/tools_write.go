@@ -54,7 +54,7 @@ func (h *Handler) logged(ctx context.Context, s *session, body func(context.Cont
 		return moveErr
 	})
 	if moveErr != nil {
-		return nil, userError(msgNoOldLog)
+		return nil, errors.Join(userError(msgNoOldLog), moveErr)
 	}
 	if err != nil {
 		return nil, err
@@ -116,10 +116,12 @@ func (h *Handler) move(ctx context.Context, s *session, in moveArgs) (any, error
 	if in.Reason, err = checkReason(in.Reason); err != nil {
 		return nil, err
 	}
-	return h.logged(ctx, s, func(ctx context.Context) (any, error) { return h.doMove(ctx, s, in) })
+	return h.logged(ctx, s, func(ctx context.Context) (any, error) { return h.doMove(ctx, s, in, nil) })
 }
 
-func (h *Handler) doMove(ctx context.Context, s *session, in moveArgs) (any, error) {
+// doMove makes a move. Triage gives a reason for each message in reasons, and its moves leave a
+// message that was flagged or answered since it was judged; reasons is nil for a tool call.
+func (h *Handler) doMove(ctx context.Context, s *session, in moveArgs, reasons map[imap.UID]string) (map[string][]moveOut, error) {
 	now := h.now()
 	results := map[imap.UID]moveOut{}
 	var dest string
@@ -175,9 +177,14 @@ func (h *Handler) doMove(ctx context.Context, s *session, in moveArgs) (any, err
 				results[uid] = moveOut{UID: uid, Result: "kept"}
 			case isKept(in.Folder, m.Flags):
 				results[uid] = moveOut{UID: uid, Result: "kept"}
+			case reasons != nil && (m.Flagged || slices.Contains(m.Flags, imap.FlagAnswered)):
+				results[uid] = moveOut{UID: uid, Result: "kept"}
 			default:
 				e := newEntry(now, actMoved)
 				e.FromFolder, e.FromUID, e.ToFolder, e.Reason = in.Folder, uid, dest, in.Reason
+				if reasons != nil {
+					e.Reason = reasons[uid]
+				}
 				e.FromUIDValidity = fromValidity
 				e.describe(m)
 				pending = append(pending, e)
@@ -195,7 +202,7 @@ func (h *Handler) doMove(ctx context.Context, s *session, in moveArgs) (any, err
 			}
 		}
 		if err := h.appendLog(c, s, slices.Concat(pending, back)); err != nil {
-			return userError(msgNoLog)
+			return errors.Join(userError(msgNoLog), err)
 		}
 		if len(backUIDs) > 0 {
 			// Should this fail, the next move or summary finds the message again.
@@ -230,6 +237,9 @@ func (h *Handler) doMove(ctx context.Context, s *session, in moveArgs) (any, err
 			if fromJunk { // so unsubscribe refuses it wherever it goes
 				tagged = c.SetFlag(dest, []imap.UID{e.ToUID}, kwFromJunk, true) == nil && tagged
 			}
+			if reasons != nil && !strings.EqualFold(in.Folder, "INBOX") {
+				tagged = c.SetFlag(dest, []imap.UID{e.ToUID}, kwExpired, true) == nil && tagged
+			}
 			e.Tagged = &tagged
 			return nil
 		})
@@ -243,7 +253,7 @@ func (h *Handler) doMove(ctx context.Context, s *session, in moveArgs) (any, err
 		default:
 			e.State = stateDone
 			if !*e.Tagged {
-				e.Reason = in.Reason + " (moved, but could not be tagged)"
+				e.Reason += " (moved, but could not be tagged)"
 			}
 			results[uid] = moveOut{UID: uid, Result: "moved", ID: e.ID}
 		}
@@ -254,7 +264,7 @@ func (h *Handler) doMove(ctx context.Context, s *session, in moveArgs) (any, err
 	for _, uid := range in.UIDs {
 		out = append(out, results[uid])
 	}
-	return map[string]any{"results": out}, nil
+	return map[string][]moveOut{"results": out}, nil
 }
 
 // movedBack reports whether a message is one the owner moved back to the Inbox that the

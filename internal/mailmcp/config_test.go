@@ -22,6 +22,10 @@ func TestFromEnv(t *testing.T) {
 		{"POSTBOX_CLIENT_IP_HEADER": "X-Forwarded-For"},
 		{"POSTBOX_TRUSTED_PROXY": "10.0.0.0/8"},
 		{"POSTBOX_MCP_OWN_NAME": "https://mail.example.test"},
+		{"POSTBOX_ACCOUNT_API_URL": "http://admin:8081", "POSTBOX_TRIAGE_API_KEY": "k"},
+		{"POSTBOX_ACCOUNT_API_URL": "http://admin:8081", "POSTBOX_ANTHROPIC_API_KEY": "k"},
+		{"POSTBOX_ACCOUNT_API_URL": "admin:8081", "POSTBOX_ANTHROPIC_API_KEY": "k", "POSTBOX_TRIAGE_API_KEY": "k"},
+		{"POSTBOX_ACCOUNT_API_URL": "http://admin:8081", "POSTBOX_ANTHROPIC_API_KEY": "k", "POSTBOX_TRIAGE_API_KEY": "k", "POSTBOX_TRIAGE_TIME": "6am"},
 	} {
 		bad["POSTBOX_IMAP_ADDR"] = "dovecot:993"
 		if _, err := FromEnv(env(bad)); err == nil {
