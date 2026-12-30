@@ -169,7 +169,9 @@ and the instructions tools.
 Mail the owner moves back into the Inbox after a cleanup is marked kept: the server never moves
 it again, and the next summary lists it so Claude can learn from the correction.
 
-New instructions Claude saves are not in force until you flag their message ("Cleanup
+With mailctl's triage key (below), new instructions Claude saves wait as a suggestion: a message in the
+Inbox links to Postbox's Settings, where you accept or discard them. Without it, new instructions
+Claude saves are not in force until you flag their message ("Cleanup
 instructions", in `Claude`) in a mail app. Claude cannot flag mail in that folder, so a message
 it reads during a cleanup cannot quietly change what every later cleanup does. The summary shows
 new instructions in full.
@@ -231,6 +233,7 @@ mean for Postbox:
 | `POSTBOX_ACCOUNT_API_URL` | none | mailctl's account API. Setting it turns on daily triage, below. |
 | `POSTBOX_TRIAGE_API_KEY` | none | mailctl's triage key. Required with the URL. |
 | `POSTBOX_ANTHROPIC_API_KEY` | none | Required with the URL. |
+| `POSTBOX_PUBLIC_URL` | none | Postbox's own address, for the links in messages about changed instructions. Used only with the URL; without it they say where to look. |
 | `POSTBOX_TRIAGE_TIME` | `14:00 UTC` | When the daily runs start: a time and a time zone, such as `06:00 America/Los_Angeles`. |
 | `POSTBOX_TRIAGE_MODEL` | `claude-sonnet-5-6` | The model that judges. |
 
@@ -294,7 +297,7 @@ its body says the mail server could not read it.
 
 ### Daily triage
 
-For each mailbox an admin has switched on in mailctl, the server makes a daily run of its own: Claude
+For each mailbox switched on by its owner in Postbox's Settings or by an admin in mailctl, the server makes a daily run of its own: Claude
 judges the Inbox's new mail by the mailbox's saved instructions, and the server trashes, junks, files,
 unsubscribes or leaves it, within the same limits, log and undo as the tools
 (`docs/specs/mailbox-cleanup.md`, "Triage"). It sends Anthropic what `postbox-triage` does, below. A

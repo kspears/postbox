@@ -137,7 +137,7 @@ The calls, on the account API's listener:
 
 ### Setting it up, in Postbox or the admin UI
 
-Status: asked for by Kevin 2026-12-30, not built.
+Status: asked for by Kevin 2026-12-30. Built, not released.
 
 Postbox's Settings gains a section headed "Daily triage", shown when mailctl answers
 `/v1/triage/status`. A Postbox with no account API, an older mailctl or no triage key shows nothing.
@@ -154,8 +154,18 @@ who never open Postbox. Both edit the same text.
 3. **The switch.** "Turn on" and "Turn off". In Postbox, turning on needs the password entered in the
    last 10 minutes, as making an app password does, because it gives the server standing access to
    the mailbox. Off does not. The section shows the last run's time, counts and any problem.
-4. **Text Claude suggests.** Text Claude saves through its connector waits. The section says so and
-   "Show it" puts that text in the box. "Save" puts it in force, edited or not; "Discard" drops it.
+4. **Text Claude suggests.** Text Claude saves through its connector waits. The section shows it beside
+   the text in force, with the lines that differ marked, and "Accept" and "Discard". In the admin UI the
+   suggestion stands in a box of its own, with "Use these instead" and "Discard suggestion".
+5. **A message in the Inbox** when the instructions change without the owner, filed by `postbox-mcp`,
+   unread, with a link to this section (`<POSTBOX_PUBLIC_URL>/#triage`):
+   - "New cleanup rules are waiting for you", when Claude suggests a text. The link only opens the
+     section, behind the usual sign-in; nothing is accepted without pressing "Accept" there.
+   - "Your cleanup rules were changed", at the end of the next daily run after an admin saved a text,
+     with the admin's address. The text is in force already.
+
+   Neither quotes the instructions, since a message Claude read may have prompted them. A new notice
+   sends the one before it to Trash. No run and no tool acts on a notice.
 
 The starter text names no folder, since triage files only into folders that exist:
 
@@ -175,8 +185,9 @@ waiting. Until now they were messages in the mailbox, in force once flagged. The
 into a mailbox and must not get one, so text it can edit has to live outside. The cost: the text
 is in the store and its backups, which mail encryption does not cover, and an admin can read it.
 
-- **Rules for the text**, checked by mailctl whoever saves: at most 5,000 characters, no web address,
-  invisible characters dropped.
+- **Rules for the text**, checked by mailctl whoever saves: at most 5,000 characters, invisible
+  characters dropped. Text from Claude may hold no web address, which `postbox-mcp` checks; people may
+  type one.
 - **Two people at once.** A save names the version it was based on and is refused when the text or
   the waiting suggestion has changed since, so nobody's change is lost unseen.
 - **`postbox-mcp`.** Where it has the triage key, `get_instructions` and the daily run read the store,
@@ -193,16 +204,16 @@ today's are:
 
 | Path | Input | Success |
 |---|---|---|
-| `/v1/triage/status` | `address`, `password` | `on`; `last_run` (`time`, `moved`, `kept`, `problem`) when there is one; `instructions` (`version`, and when saved `text`, `changed`, `changed_by`); `suggestion` (`text`, `time`) when one waits. `404 not_found` with no triage key |
+| `/v1/triage/status` | `address`, `password` | `on`; `last_run` (`time`, `moved`, `kept`, `problem`) when there is one; `instructions` (`version`, and when saved `text`, `changed`, `changed_by`); `suggestion` (`text`, `time`) when one waits. Every triage call of the owner's is `404 not_found` with no triage key |
 | `/v1/triage/set` | `address`, `password`, `on` | `{}`; `409 limit_reached` with 10 app passwords in use |
-| `/v1/triage/instructions` | `address`, `password`, `text`, `version` | `{}`, and any suggestion is gone; `409 changed`; `400 text_too_long` or `text_has_link` |
+| `/v1/triage/instructions` | `address`, `password`, `text`, `version` | `{}`, and any suggestion is gone; `409 changed`; `400 text_too_long` |
 | `/v1/triage/discard` | `address`, `password`, `version` | `{}`; `409 changed` |
 
 **`postbox-mcp`'s calls** carry the triage key and work for any active mailbox:
 
 | Path | Input | Success |
 |---|---|---|
-| `/v1/triage/instructions/read` | `address` | `known` (false until something was saved or copied), `text`, `changed`, `suggested`, the waiting suggestion's time |
+| `/v1/triage/instructions/read` | `address` | `known` (false until something was saved or copied), `text`, `changed`, `changed_by`, `suggested`, the waiting suggestion's time |
 | `/v1/triage/instructions/suggest` | `address`, `text` | `{}` |
 | `/v1/triage/instructions/copy` | `address`, `text`, `changed`, `suggestion`, `suggested` | `{}`; does nothing when `known` |
 
@@ -635,7 +646,9 @@ Each is one or more pull requests, released and used before the next starts.
 | Who switches triage on | The owner in Postbox, on and off, with no approval per person; or an admin | It is their mailbox | Kevin, 2026-12-30 |
 | What triage may cost | About $5 a month for everyone together | One Anthropic key and its spending limit cover every mailbox; past the limit, runs stop for all until the next month | Kevin, 2026-12-30 |
 | Admin edits instructions | Yes, on the mailbox page; same text as Postbox | Relatives who never open Postbox | Kevin, 2026-12-30 |
-| Where instructions live | mailctl's store, not the mailbox | The admin UI cannot open mailboxes. Changes the 2026-12 decision in `mail-mcp.md` | follows from the row above |
+| Where instructions live | mailctl's store, not the mailbox | The admin UI cannot open mailboxes. Changes the 2026-12 decision in `mail-mcp.md` | Kevin, 2026-12-30 |
+| Putting Claude's suggestion in force | A button in Postbox or the admin UI, not flagging a message | Flagging was a chore | Kevin, 2026-12-30 |
+| Telling the owner of a change | An Inbox message with a link to the section; the link alone accepts nothing | Owners do not look in Settings by themselves | Kevin, 2026-12-30 |
 | Order of the rest | Setup in Postbox, automatic cleanup, then the Clean up page | The relatives never open Postbox, so the page would not reach them | follows from Kevin, 2026-12-30 |
 | Paying for Claude | Acceptable if needed | | Kevin, 2026-12-29 |
 | Reading message bodies | No; subjects at most | A wrong move costs little here; triage that needs the text stays with `postbox-mcp` | proposed |

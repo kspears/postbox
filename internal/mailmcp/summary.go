@@ -87,7 +87,7 @@ func buildSummary(note string, entries []entry, trash, junk string) string {
 		case actInstructionsSuggested:
 			if e.State != stateFailed {
 				lines["Instructions suggested"] = append(lines["Instructions suggested"],
-					oneLine(e.Time+unconfirmed(e))+" (not in force until someone accepts it in Postbox)\n"+indent(e.Text))
+					oneLine(e.Time+unconfirmed(e))+" (used only once someone accepts it in Postbox)\n"+indent(e.Text))
 			}
 		case actMovedBack:
 			add("You moved these back", e.Sender, e.Subject)

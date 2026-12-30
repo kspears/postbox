@@ -101,6 +101,13 @@
     else failed(result.error);
   }
 
+  // The lines of text, marking those that other does not have.
+  function marked(text: string, other: string): { line: string; changed: boolean }[] {
+    if (!text) return [];
+    const kept = new Set(other.split('\n').map((line) => line.trim()));
+    return text.split('\n').map((line) => ({ line, changed: line.trim() !== '' && !kept.has(line.trim()) }));
+  }
+
   const runProblem = (code: string): string => t.problems[code] ?? t.problem;
 </script>
 
@@ -118,11 +125,11 @@
           <div class="compare">
             <div>
               <h5>{t.inUse}</h5>
-              <pre>{status.text || t.nothingSaved}</pre>
+              <pre>{#each marked(status.text, status.suggestion.text) as l, i (i)}{#if l.changed}<del>{l.line + '\n'}</del>{:else}{l.line + '\n'}{/if}{:else}{t.nothingSaved}{/each}</pre>
             </div>
             <div>
               <h5>{t.suggested}</h5>
-              <pre>{status.suggestion.text || t.nothingSaved}</pre>
+              <pre>{#each marked(status.suggestion.text, status.text) as l, i (i)}{#if l.changed}<ins>{l.line + '\n'}</ins>{:else}{l.line + '\n'}{/if}{:else}{t.nothingSaved}{/each}</pre>
             </div>
           </div>
           <div class="buttons">
@@ -217,6 +224,15 @@
     font-size: 0.9rem;
     white-space: pre-wrap;
     overflow-wrap: anywhere;
+  }
+
+  ins {
+    background: color-mix(in srgb, var(--accent) 18%, transparent);
+    text-decoration: none;
+  }
+
+  del {
+    color: var(--text-muted);
   }
 
   label {
