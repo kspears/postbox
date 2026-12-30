@@ -100,11 +100,12 @@ for after judging and every 15 seconds.
 ### The switch and the account API
 
 An admin switches triage on for a mailbox on its page in the admin UI, or with `mailctl triage`. The
-page shows the last run's time, counts and any problem, and has "Run now". Runs start daily at
-`POSTBOX_TRIAGE_TIME`, one mailbox after another.
+page lists the last 14 runs with their time, counts and any problem, and has "Run now". Runs start
+daily at `POSTBOX_TRIAGE_TIME`, one mailbox after another.
 
-mailctl keeps the switch and the last report in its table `triage`. The calls, on the account API's
-listener:
+mailctl keeps the switch in its table `triage` and each mailbox's last 14 reports in `triage_runs`,
+which stay when triage is switched off. It refuses a report dated over 30 days ago or 5 minutes ahead.
+The calls, on the account API's listener:
 
 | Path | Input | Success |
 |---|---|---|
