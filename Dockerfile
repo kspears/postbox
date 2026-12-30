@@ -28,13 +28,13 @@ COPY --from=web /src/web/dist ./web/dist
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
     GOOS=$TARGETOS GOARCH=$TARGETARCH CGO_ENABLED=0 \
-    go build -trimpath -ldflags="-s -w" -tags="$GO_TAGS" -o /out/ ./cmd/postbox ./cmd/postbox-mcp
+    go build -trimpath -ldflags="-s -w" -tags="$GO_TAGS" -o /out/ ./cmd/postbox ./cmd/postbox-mcp ./cmd/postbox-triage
 # The final image has no shell to create the default state directory with.
 RUN mkdir -p /out/data/postbox
 
 # Distroless publishes no version tags, so the digest is the pin. Runs as uid 65532.
 FROM gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5
-COPY --from=build /out/postbox /out/postbox-mcp /usr/local/bin/
+COPY --from=build /out/postbox /out/postbox-mcp /out/postbox-triage /usr/local/bin/
 # Owned by the runtime user, so a new named volume mounted here starts out writable.
 COPY --from=build --chown=65532:65532 /out/data /data
 EXPOSE 8080

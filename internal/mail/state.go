@@ -48,6 +48,19 @@ func (c *Conn) WithFlag(folder string, flag imap.Flag, since, until time.Time) (
 	return data.AllUIDs(), nil
 }
 
+// Since returns the UIDs in folder not marked deleted that arrived after since, and some that
+// arrived up to two days before: the mail server searches by whole days in its own time zone.
+func (c *Conn) Since(folder string, since time.Time) ([]imap.UID, error) {
+	if _, err := c.Client.Select(folder, nil).Wait(); err != nil {
+		return nil, err
+	}
+	data, err := c.Client.UIDSearch(&imap.SearchCriteria{Since: since.AddDate(0, 0, -1), NotFlag: []imap.Flag{imap.FlagDeleted}}, nil).Wait()
+	if err != nil {
+		return nil, err
+	}
+	return data.AllUIDs(), nil
+}
+
 // Texts returns the undecoded body text of each of uids in folder, without marking them read.
 // A UID that is gone is left out.
 func (c *Conn) Texts(folder string, uids []imap.UID) (map[imap.UID][]byte, error) {

@@ -1,10 +1,11 @@
 # Mailbox cleanup
 
-Status: Reviewed, awaiting Kevin's approval
+Status: In progress. Approved by Kevin 2026-12-29; "Triage" was added after the review and has
+not been reviewed
 Date: 2026-12-30
-Summary: Postbox files old newsletters and notifications out of the Inbox, either from a list
-the owner approves or automatically each night, switched on from Postbox Settings or the mail
-admin UI, and never deletes anything on its own.
+Summary: The mail server keeps an Inbox tidy in one of two ways: triage, which does each day what
+the scheduled `postbox-mcp` runs do now, following the owner's saved instructions; or cleanup, which
+files old newsletters and notifications in a folder and never uses Trash.
 
 ## Problem and goals
 
@@ -14,7 +15,14 @@ keeps his own mailboxes tidy with Claude through `postbox-mcp` (`mail-mcp.md`), 
 Claude account, a connector, a scheduled task and written instructions per person, and moves at
 most 200 messages a day.
 
-Goals:
+There are two features here, for two kinds of owner. A mailbox has at most one of them on.
+
+- **Triage** replaces the scheduled `postbox-mcp` runs with one the server makes itself. It is built
+  first, for Kevin's own mailboxes, and is right when it does what those runs do. See "Triage".
+- **Cleanup** is for an owner who has no instructions and wants none. Everything in this spec
+  outside "Triage" is about cleanup.
+
+Goals of cleanup:
 
 1. **Ask me first.** An owner sees old bulk mail grouped by sender and moves it a sender at a time.
 2. **Automatic.** Once switched on, old bulk mail leaves the Inbox every night with nothing for
@@ -33,12 +41,13 @@ switch, the account API) and `kspears/iac` (configuration).
 
 ## Non-goals
 
-Out of scope for good:
+Out of scope for good, for cleanup:
 
-- Deleting mail, or moving it to Trash. Postbox's ordinary Delete does that.
+- Deleting mail, or moving it to Trash. Postbox's ordinary Delete does that, and triage.
 - Filtering at delivery. New mail always reaches the Inbox first.
 - Showing an admin any sender, subject or content from someone's mailbox. Admins see counts.
-- Sending message bodies or attachments to Claude.
+- Sending message bodies or attachments to Claude. This holds for triage too, unless the replay
+  shows that subjects are not enough and Kevin agrees to more.
 
 Deferred:
 
@@ -49,6 +58,77 @@ Deferred:
 - Automatic unsubscribing.
 - Archive and Delete buttons on the Clean up page. One destination keeps undo and crash recovery
   simple.
+
+## Triage
+
+### What it does
+
+Once a day, and whenever the owner asks, the server goes through the new mail in the Inbox and
+leaves, trashes, junks, files or unsubscribes from each message, as the scheduled runs do.
+
+1. It reads the saved instructions in force, as `get_instructions` gives them. They stay the owner's
+   own words, saved and flagged as now (`mail-mcp.md`), and no rule of any owner's is in the code.
+2. The server's own rules come first and nothing overrides them. A conversation with a flagged or
+   answered message stays, and so does a message the owner moved back.
+3. Claude judges every other message that has arrived since the last run, and those it left before
+   that have been read since, because an instruction can turn on whether mail was read.
+4. The server checks each answer. A folder that was not offered, an action that does not exist, a
+   message answered twice or not at all: the message stays.
+5. Moves and unsubscribes go through the same code as `postbox-mcp`'s tools, so the daily limits, the
+   activity log, undo, the kept mark and the Inbox summary are the ones that exist today. The
+   summary's note lists the new mail that was left.
+
+Because `postbox-mcp` keeps its locks and connection pool in memory and must be the only instance,
+triage runs inside that process. Its password comes from mailctl, as cleanup's does.
+
+### Why Claude judges every message here
+
+Cleanup sorts mostly by rule. Triage cannot: the instructions are free text, and they turn on what a
+message is, not only on who sent it. One sends a charity's appeals to Trash and keeps its news.
+Another keeps security alerts while they are unread. A rule learned from a sender's past would
+break both. The server's part is therefore the safety rules and limits.
+
+### What Claude sees
+
+The instructions, the names of the folders mail can be filed in, and for each message: sender,
+subject (redacted as `postbox-mcp` redacts it), when it arrived, whether it is unread, whether it has
+attachments and whether it offers one-click unsubscribe. No message text.
+
+The scheduled runs can read the text, so this is where the two may differ: an appeal whose subject
+does not say so, or phishing that only its links give away. The replay measures how often.
+
+At most 25 messages go in a request. The model is `claude-haiku-5-5`, with structured output.
+Estimated cost from list prices: under $0.10 a month per mailbox at 30 messages a day.
+
+### Differences from the scheduled runs, on purpose
+
+- It never creates a folder and never changes the instructions. The owner does both through Claude.
+- An instruction to clear old mail out of a folder is not Claude's to carry out, since triage shows
+  it the Inbox only. A line of the instructions in the form `Move mail older than 30 days from
+  <folder> to Trash.` is read by the server, which skips flagged mail.
+- Messages the owner moved back in the last 30 days are shown to Claude as examples, by sender and
+  subject. The instructions change only when the owner changes them.
+
+### The replay
+
+`postbox-triage replay <mailbox>` is the test of whether triage can take over. It judges the mail
+the scheduled runs have already dealt with and compares: what the activity log says was moved, and
+is still where it was put, and what the runs left in the Inbox. It reports the share of messages
+with the same choice, then each difference with both reasons, worst first: mail it would trash or
+junk that the runs kept or filed.
+
+- It only reads. An app password with neither permission is enough, so the mail server itself
+  refuses it any move.
+- It sends Anthropic what "What Claude sees" lists, and nothing else.
+- Flags are as they are now. A message unread at the time and read since is judged as read.
+- Runs before the instructions last changed followed other ones, so the report also gives the share
+  for mail that arrived since.
+- Mail the owner deleted or moved by hand is not in it, nor are moves out of other folders.
+
+Triage is switched on for a mailbox when, over at least 7 days of mail since its instructions last
+changed, the replay makes the same choice for 95% of messages and would trash or junk nothing the
+runs kept or filed, other than where the owner prefers its choice. The scheduled runs stay on until
+then, and Kevin switches them off.
 
 ## Users and flows
 
@@ -186,14 +266,13 @@ folder.
 - `postbox-mcp` treats `$CleanupKept`, and `$CleanupMoved` in the Inbox, as kept, so neither tool
   moves what the owner put back after the other. It skips messages with `$CleanupMoving`.
 
-### Beside the `postbox-mcp` runs
+### Beside triage and the `postbox-mcp` runs
 
-The two do different jobs. A `postbox-mcp` run triages new mail the same day: it reads messages,
-follows written instructions, files into folders and uses Trash. That needs judgment about single
-messages, and rules by sender are not enough for it. This feature clears what is left after 14 days
-into a folder that is still searched, so a wrong move costs little and it can work from headers.
+They do different jobs. Triage, like a `postbox-mcp` run, deals with new mail the same day by the
+owner's instructions and uses Trash. Cleanup clears what is left after 14 days into a folder that is
+still searched, so a wrong move costs little and rules by sender can do most of it.
 
-A mailbox that has scheduled `postbox-mcp` runs keeps them and leaves automatic cleanup off. Both on
+A mailbox with triage or scheduled `postbox-mcp` runs leaves automatic cleanup off. Both on
 the same mailbox do no harm: whichever moves a message first takes it out of the Inbox, and each
 honours what the owner moved back from the other.
 
@@ -308,7 +387,7 @@ The Anthropic key is a new SSM parameter, handled like `/mailstack/account-api/k
 - **Switched off during a run.** The batch in progress finishes; no other starts.
 - **Search after a large first run.** Dovecot does not index a folder on arrival past 999 new
   messages, so the first search of "Cleaned up" indexes the rest. The time that takes is measured in
-  milestone 2; if it is over 10 seconds, the run searches the folder once when it ends.
+  milestone 4; if it is over 10 seconds, the run searches the folder once when it ends.
 - **Restored `store.db`.** An older store may bring cleanup back on, as it brings back app passwords.
 
 ## Constraints
@@ -327,15 +406,19 @@ The Anthropic key is a new SSM parameter, handled like `/mailstack/account-api/k
 
 Each is one or more pull requests, released and used before the next starts.
 
-1. **Clean up page** (postbox). The rules without Claude, runs, undo, corrections, the page. Tried
-   on a test mailbox filled with copies of several thousand real messages from Kevin's Trash, with
-   their dates kept, since Kevin's Inboxes are too tidy to show much.
-2. **Automatic** (mailstack, then postbox, then iac). The switch, the API, the nightly run, both
-   settings screens. Turned on first for the test mailbox for a week, then for the largest
-   neglected mailbox, after its owner has looked down the sender list on the Clean up page once (an
-   admin sees only counts).
-3. **Claude sorting** (postbox, iac). Built after a check of what the rules left behind.
-4. **Unsubscribe on the page** (postbox). `postbox-mcp`'s one-click code, moved to a shared package.
+1. **The replay** (postbox). `postbox-triage`, run on Kevin's two mailboxes against his scheduled runs.
+   Nothing moves. The prompt and what Claude is shown change until it passes.
+2. **Triage** (mailstack, then postbox, then iac). The switch, the account API, the daily run. On for
+   Kevin's two mailboxes once the replay passes; his scheduled runs then stop.
+3. **Clean up page** (postbox). Cleanup's rules without Claude, runs, undo, corrections, the page.
+   Tried on a test mailbox filled with copies of several thousand real messages from Kevin's Trash,
+   with their dates kept, since Kevin's Inboxes are too tidy to show much.
+4. **Automatic cleanup** (mailstack, postbox, iac). The nightly run and both settings screens, on
+   milestone 2's switch and API. Turned on first for the test mailbox for a week, then for the
+   largest neglected mailbox, after its owner has looked down the sender list on the Clean up page
+   once (an admin sees only counts).
+5. **Claude sorting for cleanup** (postbox, iac). Built after a check of what the rules left behind.
+6. **Unsubscribe on the page** (postbox). `postbox-mcp`'s one-click code, moved to a shared package.
    Only when the owner presses it. Not offered for discussion mail: on GitHub it unsubscribes from
    one thread, not the sender. A sender's refusal is shown.
 
@@ -362,11 +445,19 @@ Each is one or more pull requests, released and used before the next starts.
     that instructs the model moves nothing that is protected.
 11. A discussion-list message, and any mail when a sent folder cannot be opened, stays in the Inbox.
 12. Search in Apple Mail on macOS and iOS finds a message in "Cleaned up".
+13. The replay leaves every message, flag and folder as it was, and works with an app password that
+    can neither send nor delete.
+14. No request triage or the replay makes holds any message text.
+15. An answer from Claude naming a folder that was not offered, or missing a message, moves nothing.
 
 ## Decisions
 
 | Decision | Choice | Why | Decided by |
 |---|---|---|---|
+| First mailboxes | Kevin's two, by triage | He knows what the result should be | Kevin, 2026-12-29 |
+| Test of triage | The same choices as the scheduled runs, by replay before anything moves | It has their log to compare with | Kevin, 2026-12-29 |
+| Rules or Claude | The server's rules do most of cleanup's sorting; Claude judges from subjects | To be adjusted as it is tried | Kevin, 2026-12-29 |
+| Claude in triage | Judges every message the safety rules leave | The instructions are free text | proposed |
 | Modes | Both automatic and ask first | Owners differ in how much say they want | Kevin, 2026-12-29 |
 | Switching on for someone who never opens Postbox | The admin UI | Some owners use only a mail app | Kevin, 2026-12-29 |
 | Paying for Claude | Acceptable if needed | | Kevin, 2026-12-29 |
@@ -381,7 +472,5 @@ Each is one or more pull requests, released and used before the next starts.
 ## Open questions
 
 1. Are 14 days in the Inbox and no expiry of "Cleaned up" right?
-2. Do Kevin's own scheduled `postbox-mcp` runs stay on? Proposed: yes, with automatic cleanup off
-   for those mailboxes.
-3. Should any admin be able to switch this on for any mailbox, or is an owner's agreement needed
+2. Should any admin be able to switch this on for any mailbox, or is an owner's agreement needed
    for some?

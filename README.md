@@ -286,6 +286,22 @@ does not know: a cut header, or a conversation's participants, which it stops re
 message whose structure the mail server will not give is shown with no sender or subject, and
 its body says the mail server could not read it.
 
+## postbox-triage
+
+`postbox-triage replay` compares what server-side triage would do with a mailbox's mail with what
+Claude did there through `postbox-mcp` (`docs/specs/mailbox-cleanup.md`, "The replay"). It moves
+nothing: give it an app password with neither permission.
+
+```sh
+export POSTBOX_IMAP_ADDR=mail.example.com:993
+read -rs POSTBOX_APP_PASSWORD; export POSTBOX_APP_PASSWORD
+read -rs POSTBOX_ANTHROPIC_API_KEY; export POSTBOX_ANTHROPIC_API_KEY
+go run ./cmd/postbox-triage replay -days 14 you@example.com
+```
+
+It sends Anthropic each message's sender and subject, the saved cleanup instructions and the folder
+names, never message text. The report it prints holds senders and subjects.
+
 ## Development
 
 Needs Go, Node, pnpm, [just](https://just.systems) and Docker.

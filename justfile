@@ -52,10 +52,10 @@ vuln:
 fmt:
     gofmt -w {{ go_sources }}
 
-# Build the frontend, then postbox and postbox-mcp into bin/
+# Build the frontend, then postbox, postbox-mcp and postbox-triage into bin/
 build:
     pnpm --dir web run build
-    CGO_ENABLED=0 go build -o bin/ ./cmd/postbox ./cmd/postbox-mcp
+    CGO_ENABLED=0 go build -o bin/ ./cmd/postbox ./cmd/postbox-mcp ./cmd/postbox-triage
 
 # Run the integration and browser tests against real dovecot and postfix containers
 stack-test:
