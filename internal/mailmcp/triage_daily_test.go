@@ -176,11 +176,18 @@ func TestExpiriesStandAlone(t *testing.T) {
 	order := "Move mail older than 30 days from Receipts to Trash."
 	other := "Move mail older than 30 days from Ads to Trash."
 	for text, want := range map[string]int{
-		"- " + order:                                   1,
-		"1. " + order + "\n2. File ads in Ads.":        1,
-		"# Old mail\n\n- " + order + "\n- " + other:    2,
-		"Be careful.\n\n- " + order + "\n\nThank you.": 1,
-		"- File ads in Ads.\n  Not all.\n- " + order:   1,
+		"- " + order:                                               1,
+		"1. " + order + "\n2. File ads in Ads.":                    1,
+		"# Old mail\n\n- " + order + "\n- " + other:                2,
+		"Be careful.\n\n- " + order:                                0,
+		"**Never do these:**\n- " + order:                          0,
+		" Never do these:\n- " + order:                             0,
+		"\n  Never do these:\n- " + order:                          0,
+		"Never do these:\n- File ads\nin Ads.\n- " + order:         0,
+		"Be careful.\n\n# Old mail\n- " + order + "\n\nThank you.": 1,
+		"-\u00a0" + order:                                          1,
+		"\u00a0" + order:                                           0,
+		"- File ads in Ads.\n  Not all.\n- " + order:               1,
 		order:              0,
 		"Do not\n" + order: 0,
 		order + "\n" + other + "\nBoth only when I ask.":     0,
@@ -197,6 +204,21 @@ func TestExpiriesStandAlone(t *testing.T) {
 		got, skipped := expiries(text, []string{"Receipts", "Ads"})
 		if len(got) != want || want == 0 && skipped == 0 {
 			t.Errorf("%q: %+v, %d skipped", text, got, skipped)
+		}
+	}
+}
+
+func TestOutage(t *testing.T) {
+	down, bad, ok := decision{Verdict: Verdict{Unreachable: true}}, decision{Verdict: Verdict{Unusable: true}}, decision{Verdict: Verdict{Judged: true}}
+	for name, tt := range map[string]struct {
+		in   []decision
+		want bool
+	}{
+		"all down": {[]decision{down, down}, true}, "one judged": {[]decision{down, ok}, false},
+		"one unusable": {[]decision{bad, down}, false}, "none usable": {[]decision{bad, {}}, false},
+	} {
+		if got := outage(tt.in); got != tt.want {
+			t.Errorf("%s: %v", name, got)
 		}
 	}
 }

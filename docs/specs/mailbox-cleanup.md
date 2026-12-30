@@ -156,8 +156,8 @@ list prices, so about $0.90 a month for both. `claude-haiku-5-5` would be about 
   it the Inbox only. The server reads two forms of line itself: `Move mail older than 30 days from
   <folder> to Trash` and `In the <folder> folder, move messages older than 30 days to Trash`. It moves
   the oldest 50 a run and skips flagged and answered mail and what the owner put back. The line
-  must be an item of a list, not indented, with nothing below that belongs to it and no lead-in ending
-  in a colon above the list. One that says anything more, or stands anywhere else, is not carried out,
+  must be an item of a list, not indented, with nothing below that belongs to it, in a list that
+  stands first or right under a `#` heading. One that says anything more, or stands anywhere else, is not carried out,
   and the summary says so, because it may be a condition the server cannot read. Two sentences may follow: "Never move
   flagged messages there", which the server keeps to anyway, and "This is the one exception to working
   in the Inbox only". The server does not see a condition given elsewhere in the instructions, such as

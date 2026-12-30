@@ -109,7 +109,7 @@ func TestTriage(t *testing.T) {
 		case "Triage 5":
 			return choose(mailmcp.Junk, "", "spam")
 		case "Triage 6":
-			return mailmcp.Verdict{Reason: "test"}
+			return mailmcp.Verdict{Unreachable: true, Reason: "one failed request is no outage"}
 		}
 		return choose(mailmcp.Keep, "", "from a person")
 	})

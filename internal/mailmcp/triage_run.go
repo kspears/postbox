@@ -171,14 +171,18 @@ func (h *Handler) triage(ctx context.Context, s *session, since time.Time, judge
 		if len(verdicts) != len(decisions) {
 			return errors.New("the judge did not answer every message")
 		}
-		judged, unreached := decisions[:0], 0
-		for i, d := range decisions {
-			d.Verdict = settleVerdict(verdicts[i], d.msg, offered)
+		for i := range decisions {
+			decisions[i].Verdict = settleVerdict(verdicts[i], decisions[i].msg, offered)
+		}
+		// Before the old mail and the summary, so that the run can be made again as a whole.
+		if outage(decisions) {
+			out.Unjudged = len(decisions)
+			return errNoAnswer
+		}
+		judged := decisions[:0]
+		for _, d := range decisions {
 			if !d.Judged && !(d.Unusable && h.now().Sub(d.msg.Received) > giveUpAfter) {
 				out.Unjudged++
-				if d.Unreachable {
-					unreached++
-				}
 				continue
 			}
 			// A sender may go on mailing for some days after an unsubscribe.
@@ -188,10 +192,6 @@ func (h *Handler) triage(ctx context.Context, s *session, since time.Time, judge
 			judged = append(judged, d)
 		}
 		decisions = judged
-		// Before the old mail and the summary, so that the run can be made again as a whole.
-		if len(judged) == 0 && unreached > 0 {
-			return errNoAnswer
-		}
 		if out.Unjudged > 0 {
 			out.Problem = ProblemClaude
 		}
@@ -207,6 +207,11 @@ func (h *Handler) triage(ctx context.Context, s *session, since time.Time, judge
 		err = serr
 	}
 	return err
+}
+
+// outage reports whether Claude could not be asked about any of a run's messages.
+func outage(decisions []decision) bool {
+	return !slices.ContainsFunc(decisions, func(d decision) bool { return !d.Unreachable })
 }
 
 type newItem struct {
@@ -433,8 +438,8 @@ type expiry struct {
 // The two forms of a line that asks for old mail to be cleared out of a folder. The server carries
 // it out itself, since a judge sees the Inbox only.
 var expiryLines = []*regexp.Regexp{
-	regexp.MustCompile(`(?i)^[ \t]*(?:(?:[-*•+]|[0-9]+[.)])[ \t]*)?move (?:mail|messages) older than (?P<days>[0-9]{1,4}) days from (?:the )?(?P<folder>.+?)(?: folder)? to trash\b(?P<rest>.*)$`),
-	regexp.MustCompile(`(?i)^[ \t]*(?:(?:[-*•+]|[0-9]+[.)])[ \t]*)?in (?:the )?(?P<folder>.+?)(?: folder)?, move (?:mail|messages) older than (?P<days>[0-9]{1,4}) days to trash\b(?P<rest>.*)$`),
+	regexp.MustCompile(`(?i)^[\t\pZ]*(?:(?:[-*•+]|[0-9]+[.)])[\t\pZ]*)?move (?:mail|messages) older than (?P<days>[0-9]{1,4}) days from (?:the )?(?P<folder>.+?)(?: folder)? to trash\b(?P<rest>.*)$`),
+	regexp.MustCompile(`(?i)^[\t\pZ]*(?:(?:[-*•+]|[0-9]+[.)])[\t\pZ]*)?in (?:the )?(?P<folder>.+?)(?: folder)?, move (?:mail|messages) older than (?P<days>[0-9]{1,4}) days to trash\b(?P<rest>.*)$`),
 }
 
 // harmless are the only sentences that may follow the order on such a line. Whatever else is there
@@ -454,11 +459,11 @@ func plainRest(rest string) bool {
 	return true
 }
 
-var bullet = regexp.MustCompile(`^(?:[-*•+]|[0-9]+[.)])[ \t]`)
+var bullet = regexp.MustCompile(`^(?:[-*•+]|[0-9]+[.)])[\t\pZ]`)
 
 // standsAlone reports whether line i is an item of a list that is not indented, with no text of its
-// own below it, in a list no sentence leads into. In any other place, the lines around it may set a
-// condition.
+// own below it, and with only that list between it and the last heading, or the start.
+// In any other place, the lines around it may set a condition.
 func standsAlone(lines []string, i int) bool {
 	blank := func(line string) bool { return strings.TrimSpace(line) == "" }
 	indented := func(line string) bool { return line != strings.TrimLeftFunc(line, unicode.IsSpace) }
@@ -472,12 +477,14 @@ func standsAlone(lines []string, i int) bool {
 	if next := slices.IndexFunc(below, func(line string) bool { return !blank(line) }); next >= 0 && indented(below[next]) {
 		return false
 	}
-	for _, line := range slices.Backward(lines[:i]) {
-		if !blank(line) && !indented(line) && !bullet.MatchString(line) {
-			return strings.HasPrefix(line, "#") || !strings.HasSuffix(strings.TrimSpace(line), ":")
+	for i--; i >= 0 && !strings.HasPrefix(lines[i], "#"); i-- {
+		if !blank(lines[i]) && !indented(lines[i]) && !bullet.MatchString(lines[i]) {
+			return false
 		}
 	}
-	return true
+	// Indented text that comes before the first item belongs to none.
+	first := slices.IndexFunc(lines[i+1:], func(line string) bool { return !blank(line) })
+	return !indented(lines[i+1+first])
 }
 
 // expiries reads the instructions' lines about old mail that name one of folders. skipped counts
