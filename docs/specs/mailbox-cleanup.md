@@ -1,0 +1,369 @@
+# Mailbox cleanup
+
+Status: Reviewed, awaiting Kevin's approval
+Date: 2026-12-30
+Summary: Postbox files old newsletters and notifications out of the Inbox, either from a list
+the owner approves or automatically each night, switched on from Postbox Settings or the mail
+admin UI, and never deletes anything on its own.
+
+## Problem and goals
+
+Some mailbox owners never clean up. Thousands of messages collect in the Inbox, and an owner who
+uses only a desktop or phone mail app, mostly to look something up, has to search through them. Kevin
+keeps his own mailboxes tidy with Claude through `postbox-mcp` (`mail-mcp.md`), but that needs a
+Claude account, a connector, a scheduled task and written instructions per person, and moves at
+most 200 messages a day.
+
+Goals:
+
+1. **Ask me first.** An owner sees old bulk mail grouped by sender and moves it a sender at a time.
+2. **Automatic.** Once switched on, old bulk mail leaves the Inbox every night with nothing for
+   the owner to do, whichever mail app they use.
+3. An admin can switch automatic cleanup on for a mailbox whose owner never opens Postbox.
+4. Automatic cleanup never deletes. What it moves stays searchable in a "Cleaned up" folder.
+5. Any run can be undone, and moving a message back to the Inbox is a lasting correction.
+6. Claude can sort the senders that rules cannot, as an option for each mailbox.
+
+Success: an admin switches automatic cleanup on for such a mailbox in the admin UI after seeing how
+many messages would move. The next morning the Inbox holds recent mail, mail from people and
+anything else protected; a search in Apple Mail still finds a year-old newsletter.
+
+This spec covers `kspears/postbox` (the engine, the page, Settings), `kspears/mailstack` (the
+switch, the account API) and `kspears/iac` (configuration).
+
+## Non-goals
+
+Out of scope for good:
+
+- Deleting mail, or moving it to Trash. Postbox's ordinary Delete does that.
+- Filtering at delivery. New mail always reaches the Inbox first.
+- Showing an admin any sender, subject or content from someone's mailbox. Admins see counts.
+- Sending message bodies or attachments to Claude.
+
+Deferred:
+
+- Expiring mail out of "Cleaned up". It counts toward the 10 GiB mailbox limit, whose 90% alarm
+  already exists.
+- Cleaning folders other than the Inbox.
+- A choice of folder name, age or time of day per mailbox.
+- Automatic unsubscribing.
+- Archive and Delete buttons on the Clean up page. One destination keeps undo and crash recovery
+  simple.
+
+## Users and flows
+
+### The Clean up page (ask me first)
+
+1. "Clean up" in Postbox's folder pane opens the page. Postbox reads the Inbox and shows
+   "Checking your Inbox…" until it is done.
+2. The page lists senders with movable mail, most messages first. A row shows the sender's name
+   and address, how many messages, how many were read, the newest date, and up to three
+   subjects. A row opens to list its messages.
+3. Each row has "Move to Cleaned up", and a menu with "Always clean up this sender" and "Never clean
+   up this sender". Rows can be ticked and acted on together.
+4. After an action the row goes and a notice says how many messages moved, with "Undo".
+5. "Recent cleanups" at the foot of the page lists runs from the last 30 days, each with its
+   time, its count and "Undo".
+
+This page needs no account API and works on any supported mail server.
+
+### Automatic cleanup, from Postbox
+
+Settings gains a section headed "Automatic cleanup", shown only when the account API is
+configured. It offers "Off", "Only senders I choose" (those marked "Always clean up") and "All old
+newsletters and notifications". Choosing either of the last two shows the count and the senders
+that the first run would move, and "Turn on". It needs the password confirmed in the last 10
+minutes, as app passwords do. Clearing a "never" is done here too, from a list of the owner's
+choices.
+
+### Automatic cleanup, from the admin UI
+
+For an owner who does not use Postbox.
+
+1. The mailbox page (`/mailboxes/edit`) gains a section headed "Automatic cleanup" with its state
+   and a "Check mailbox" button. An admin cannot choose "Only senders I choose", which needs the
+   owner's choices.
+2. "Check mailbox" asks Postbox for a trial run that moves nothing, with Claude's sorting if its box
+   is ticked. It leaves the mode as it is, and lapses after an hour without a result. The section
+   shows "Checking…" until the admin reloads and the result is in: "3,120 of 4,012 Inbox messages
+   would move to Cleaned up."
+3. "Turn on" starts it. The first run starts within 5 minutes and later runs are nightly.
+4. While on, the section shows the last run's time, its count and any problem, with "Turn off".
+   Turning off moves nothing back.
+
+Every admin can do this for every mailbox, as with password resets today. The change log records
+who did it.
+
+### What the owner sees in another mail app
+
+- A folder named "Cleaned up" beside their other folders.
+- One message in the Inbox after the first run, From name "Mail cleanup", subject "Your Inbox was
+  tidied". It says how many messages moved and where, that nothing was deleted, that moving a
+  message back to the Inbox keeps that sender there, and who to ask to turn it off (an admin). No
+  later run sends a message.
+
+### Correcting it
+
+Moving a message from "Cleaned up" back to the Inbox marks its sender "never clean up" at the next
+run. This works in mail apps that move or copy on the server. An app that downloads the message and
+uploads it again drops the keyword, and the message can be moved again; "Never clean up this sender"
+is the way out. Undoing a run puts its messages back and protects those messages, not
+their senders.
+
+## Rules
+
+### What can move
+
+A message can move only if every one of these holds:
+
+- It is in the Inbox, arrived (IMAP internal date) more than 14 days ago, and is not `\Deleted`: a
+  mail app that copies and expunges may have moved it already.
+- No message of its conversation in the Inbox is flagged, has an attachment, or arrived in the
+  last 14 days.
+- The owner has not replied in the conversation (`\Answered`, or a message in Sent that names it).
+- The owner has never written to its sender's address, judged from the To, Cc and Bcc of all sent
+  mail. Postbox's collected addresses are not enough: they miss mail sent from other apps since
+  the first sign-in.
+- Its sender is not at the mailbox's own domain.
+- It carries none of `$CleanupKept`, `$CleanupMoved`, `$MailMCPKept` and `$MailMCPMoved`. In the
+  Inbox, either tool's "Moved" keyword means the owner moved it back.
+- Its sender is not marked "never clean up".
+- It has a kind (below) that the mode in use moves.
+
+"Sent mail" is every folder that has the Sent role or one of the names Postbox knows for it, such as
+"Sent Messages", since a mail app may have used another folder. If one cannot be opened or a message
+in it cannot be read, or there is no such folder at all, nothing moves and the run is recorded as
+failed. The existing `SentRecipients` and `AnsweredIn` treat a missing folder as empty, so the engine
+needs strict versions.
+
+Flags and keywords are read again just before each batch, and a conversation flagged or answered
+since the run began is left alone.
+
+A header that cannot be read or parsed makes a message unmovable.
+
+| Kind | How it is told | Ask me first | Only senders I choose | All old mail |
+|---|---|---|---|---|
+| Chosen | The sender is marked "always clean up" | Listed | Moves | Moves |
+| Discussion | `List-Post` present with a value other than `NO`, or `Precedence: list` | Listed | Stays | Stays |
+| Bulk | Not discussion, and `List-Unsubscribe` or `List-Id` present, or `Precedence: bulk` | Listed | Stays | Moves; with Claude on, only if Claude says clean |
+| Notification | Claude says clean, and the sender has 3 or more messages in the Inbox | Listed | Stays | Moves |
+| Anything else | | Not listed | Stays | Stays |
+
+The first kind that fits applies. Discussion lists carry mail from people: school, team and family
+groups. Services such as GitHub mark their notifications the same way, so those move only once the
+owner chooses the sender.
+
+Bulk mail includes receipts, bookings and tickets. Attachments and the 14-day wait protect some of
+it; the rest moves and is found by search. Without Claude, notifications that carry no bulk header,
+as some order and delivery mail does, stay in the Inbox.
+
+A sender is the address in `From:`, lower-cased. A message with no single From address is not
+movable. The `From:` header can be forged; the worst a forgery does is file mail in a searchable
+folder.
+
+### How a run works
+
+- One run at a time per mailbox, and at most two across the server. At most 5,000 messages move in
+  a run; the rest wait for the next night.
+- Three keywords mark messages: `$CleanupMoving` while a batch is in progress, `$CleanupMoved` once
+  it is in "Cleaned up", and `$CleanupKept` when it must not move again. No message keeps two.
+- Messages move in batches of at most 50. For each batch Postbox records the UIDs, sets
+  `$CleanupMoving`, moves them, records the UIDs they got, then swaps the keyword for `$CleanupMoved`.
+- After a crash the next run settles `$CleanupMoving` first, and nothing else. In the Inbox, the
+  keyword is removed: the message never moved. In "Cleaned up" it becomes `$CleanupMoved`, and its new
+  UID joins the unfinished batch. When the batch's record is lost, it is only relabelled.
+- A message in the Inbox with `$CleanupMoved` was moved back by the owner: the keyword becomes
+  `$CleanupKept`, and its sender is marked "never clean up", once. An owner who later clears that mark
+  is not overruled.
+- Undo swaps `$CleanupMoved` for `$CleanupKept` in "Cleaned up" first, then moves the messages to the
+  Inbox by recorded UIDVALIDITY and UID, in recorded batches. A crash between the two leaves a kept
+  message in "Cleaned up", and undo can be run again. A message no longer there is skipped and
+  counted.
+- "Cleaned up" is a top-level folder, created and subscribed when first needed. An existing folder
+  of that name is used, and mail in it without the keyword is never touched.
+  If the owner deletes or renames it, the next run makes a new one and undo of older runs reports
+  the messages as not found.
+- `postbox-mcp` treats `$CleanupKept`, and `$CleanupMoved` in the Inbox, as kept, so neither tool
+  moves what the owner put back after the other. It skips messages with `$CleanupMoving`.
+
+## Data and interfaces
+
+### Access to a mailbox with nobody signed in
+
+The Clean up page uses the signed-in session. A nightly run has none, so mailctl gives Postbox an
+app password:
+
+- mailctl owns the switch. When a run is about to start, Postbox asks the account API for a password,
+  and mailctl creates an app password without "Can send mail". For a nightly run it has "Can delete
+  mail", which moving needs. For a check it has neither.
+- Postbox holds the nightly password in memory only and uses it until it restarts or the mail server
+  refuses it. mailctl issues at most 4 a day per mailbox and keeps that count in its store, so a
+  crash loop cannot run on. Past that, runs wait until the next day.
+- mailctl records the id of the app password it issued, and a new one replaces only that one. The
+  name is "Automatic cleanup", or "Automatic cleanup 2" and so on when the owner uses the name.
+- A check's password is revoked in the change that takes its report, or when the check lapses.
+- It takes one of the mailbox's 10 app passwords. A mailbox with cleanup on or a check waiting counts
+  as holding that slot from the moment it is switched on, whether or not a password exists yet.
+- It appears in the owner's and the admin's lists. Every way of revoking it switches cleanup off in
+  the same change: by name, by id, "Revoke all", and a password change that revokes app passwords.
+  Switching cleanup off revokes it.
+- A mailbox that is not `active` gets no password and no runs.
+
+**The security cost.** Today the account API answers only calls that carry the mailbox's own
+password. The new calls carry the shared key alone, so someone who takes over the Postbox
+container could read, move and delete mail in every mailbox with cleanup on, not only those signed
+in. IMAP is open to the internet, so a password taken that way works from anywhere until it is
+revoked. It cannot send. It is limited to mailboxes that are checking or on, and every password
+issued is in the change log. The way back is to rotate the shared key, switch cleanup off for each
+mailbox, and close open connections with `doveadm kick`; the README gains these steps.
+
+### The account API (mailstack)
+
+New paths, with the existing key, listener, JSON and error rules. All but the last carry the key and
+no account password. The API refuses every call without a password today, before it looks at the path,
+so these need a branch of their own.
+
+| Path | Input | Success |
+|---|---|---|
+| `/v1/cleanup/list` | none | Each mailbox that is on or has a check waiting: `address`, `mode` (`off`, `chosen`, `all`), `claude`, `check` (the check's id, or empty) |
+| `/v1/cleanup/password` | `address`, `check` (or empty) | `secret`; `409 not_enabled` when off or the check has lapsed, `429 too_many_issued` |
+| `/v1/cleanup/report` | `address`, `check` (or empty), `time`, `inbox`, `count`, `problem` | `{}`; `404 not_found` for a check that has lapsed |
+| `/v1/cleanup/set` | `address`, `password`, `mode`, `claude` | `{}`; `409 limit_reached`. For the owner, checked like today's calls |
+
+`problem` is empty or one of `mailbox_full`, `sign_in_refused`, `sent_unreadable`, `mail_unavailable`
+and `internal`. Anything else is refused, so no mail content can reach the admin UI through it.
+
+`store.db` gains a table with, per mailbox: mode, whether Claude may be used, when and by whom it
+was set, the check waiting, the issued password's id, today's issue count and the last report. It is
+a schema change, so going back to an older admin image needs the store from before the upgrade. The
+change log gains `cleanup.set` and `cleanup.password`. Every logged change renders a generation
+today and reloads postfix, and only the last 10 are kept. Reports are not logged and need a new
+write path that touches the store alone.
+
+Postbox asks `/v1/cleanup/list` every minute. When the API is unreachable no run starts.
+
+### What Postbox stores
+
+In `postbox.db`, per account: sender choices ("always", "never", with who decided: owner or moved
+back), Claude's answers, whether the first message was sent, and per run its time, mode and batches
+(folders, UIDVALIDITY, UIDs, state). No subjects and no message content. Runs are dropped after 30
+days, which is when they stop being undoable; sender choices stay. Losing `postbox.db` loses the
+choices and undo, not mail: `$CleanupKept` is in the mailbox.
+
+### Claude (optional)
+
+`POSTBOX_ANTHROPIC_API_KEY` turns the option on. Without it no page mentions Claude. With it, the
+switch in Settings and in the admin UI has a tick box, off by default: "Let Claude sort
+senders. Sends sender names, addresses and a few subject lines to Anthropic, never message text."
+A check uses it too, so its count matches the run.
+
+- Asked once per sender: address, name, whether it is bulk, how many messages and how many read,
+  and up to 3 subjects through `postbox-mcp`'s redaction. The answer is `clean`, `keep` or `unsure`,
+  and is stored. `unsure` is asked again after 30 days.
+- The model is `claude-haiku-5-5`, through Anthropic's Go SDK, with structured output. At most 50
+  senders a request and 1,000 a run. An error, refusal or answer that does not fit the schema leaves
+  those senders unsorted. With Claude on, mail from a sender that is unsorted, `keep` or `unsure`
+  stays.
+- Subjects are written by strangers and may try to steer the answer. An answer can only choose
+  between leaving mail and filing it in "Cleaned up", and cannot override "What can move".
+- It is told to answer `keep` for a sender of sign-in or security alerts, and for one that mixes ads
+  with mail worth seeing, such as a school or a charity. It judges senders, not single messages; an
+  owner who wants finer rules uses `postbox-mcp`, which stays as it is.
+- It asks nothing about a sender the owner has written to or marked.
+- Estimated cost, from list prices on 2026-12-29: about $0.03 for a 4,000-message backlog and
+  $0.01 a month after, per mailbox. Token use is logged per run without addresses.
+
+### Configuration
+
+| Variable | Required | Meaning |
+|---|---|---|
+| `POSTBOX_CLEANUP_TIME` | no | When nightly runs start, `HH:MM` UTC. Default `11:00`. |
+| `POSTBOX_ANTHROPIC_API_KEY` | no | Offers sorting by Claude. |
+
+The Anthropic key is a new SSM parameter, handled like `/mailstack/account-api/key`.
+
+## Edge cases and failure modes
+
+- **Full mailbox.** Dovecot refuses moves into "Cleaned up" at the 10 GiB limit. The run stops and
+  reports `mailbox_full`.
+- **App password limit.** With 10 already in use, switching on is refused: "This mailbox already
+  has 10 app passwords. Revoke one first." The same applies to a check.
+- **Refused login.** Postbox asks for one new password. If that is refused too, the run is reported
+  as `sign_in_refused` and tried again the next night. Repeated refusals never come fast enough to
+  slow other sign-ins from Postbox's address.
+- **Mail app connected during a run.** It sees ordinary moves. A message it moves first is not
+  found, and is skipped.
+- **Switched off during a run.** The batch in progress finishes; no other starts.
+- **Search after a large first run.** Dovecot does not index a folder on arrival past 999 new
+  messages, so the first search of "Cleaned up" indexes the rest. The time that takes is measured in
+  milestone 2; if it is over 10 seconds, the run searches the folder once when it ends.
+- **Restored `store.db`.** An older store may bring cleanup back on, as it brings back app passwords.
+
+## Constraints
+
+- No new container and no doveadm access. Both would add more power than this needs.
+- The engine reads only headers, flags, dates and structure, never bodies.
+- Runs use a connection pool of their own, keyed by address and password as `postbox-mcp`'s is, with
+  the header-reading limit on. Webmail's pool leaves that limit off, and a second password for an
+  account in it would close the signed-in session's connections.
+- One pool call lasts at most 30 seconds, so a scan is split across calls. A 10,000-message Inbox and
+  its sent mail are scanned within 60 seconds in the CI stack.
+- Process logs hold the mailbox address and counts, never a sender or subject.
+- Postbox without the account API keeps the Clean up page and nothing else from this spec.
+
+## Milestones
+
+Each is one or more pull requests, released and used before the next starts.
+
+1. **Clean up page** (postbox). The rules without Claude, runs, undo, corrections, the page.
+   Tried first on Kevin's mailboxes.
+2. **Automatic** (mailstack, then postbox, then iac). The switch, the API, the nightly run, both
+   settings screens. Turned on first for one of Kevin's mailboxes for a week, then for the largest
+   neglected mailbox, after its owner has looked down the sender list on the Clean up page once (an
+   admin sees only counts).
+3. **Claude sorting** (postbox, iac). Built after a check of what the rules left behind.
+4. **Unsubscribe on the page** (postbox). `postbox-mcp`'s one-click code, moved to a shared package.
+
+## Acceptance criteria
+
+1. In a test mailbox with every kind of protected message, a run moves only the messages listed as
+   movable. There is one test for each line of "What can move".
+2. After a run every message that was in the Inbox is in the Inbox or "Cleaned up", with the same
+   flags, and Trash is unchanged.
+3. Killing Postbox at each step of a batch, then running again, loses no message, and marks no
+   sender "never clean up" that the owner did not. The same holds for undo, and with `postbox.db` lost
+   between.
+4. A message dragged back in Apple Mail (macOS and iOS) is still in the Inbox after the next run,
+   with newer mail from its sender.
+5. Undo returns every message of a run that is still where it went. The next run moves none of them
+   and marks no sender.
+6. "Check mailbox" moves nothing, and its count equals what the first run then moves when nothing
+   has changed between and the count is under the 5,000 limit.
+7. The admin UI and mailctl's store and logs hold no sender or subject from a mailbox.
+8. `/v1/cleanup/password` refuses a mailbox that is off and a fifth request in a day. The password it
+   gives cannot send, and a check's cannot move or delete.
+9. Switching off, or revoking the app password, stops further runs and refuses new logins with it.
+10. With Claude on, the request holds no body text, a code in a subject is redacted, and a subject
+    that instructs the model moves nothing that is protected.
+11. A discussion-list message, and any mail when a sent folder cannot be opened, stays in the Inbox.
+12. Search in Apple Mail on macOS and iOS finds a message in "Cleaned up".
+
+## Decisions
+
+| Decision | Choice | Why | Decided by |
+|---|---|---|---|
+| Modes | Both automatic and ask first | Owners differ in how much say they want | Kevin, 2026-12-29 |
+| Switching on for someone who never opens Postbox | The admin UI | Some owners use only a mail app | Kevin, 2026-12-29 |
+| Paying for Claude | Acceptable if needed | | Kevin, 2026-12-29 |
+| Where automatic mail goes | "Cleaned up", not Trash | Trash is deleted after 180 days and Postbox's search skips it | proposed |
+| Destinations on the page | "Cleaned up" only | Fewer ways to lose mail or break undo | proposed |
+| Expiry of "Cleaned up" | None for now | Nothing is ever lost to a mistake nobody noticed | proposed |
+| Wait in the Inbox | 14 days | Time to see it; the clutter is older | proposed |
+| Password for nightly runs | Issued by mailctl, kept in memory | No mailbox password at rest, and one switch for both screens | proposed |
+| First version without Claude | Yes | In five days of the `postbox-mcp` runs, about three quarters of the mail trashed came from three senders | proposed |
+
+## Open questions
+
+1. Are 14 days in the Inbox and no expiry of "Cleaned up" right?
+2. Should any admin be able to switch this on for any mailbox, or is an owner's agreement needed
+   for some?
