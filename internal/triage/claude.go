@@ -16,8 +16,10 @@ import (
 	"github.com/kspears/postbox/internal/mailmcp"
 )
 
-// DefaultModel is the model asked unless another is named.
-const DefaultModel = "claude-haiku-5-5"
+// DefaultModel is the model asked unless another is named. In the replay of 2026-12-30 it made the
+// scheduled runs' choice for 225 of 240 messages and claude-haiku-5-5 for 214 (the spec, "The
+// replay").
+const DefaultModel = "claude-sonnet-5-6"
 
 const (
 	// batchSize is how many messages one request holds. One bad answer costs its batch only.

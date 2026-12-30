@@ -19,7 +19,7 @@ import (
 	"github.com/kspears/postbox/internal/triage"
 )
 
-const usage = `usage: postbox-triage replay [-days 14] [-model claude-haiku-5-5] <mailbox address>
+const usage = `usage: postbox-triage replay [-days 14] [-model claude-sonnet-5-6] <mailbox address>
 
 Compares what triage would do with what postbox-mcp's runs did, and moves nothing. Sends each
 message's sender and subject to Anthropic, with what earlier runs did with that sender's mail and

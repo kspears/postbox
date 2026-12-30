@@ -103,8 +103,9 @@ of a message ends when it arrived, so the choice it is compared with is never sh
 The scheduled runs can read the text, so this is where the two may differ: an appeal whose subject
 does not say so, or phishing that only its links give away. The replay measures how often.
 
-At most 25 messages go in a request. The model is `claude-haiku-5-5`, with structured output.
-Estimated cost from list prices: under $0.10 a month per mailbox at 30 messages a day.
+At most 25 messages go in a request. The model is `claude-sonnet-5-6`, with structured output. The
+replay below used 116,000 input and 19,000 output tokens for 14 days of two mailboxes, about $0.42 at
+list prices, so about $0.90 a month for both. `claude-haiku-5-5` would be about $0.05.
 
 ### Differences from the scheduled runs, on purpose
 
@@ -130,6 +131,17 @@ junk that the runs kept or filed.
 - Runs before the instructions last changed followed other ones, so the report also gives the share
   for mail that arrived since.
 - Mail the owner deleted or moved by hand is not in it, nor are moves out of other folders.
+
+Results on 2026-12-30, 14 days of mail in Kevin's two mailboxes, one run each:
+
+| Version | Model | Same choice | Would trash or junk what was kept or filed |
+|---|---|---|---|
+| No sender history | `claude-haiku-5-5` | 176 of 240 (73%) | 2 |
+| With sender history | `claude-haiku-5-5` | 214 of 240 (89%) | 4 |
+| With sender history | `claude-sonnet-5-6` | 225 of 240 (94%) | 2 |
+
+The rules Claude is told were changed after reading the first run's differences on this same mail, so
+the last two may be flattering. Mail that arrives after 2026-12-30 is the fair test.
 
 Triage is switched on for a mailbox when, over at least 7 days of mail since its instructions last
 changed, the replay makes the same choice for 95% of messages and would trash or junk nothing the

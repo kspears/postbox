@@ -63,7 +63,7 @@ func TestJudge(t *testing.T) {
 	if got[2].Judged || got[3].Judged {
 		t.Errorf("a message answered twice, or not at all, was judged: %+v", got[2:])
 	}
-	for _, want := range []string{"Keep mail from the club.", "a@shop.example", `"claude-haiku-5-5"`, "json_schema"} {
+	for _, want := range []string{"Keep mail from the club.", "a@shop.example", `"` + DefaultModel + `"`, "json_schema"} {
 		if !strings.Contains((*bodies)[0], want) {
 			t.Errorf("the request has no %q", want)
 		}
