@@ -188,6 +188,10 @@ func (h *Handler) toolError(s *session, err error) string {
 		return msgUnreachable
 	case errors.Is(err, pbmail.ErrInternal):
 		return msgInternal
+	case errors.Is(err, account.ErrTriageOff):
+		return "This mailbox is not active."
+	case errors.Is(err, account.ErrUnavailable): // its text names an internal address
+		return "The cleanup instructions are unavailable right now. Try again later."
 	default:
 		return "The mail server could not do that: " + err.Error()
 	}
