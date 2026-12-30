@@ -72,8 +72,10 @@ type Verdict struct {
 	// Judged is false when there is no usable answer; the message then stays.
 	Judged bool
 	// Unusable says the judge did answer, but not usably for this message, so asking again may well
-	// go the same way. It is false when the judge could not be reached.
+	// go the same way.
 	Unusable bool
+	// Unreachable says the judge could not be asked.
+	Unreachable bool
 	Choice
 	Unsubscribe bool
 	Reason      string

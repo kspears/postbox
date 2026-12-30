@@ -152,14 +152,14 @@ func (d *Daily) run(ctx context.Context, m account.TriageMailbox, b *dailyBox) {
 		return // cut short by a shutdown: with no report, it is made again after the start
 	}
 	if errors.Is(err, account.ErrTriageOff) {
-		return // switched off since it was listed
+		log.Printf("mailbox=%s triage: stopped, switched off: moved=%d kept=%d unsubscribed=%d", m.Address, res.Moved, res.Kept, res.Unsubscribed)
+		return
 	}
 	outcome := "ok"
 	if err != nil {
 		outcome = err.Error()
 	}
-	if err != nil && res.Moved+res.Kept+res.Unsubscribed == 0 && b.failed < len(triageRetries) &&
-		(res.Problem == ProblemMail || res.Problem == ProblemInternal || res.Problem == ProblemClaude) {
+	if b.failed < len(triageRetries) && worthRetrying(res, err) {
 		b.retry = d.Handler.now().Add(triageRetries[b.failed])
 		b.failed++
 		b.tried = start
@@ -171,6 +171,12 @@ func (d *Daily) run(ctx context.Context, m account.TriageMailbox, b *dailyBox) {
 		m.Address, res.Moved, res.Kept, res.Unsubscribed, res.Unjudged, res.Problem, plainLine(outcome))
 	b.unsent = &account.TriageReport{Address: m.Address, Time: b.ran, Moved: res.Moved, Kept: res.Kept, Problem: res.Problem}
 	d.report(ctx, b)
+}
+
+// worthRetrying reports whether a run failed before it did anything, for a reason that may pass.
+func worthRetrying(res TriageResult, err error) bool {
+	return err != nil && res.Moved+res.Kept+res.Unsubscribed == 0 &&
+		(res.Problem == ProblemMail || res.Problem == ProblemInternal || res.Problem == ProblemClaude)
 }
 
 // triage makes one run, with a new password when there is none or the mail server refuses it.
@@ -187,22 +193,11 @@ func (d *Daily) triage(ctx context.Context, m account.TriageMailbox, b *dailyBox
 	ctx, stop := context.WithCancelCause(ctx)
 	defer stop(nil)
 	check := func() {
-		if list, err := d.API.List(ctx); err == nil && !slices.ContainsFunc(list, func(o account.TriageMailbox) bool { return o.Address == m.Address }) {
+		if d.off(ctx, m.Address) {
 			stop(account.ErrTriageOff)
 		}
 	}
-	go func() {
-		t := time.NewTicker(offCheck)
-		defer t.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-t.C:
-				check()
-			}
-		}
-	}()
+	go every(ctx, offCheck, check)
 	judge := func(limited context.Context, req TriageRequest) []Verdict {
 		verdicts := d.Judge(limited, req)
 		check() // before the first move, whenever the last look was
@@ -226,6 +221,26 @@ func (d *Daily) triage(ctx context.Context, m account.TriageMailbox, b *dailyBox
 		}
 		if fresh || !errors.Is(err, pbmail.ErrRefused) {
 			return res, err
+		}
+	}
+}
+
+// off reports whether triage is known to be switched off for a mailbox.
+func (d *Daily) off(ctx context.Context, address string) bool {
+	list, err := d.API.List(ctx)
+	return err == nil && !slices.ContainsFunc(list, func(m account.TriageMailbox) bool { return m.Address == address })
+}
+
+// every calls fn each interval until ctx ends.
+func every(ctx context.Context, interval time.Duration, fn func()) {
+	t := time.NewTicker(interval)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			fn()
 		}
 	}
 }

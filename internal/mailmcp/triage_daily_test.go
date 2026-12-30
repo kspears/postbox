@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 	"unicode/utf8"
 
@@ -160,12 +161,91 @@ func TestExpiries(t *testing.T) {
 		". Never flagged ones, tax receipts, bank mail.": false, "! Not tax receipts.": false,
 		"\n  except tax receipts.": false, "\n  - except tax receipts": false, "\nexcept tax receipts.": false,
 		"\r\n  except tax receipts.": false,
+		"\n\n  Except tax receipts.": false, "\n\n  - Not the tax receipts.": false, "\n\n- File ads in Ads.": true,
 	} {
 		got, skipped := expiries(line+rest+"\n- Another line, except this.", folders)
 		if len(got) == 1 != want || skipped == 0 != want {
 			t.Errorf("%q: %+v, %d skipped", rest, got, skipped)
 		}
 	}
+}
+
+// An order that is part of a sentence, a list or a paragraph is not carried out.
+func TestExpiriesStandAlone(t *testing.T) {
+	order := "Move mail older than 30 days from Receipts to Trash."
+	for text, want := range map[string]bool{
+		order:                                 true,
+		"# Old mail\n" + order:                true,
+		"- File ads in Ads.\n- " + order:      true,
+		"Be careful.\n\n" + order:             true,
+		"Do not\n" + order:                    false,
+		"- When I tell you to,\n  " + order:   false,
+		"- When I tell you to:\n  - " + order: false,
+		order + "\n- except tax receipts":     false,
+		order + "\n\n- except tax receipts":   false,
+		order + "\n\n    except tax receipts": false,
+		order + "\nTax receipts stay.":        false,
+	} {
+		got, skipped := expiries(text, []string{"Receipts"})
+		if len(got) == 1 != want || skipped == 0 != want {
+			t.Errorf("%q: %+v, %d skipped", text, got, skipped)
+		}
+	}
+}
+
+func TestWorthRetrying(t *testing.T) {
+	for _, tt := range []struct {
+		res  TriageResult
+		err  error
+		want bool
+	}{
+		{TriageResult{Problem: ProblemMail}, pbmail.ErrUnreachable, true},
+		{TriageResult{Problem: problem(errNoAnswer), Unjudged: 3}, errNoAnswer, true},
+		{TriageResult{Problem: ProblemClaude, Unjudged: 3}, nil, false},
+		{TriageResult{Problem: ProblemMail, Moved: 1}, pbmail.ErrUnreachable, false},
+		{TriageResult{Problem: ProblemRefused}, pbmail.ErrRefused, false},
+	} {
+		if got := worthRetrying(tt.res, tt.err); got != tt.want {
+			t.Errorf("%+v, %v: %v", tt.res, tt.err, got)
+		}
+	}
+}
+
+// listOnce is a TriageAPI whose lists each answer one call.
+type listOnce struct {
+	fakeAPI
+	lists []func() ([]account.TriageMailbox, error)
+}
+
+func (l *listOnce) List(context.Context) ([]account.TriageMailbox, error) {
+	next := l.lists[0]
+	l.lists = l.lists[1:]
+	return next()
+}
+
+// Switching triage off is noticed while a run is under way, and a mailctl that does not answer is
+// not taken for that.
+func TestSwitchedOff(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		d := &Daily{API: &listOnce{lists: []func() ([]account.TriageMailbox, error){
+			func() ([]account.TriageMailbox, error) {
+				return []account.TriageMailbox{{Address: "a@example.test"}}, nil
+			},
+			func() ([]account.TriageMailbox, error) { return nil, errors.New("down") },
+			func() ([]account.TriageMailbox, error) { return nil, nil },
+		}}}
+		ctx, stop := context.WithCancel(t.Context())
+		defer stop()
+		start := time.Now()
+		every(ctx, offCheck, func() {
+			if d.off(ctx, "a@example.test") {
+				stop()
+			}
+		})
+		if took := time.Since(start); took != 3*offCheck {
+			t.Errorf("stopped after %v", took)
+		}
+	})
 }
 
 // The owner's corrections come first, and a move they took back does not count as done.
@@ -179,6 +259,7 @@ func TestHistoryCorrections(t *testing.T) {
 		id := strconv.Itoa(d)
 		entries = append(entries, entry{Time: at(d), Action: actMoved, State: stateDone, FromFolder: "INBOX", ToFolder: "Trash", Sender: "a@x.example", Subject: id, MessageID: "<" + id + ">"})
 	}
+	entries[0].Reason = "your code is 482913"
 	// Mail restored to a folder it was cleared from says nothing about the Inbox.
 	entries = append(entries, entry{Time: at(10), Action: actPutBack, State: stateDone, FromFolder: "Trash", ToFolder: "Receipts", Sender: "b@x.example", Subject: "1"})
 	h := newHistory(entries, []pbmail.Folder{{Name: "Trash", Role: pbmail.RoleTrash}})
@@ -190,7 +271,7 @@ func TestHistoryCorrections(t *testing.T) {
 		t.Errorf("restored to a folder: %+v", got)
 	}
 	early := h.before("a@x.example", time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC))
-	if len(early) != 1 || early[0].Done != "trash" {
+	if len(early) != 1 || early[0].Done != "trash" || strings.Contains(early[0].Reason, "482913") {
 		t.Errorf("before the correction: %+v", early)
 	}
 }

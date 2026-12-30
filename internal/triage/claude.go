@@ -141,7 +141,7 @@ func (c *Claude) Judge(ctx context.Context, req mailmcp.TriageRequest) []mailmcp
 		verdicts = make([]mailmcp.Verdict, len(batch))
 		for i := range verdicts {
 			// Only alone is a message known to be the cause.
-			verdicts[i] = mailmcp.Verdict{Unusable: bad && len(batch) == 1, Reason: "Claude gave no usable answer: " + err.Error()}
+			verdicts[i] = mailmcp.Verdict{Unusable: bad && len(batch) == 1, Unreachable: !bad, Reason: "Claude gave no usable answer: " + err.Error()}
 		}
 		return verdicts
 	}

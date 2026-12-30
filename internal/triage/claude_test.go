@@ -117,7 +117,7 @@ func TestJudgeBatches(t *testing.T) {
 func TestJudgeFailsWhole(t *testing.T) {
 	c, bodies := fake(t, func(int) (string, string) { return "refusal", "" })
 	for i, v := range c.Judge(t.Context(), mailmcp.TriageRequest{Messages: make([]mailmcp.TriageMessage, 8*batchSize)}) {
-		if v.Judged || v.Reason == "" {
+		if v.Judged || v.Unreachable || v.Reason == "" {
 			t.Fatalf("message %d: %+v", i, v)
 		}
 	}
@@ -128,7 +128,7 @@ func TestJudgeFailsWhole(t *testing.T) {
 	defer srv.Close()
 	c = New("test-key", DefaultModel, option.WithBaseURL(srv.URL), option.WithMaxRetries(0))
 	for i, v := range c.Judge(t.Context(), mailmcp.TriageRequest{Messages: make([]mailmcp.TriageMessage, 2)}) {
-		if v.Judged || v.Unusable {
+		if v.Judged || v.Unusable || !v.Unreachable {
 			t.Errorf("message %d, with Claude down: %+v", i, v)
 		}
 	}

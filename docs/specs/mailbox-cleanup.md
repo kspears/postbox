@@ -155,9 +155,9 @@ list prices, so about $0.90 a month for both. `claude-haiku-5-5` would be about 
 - An instruction to clear old mail out of a folder is not Claude's to carry out, since triage shows
   it the Inbox only. The server reads two forms of line itself: `Move mail older than 30 days from
   <folder> to Trash` and `In the <folder> folder, move messages older than 30 days to Trash`. It moves
-  the oldest 50 a run and skips flagged and answered mail and what the owner put back. A line that
-  says anything more, there or in text below that belongs to it, is not carried out, and the summary
-  says so, because it may be a condition the server cannot read. Two sentences may follow: "Never move
+  the oldest 50 a run and skips flagged and answered mail and what the owner put back. The line
+  must be an item or a paragraph of its own, not indented. One that says anything more, there or in
+  text around it that may belong to it, is not carried out, and the summary says so, because it may be a condition the server cannot read. Two sentences may follow: "Never move
   flagged messages there", which the server keeps to anyway, and "This is the one exception to working
   in the Inbox only". The server does not see a condition given elsewhere in the instructions, such as
   in a separate item or a heading above.

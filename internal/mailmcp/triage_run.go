@@ -175,7 +175,7 @@ func (h *Handler) triage(ctx context.Context, s *session, since time.Time, judge
 			d.Verdict = settleVerdict(verdicts[i], d.msg, offered)
 			if !d.Judged && !(d.Unusable && h.now().Sub(d.msg.Received) > giveUpAfter) {
 				out.Unjudged++
-				if !d.Unusable {
+				if d.Unreachable {
 					unreached++
 				}
 				continue
@@ -455,18 +455,31 @@ func plainRest(rest string) bool {
 
 var bullet = regexp.MustCompile(`^(?:[-*•+]|[0-9]+[.)])[ \t]`)
 
-// goesOn reports whether next, the line after line, may belong to it: a wrapped line, a bullet below
-// it, or plain text.
-func goesOn(line, next string) bool {
-	indent := func(s string) int { return len(s) - len(strings.TrimLeft(s, " \t")) }
-	text := strings.TrimSpace(next)
-	if text == "" {
+func indented(line string) bool { return strings.HasPrefix(line, " ") || strings.HasPrefix(line, "\t") }
+
+func isExpiry(line string) bool {
+	return slices.ContainsFunc(expiryLines, func(re *regexp.Regexp) bool { return re.MatchString(line) })
+}
+
+// standsAlone reports whether line i is an item or a paragraph of its own, with nothing above or
+// below that may belong to it: a sentence that began on the line before, a wrapped line, or a list.
+func standsAlone(lines []string, i int) bool {
+	bulleted := func(line string) bool { return bullet.MatchString(strings.TrimSpace(line)) }
+	apart := func(line string) bool {
+		return strings.TrimSpace(line) == "" || strings.HasPrefix(line, "#") || isExpiry(line)
+	}
+	if indented(lines[i]) || i > 0 && !bulleted(lines[i]) && !apart(lines[i-1]) {
 		return false
 	}
-	if indent(next) > indent(line) {
+	below := lines[i+1:]
+	if len(below) > 0 && !apart(below[0]) && !bulleted(below[0]) {
+		return false
+	}
+	next := slices.IndexFunc(below, func(line string) bool { return strings.TrimSpace(line) != "" })
+	if next < 0 {
 		return true
 	}
-	return !bullet.MatchString(text) && !strings.HasPrefix(text, "#") && !slices.ContainsFunc(expiryLines, func(re *regexp.Regexp) bool { return re.MatchString(next) })
+	return !indented(below[next]) && (bulleted(lines[i]) || !bulleted(below[next]) || isExpiry(below[next]))
 }
 
 // expiries reads the instructions' lines about old mail that name one of folders. skipped counts
@@ -481,8 +494,7 @@ func expiries(instructions string, folders []string) (out []expiry, skipped int)
 			}
 			folder := strings.Trim(m[re.SubexpIndex("folder")], `"'“”`)
 			days, err := strconv.Atoi(m[re.SubexpIndex("days")])
-			if err == nil && days > 0 && slices.Contains(folders, folder) && plainRest(m[re.SubexpIndex("rest")]) &&
-				(i+1 == len(lines) || !goesOn(line, lines[i+1])) {
+			if err == nil && days > 0 && slices.Contains(folders, folder) && plainRest(m[re.SubexpIndex("rest")]) && standsAlone(lines, i) {
 				out = append(out, expiry{folder, days})
 			} else {
 				skipped++
