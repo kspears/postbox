@@ -3,18 +3,67 @@ name: release
 # A version tag (v1.0.0) runs the full check, then publishes the image for linux/amd64 and
 # linux/arm64 to ghcr.io/<owner>/postbox, tagged with the version and its major.minor (no
 # "latest"). Nothing else publishes.
+#
+# Run by hand from main, it does the same for the version it is given, then creates the tag
+# and the GitHub release, so a failed run leaves neither:
+#   gh workflow run release -f version=1.0.0-beta.23 -F notes=@notes.md
 on:
   push:
     tags: ['v*.*.*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version without the v, such as 1.0.0-beta.23
+        required: true
+      notes:
+        description: Release notes, in Markdown
+        required: true
+
+concurrency:
+  group: release
+  cancel-in-progress: false
 
 jobs:
+  version:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Refuse a bad version, a used one, or a branch other than main
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          if [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo "::error::Run this from main, not $GITHUB_REF"
+            exit 1
+          fi
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?$ ]]; then
+            echo "::error::Not a version such as 1.0.0-beta.23"
+            exit 1
+          fi
+          # matching-refs answers an empty list for no match, so any error here is a real one.
+          used=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v$VERSION" \
+            --jq "[.[] | select(.ref == \"refs/tags/v$VERSION\")] | length")
+          if [ "$used" -ne 0 ]; then
+            echo "::error::v$VERSION already exists"
+            exit 1
+          fi
+
   check:
+    needs: version
+    # A pushed tag skips the version job; a failed one stops here.
+    if: ${{ !cancelled() && needs.version.result != 'failure' }}
     uses: ./.github/workflows/check.yml
     permissions:
       contents: read
 
   image:
     needs: check
+    # Without its own condition this would be skipped along with the version job.
+    if: ${{ !cancelled() && needs.check.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -28,14 +77,15 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      # With no version given, the value is empty and the version comes from the pushed tag.
       - id: meta
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ghcr.io/${{ github.repository }}
           flavor: latest=false
           tags: |
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
+            type=semver,pattern={{version}},value=${{ inputs.version }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ inputs.version }}
       # The Dockerfile cross-compiles in its build stages, so no emulation is needed.
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -46,3 +96,24 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+  # A tag made with GITHUB_TOKEN starts no workflow, so this does not release a second time.
+  publish:
+    needs: image
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && needs.image.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Create the tag and the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+          NOTES: ${{ inputs.notes }}
+        run: |
+          prerelease=()
+          case "$VERSION" in *-*) prerelease=(--prerelease) ;; esac
+          printf '%s\n' "$NOTES" >notes.md
+          gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "v$VERSION" --notes-file notes.md "${prerelease[@]}"
