@@ -22,8 +22,8 @@ import (
 const usage = `usage: postbox-triage replay [-days 14] [-model claude-haiku-5-5] <mailbox address>
 
 Compares what triage would do with what postbox-mcp's runs did, and moves nothing. Sends each
-message's sender and subject to Anthropic, with the saved cleanup instructions and folder names;
-never any message text.
+message's sender and subject to Anthropic, with what earlier runs did with that sender's mail and
+why, the saved cleanup instructions and folder names; never any message text.
 
 Environment:
   POSTBOX_IMAP_ADDR          the mail server, host:port

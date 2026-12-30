@@ -1,6 +1,39 @@
 package mailmcp
 
-import "testing"
+import (
+	"testing"
+	"time"
+
+	pbmail "github.com/kspears/postbox/internal/mail"
+)
+
+// A sender's history holds what was known when a message arrived, and nothing later: the replay
+// must not show the judge the choice it is compared with.
+func TestHistory(t *testing.T) {
+	at := func(h int) string { return rfc3339(time.Date(2026, 12, 20, h, 0, 0, 0, time.UTC)) }
+	move := func(h int, sender, to, state string) entry {
+		return entry{Action: actMoved, State: state, Time: at(h), Sender: sender, FromFolder: "INBOX", ToFolder: to, Reason: to}
+	}
+	folders := []pbmail.Folder{{Name: "Trash", Role: pbmail.RoleTrash}, {Name: "Receipts"}}
+	h := newHistory([]entry{
+		move(1, "Shop <News@shop.example>", "Trash", stateDone),
+		move(2, "news@shop.example", "Receipts", stateDone),
+		move(3, "news@shop.example", "Trash", stateFailed),
+		{Action: actMovedBack, State: stateDone, Time: at(4), Sender: "news@shop.example"},
+		move(6, "news@shop.example", "Trash", stateDone),
+		move(1, "other@shop.example", "Trash", stateDone),
+	}, folders)
+	got := h.before("The Shop <news@shop.example>", time.Date(2026, 12, 20, 6, 0, 0, 0, time.UTC))
+	want := []string{movedBackDone, "file in Receipts", "trash"}
+	if len(got) != len(want) {
+		t.Fatalf("%+v", got)
+	}
+	for i, w := range want {
+		if got[i].Done != w {
+			t.Errorf("%d: %q, want %q", i, got[i].Done, w)
+		}
+	}
+}
 
 func TestSettleVerdict(t *testing.T) {
 	yes := func(a Action, folder string, unsub bool) Verdict {

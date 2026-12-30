@@ -89,6 +89,11 @@ func TestReplay(t *testing.T) {
 	if len(asked.Messages) != 4 || len(asked.Folders) == 0 {
 		t.Errorf("the judge was asked about %d messages with folders %v", len(asked.Messages), asked.Folders)
 	}
+	for _, m := range asked.Messages {
+		if len(m.Earlier) != 0 || m.WrittenTo {
+			t.Errorf("%q arrived before every run, yet has a history: %+v", m.Subject, m)
+		}
+	}
 	for _, f := range asked.Folders {
 		if f == "Claude" || f == "INBOX" || f == "Trash" || f == "Junk" || f == "Sent" {
 			t.Errorf("%s is offered to file in", f)

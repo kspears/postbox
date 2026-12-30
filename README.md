@@ -299,8 +299,9 @@ read -rs POSTBOX_ANTHROPIC_API_KEY; export POSTBOX_ANTHROPIC_API_KEY
 go run ./cmd/postbox-triage replay -days 14 you@example.com
 ```
 
-It sends Anthropic each message's sender and subject, the saved cleanup instructions and the folder
-names, never message text. The report it prints holds senders and subjects.
+It sends Anthropic senders, subjects, what earlier runs did with each sender's mail and why, the
+saved cleanup instructions and the folder names, never message text. The report it prints holds
+senders and subjects.
 
 ## Development
 

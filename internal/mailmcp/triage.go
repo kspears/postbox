@@ -45,6 +45,17 @@ type TriageMessage struct {
 	Unread         bool      `json:"unread"`
 	Attachments    bool      `json:"attachments"`
 	CanUnsubscribe bool      `json:"can_unsubscribe"`
+	// WrittenTo says the owner has sent mail to this address.
+	WrittenTo bool `json:"owner_has_written_to_sender"`
+	// Earlier is what was done with the sender's earlier mail, newest first.
+	Earlier []Precedent `json:"earlier_from_sender,omitempty"`
+}
+
+// Precedent is what was done with one earlier message of a sender's.
+type Precedent struct {
+	Subject string `json:"subject"`
+	Done    string `json:"done"` // a Choice, or "moved back to the Inbox by the owner"
+	Reason  string `json:"reason,omitempty"`
 }
 
 // TriageRequest is one mailbox's messages to judge.
@@ -110,6 +121,74 @@ type Comparison struct {
 // replayLogDays is how much of the log one command reads.
 const replayLogDays = 2
 
+const (
+	// precedentDays is how far back a sender's earlier mail is looked for.
+	precedentDays = 30
+	// maxPrecedents is how many of a sender's earlier messages a judge is shown.
+	maxPrecedents = 5
+	movedBackDone = "moved back to the Inbox by the owner"
+)
+
+// history is what the log says was done with each sender's mail, oldest first, by the address.
+type history map[string][]pastMove
+
+type pastMove struct {
+	at time.Time
+	Precedent
+}
+
+// address is the lower-cased address of a log entry's sender, "name <address>" or the address.
+func address(sender string) string {
+	if i := strings.LastIndexByte(sender, '<'); i >= 0 && strings.HasSuffix(sender, ">") {
+		sender = sender[i+1 : len(sender)-1]
+	}
+	return strings.ToLower(sender)
+}
+
+// newHistory reads entries, oldest first. A message put back counts as moved back, whether the
+// owner moved it or asked Claude to.
+func newHistory(entries []entry, folders []pbmail.Folder) history {
+	h := history{}
+	for _, e := range entries {
+		p := pastMove{at: e.at(), Precedent: Precedent{Subject: subjectOut(e.Subject, false)}}
+		switch {
+		case e.Action == actMoved && e.State == stateDone && strings.EqualFold(e.FromFolder, "INBOX"):
+			p.Done, p.Reason = choiceFor(folders, e.ToFolder).String(), clip(e.Reason, maxReason)
+		case e.Action == actMovedBack, e.Action == actPutBack && e.State == stateDone:
+			p.Done = movedBackDone
+		default:
+			continue
+		}
+		if a := address(e.Sender); a != "" {
+			h[a] = append(h[a], p)
+		}
+	}
+	return h
+}
+
+// before is what was done with sender's mail before t, newest first: what a run at t would know.
+func (h history) before(sender string, t time.Time) []Precedent {
+	var out []Precedent
+	for _, p := range slices.Backward(h[address(sender)]) {
+		if len(out) == maxPrecedents {
+			break
+		}
+		if p.at.Before(t) {
+			out = append(out, p.Precedent)
+		}
+	}
+	return out
+}
+
+// writtenTo is every address the owner has sent mail to, lower-cased.
+func (h *Handler) writtenTo(ctx context.Context, s *session) (map[string]bool, error) {
+	out := map[string]bool{}
+	err := h.pool.Do(ctx, s.account(), func(c *pbmail.Conn) error {
+		return c.SentRecipients(func(a imap.Address, _ *imap.Envelope) { out[strings.ToLower(a.Addr())] = true })
+	})
+	return out, err
+}
+
 // Replay judges the mail that postbox-mcp's runs have dealt with since since, and compares. It
 // only reads: nothing is moved, flagged, marked read or logged, so an app password that can
 // neither send nor delete is enough.
@@ -129,7 +208,7 @@ func (h *Handler) Replay(ctx context.Context, mailbox, password string, since ti
 	out.InstructionsChanged = st.inForce.saved
 
 	var entries []entry
-	for from := since; from.Before(now); from = from.AddDate(0, 0, replayLogDays) {
+	for from := since.AddDate(0, 0, -precedentDays); from.Before(now); from = from.AddDate(0, 0, replayLogDays) {
 		to := from.AddDate(0, 0, replayLogDays)
 		if to.After(now) {
 			to = now.Add(time.Second)
@@ -146,6 +225,9 @@ func (h *Handler) Replay(ctx context.Context, mailbox, password string, since ti
 	moves := map[string][]entry{} // by the folder the mail is in now
 	unsubscribed := map[string]bool{}
 	for _, e := range entries {
+		if e.at().Before(since) {
+			continue // for the senders' history only
+		}
 		switch {
 		case e.Action == actUnsubscribed:
 			unsubscribed[e.MessageID] = true
@@ -186,6 +268,16 @@ func (h *Handler) Replay(ctx context.Context, mailbox, password string, since ti
 	}
 	items = append(items, left...)
 	slices.SortStableFunc(items, func(a, b replayItem) int { return a.msg.Received.Compare(b.msg.Received) })
+
+	past := newHistory(entries, folders)
+	known, err := h.writtenTo(ctx, s)
+	if err != nil {
+		return nil, err
+	}
+	for i := range items {
+		m := &items[i].msg
+		m.WrittenTo, m.Earlier = known[address(m.Sender)], past.before(m.Sender, m.Received)
+	}
 
 	req := TriageRequest{Instructions: st.inForce.text, Folders: h.fileable(folders)}
 	for _, it := range items {

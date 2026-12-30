@@ -92,7 +92,13 @@ break both. The server's part is therefore the safety rules and limits.
 
 The instructions, the names of the folders mail can be filed in, and for each message: sender,
 subject (redacted as `postbox-mcp` redacts it), when it arrived, whether it is unread, whether it has
-attachments and whether it offers one-click unsubscribe. No message text.
+attachments, whether it offers one-click unsubscribe, whether the owner has ever written to its sender,
+and what was done with the sender's last 5 messages in the past 30 days, from the activity log: subject,
+choice and reason, or that the owner moved it back. No message text.
+
+The history was added after the first replay, which had none and made the same choice for 73% of 240
+messages: most of the rest was mail it kept that the runs had always trashed. In a replay the history
+of a message ends when it arrived, so the choice it is compared with is never shown.
 
 The scheduled runs can read the text, so this is where the two may differ: an appeal whose subject
 does not say so, or phishing that only its links give away. The replay measures how often.
