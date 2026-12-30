@@ -147,7 +147,7 @@ sections in this order, each left out when empty:
 | "Drafts saved" | subject |
 | "Folders created" | folder name and reason |
 | "Instructions changed" | the time and "(replaces any unflagged instructions before it; in force once you flag it)", then the whole of the new instructions, each line indented four spaces |
-| "Instructions suggested" | with mailctl's store: the time and "(used only once someone accepts it in Postbox)", then the whole text, indented the same way |
+| "Instructions suggested" | with mailctl's store: the time and "(used only once someone accepts it; read it in Postbox, under Settings, Daily triage)", without the text, so that Claude does not read it there |
 | "You moved these back" | message: sender, subject |
 | "Put back" | message: sender, subject, the folder it went back to |
 
@@ -1078,7 +1078,7 @@ owner trusted.
 | `$MailMCPFromJunk` | A message `move` took out of the Junk folder or a folder inside it, wherever it went; `unsubscribe` refuses it. |
 | `$MailMCPLog` | An activity log message. Stored read. |
 | `$MailMCPSummary` | A summary message. |
-| `$MailMCPNotice` | A message that the instructions changed or that a suggestion waits. |
+| `$MailMCPNotice` | A message that the instructions changed or that a suggestion waits, with `$MailMCPChanged` or `$MailMCPSuggested` beside it. |
 | `$MailMCPInstructions` | A cleanup instructions message. Stored read. |
 
 ### Moving
@@ -1243,7 +1243,7 @@ back as a different entry. Fields:
 | `tagged` | False when the move worked and tagging did not. |
 | `sender`, `subject`, `message_id` | Of the message. For reading, never for finding it. |
 | `reason` | Claude's reason, or the failure. |
-| `text` | The new instructions, on an `instructions_changed` or `instructions_suggested` entry. |
+| `text` | The new instructions, on an `instructions_changed` or `instructions_suggested` entry. `activity` leaves out the latter's. |
 | `from_uidvalidity` | The source folder's UID validity on a `moved` entry, which `restore` checks before trusting `from_uid` for a move left `pending`. |
 
 - The server writes a `pending` entry before it acts and a second line with the same `id` and

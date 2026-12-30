@@ -155,17 +155,18 @@ who never open Postbox. Both edit the same text.
    last 10 minutes, as making an app password does, because it gives the server standing access to
    the mailbox. Off does not. The section shows the last run's time, counts and any problem.
 4. **Text Claude suggests.** Text Claude saves through its connector waits. The section shows it beside
-   the text in force, with the lines that differ marked, and "Accept" and "Discard". In the admin UI the
+   the text in force, with the lines that differ, moved ones included, marked, and "Accept" and "Discard". In the admin UI the
    suggestion stands in a box of its own, with "Use these instead" and "Discard suggestion".
 5. **A message in the Inbox** when the instructions change without the owner, filed by `postbox-mcp`,
    unread, with a link to this section (`<POSTBOX_PUBLIC_URL>/#triage`):
    - "New cleanup rules are waiting for you", when Claude suggests a text. The link only opens the
      section, behind the usual sign-in; nothing is accepted without pressing "Accept" there.
-   - "Your cleanup rules were changed", at the end of the next daily run after an admin saved a text,
-     with the admin's address. The text is in force already.
+   - "Your cleanup rules were changed", at the end of the next daily run that reaches the mailbox after
+     an admin saved a text, with the admin's address. The text is in force already. While triage is off
+     there is no run, so none comes until it is on.
 
    Neither quotes the instructions, since a message Claude read may have prompted them. A new notice
-   sends the one before it to Trash. No run and no tool acts on a notice.
+   sends the one of its kind before it to Trash. No run and no tool acts on a notice.
 
 The starter text names no folder, since triage files only into folders that exist:
 
@@ -196,7 +197,9 @@ is in the store and its backups, which mail encryption does not cover, and an ad
 - **Moving over.** The first time `postbox-mcp` looks at a mailbox whose store entry is empty, it
   copies the flagged text there as in force, and newer unflagged text as the suggestion. For a mailbox
   whose triage is on this happens within a minute of the start, not at the next run. The messages stay
-  in the mailbox, and flagging them no longer does anything.
+  in the mailbox, and flagging them no longer does anything. With triage off, the copy waits for the
+  first `get_instructions`. The text shows as copied, not as the owner's, since who wrote it is not known.
+- **An older mailctl** answers `404` to the read below, and `postbox-mcp` keeps to the mailbox and the flag.
 - **The change log** records who changed or suggested a text, not the text.
 
 **The owner's calls** carry Postbox's key and the mailbox's own password, checked and throttled as

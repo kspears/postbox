@@ -67,6 +67,13 @@ func (t *TriageClient) Report(ctx context.Context, r TriageReport) error {
 	return t.c.call(ctx, changeTimeout, "/v1/triage/report", r, &struct{}{})
 }
 
+// What stands before the mailbox's address in ChangedBy: its owner saved the text, or it was copied
+// from the mailbox, where who wrote it is not known.
+const (
+	OwnerPrefix  = "owner:"
+	CopiedPrefix = "mailbox:"
+)
+
 // StoredInstructions is what mailctl holds of a mailbox's cleanup instructions. Known is false until
 // something was saved. Suggested is when a suggestion that waits was made, zero for none; its text
 // is for people only.
@@ -74,12 +81,12 @@ type StoredInstructions struct {
 	Known   bool      `json:"known"`
 	Text    string    `json:"text"`
 	Changed time.Time `json:"changed"`
-	// ChangedBy is "owner:" and the address, or an admin.
+	// ChangedBy is OwnerPrefix or CopiedPrefix and the address, or an admin.
 	ChangedBy string    `json:"changed_by"`
 	Suggested time.Time `json:"suggested"`
 }
 
-// Instructions reads a mailbox's cleanup instructions.
+// Instructions reads a mailbox's cleanup instructions. ErrNotFound means that this mailctl keeps none.
 func (t *TriageClient) Instructions(ctx context.Context, address string) (StoredInstructions, error) {
 	var out StoredInstructions
 	err := t.c.call(ctx, readTimeout, "/v1/triage/instructions/read", map[string]string{"address": address}, &out)

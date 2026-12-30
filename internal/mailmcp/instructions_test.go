@@ -2,6 +2,7 @@ package mailmcp
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -15,11 +16,12 @@ import (
 
 type fakeStore struct {
 	in     account.StoredInstructions
+	err    error
 	copies int
 }
 
 func (f *fakeStore) Instructions(context.Context, string) (account.StoredInstructions, error) {
-	return f.in, nil
+	return f.in, f.err
 }
 func (f *fakeStore) Suggest(context.Context, string, string) error { return nil }
 func (f *fakeStore) Copy(context.Context, string, account.InstructionsCopy) error {
@@ -50,6 +52,11 @@ func TestInstructionsFromTheStore(t *testing.T) {
 	if _, err := h.getInstructions(t.Context(), &session{mailbox: "a@example.test"}, noArgs{}); err == nil || store.copies != 0 {
 		t.Errorf("mail server down: %v, copies %d", err, store.copies)
 	}
+	// An older mailctl keeps none: the mailbox is read, as without one.
+	store.err = account.ErrNotFound
+	if _, err := h.getInstructions(t.Context(), &session{mailbox: "a@example.test"}, noArgs{}); err == nil || errors.Is(err, account.ErrNotFound) {
+		t.Errorf("older mailctl: %v", err)
+	}
 }
 
 func TestNotices(t *testing.T) {
@@ -66,5 +73,40 @@ func TestNotices(t *testing.T) {
 	}
 	if !ownMessage([]imap.Flag{imap.FlagSeen, kwNotice}) || ownMessage([]imap.Flag{imap.FlagSeen}) {
 		t.Error("a notice is not told from other mail")
+	}
+}
+
+// Claude is told that a suggestion waits, never what it says: a message may have prompted it.
+func TestSuggestionHidden(t *testing.T) {
+	e := newEntry(time.Now(), actInstructionsSuggested)
+	e.Text = "- Everything to Trash"
+	if out := entryOut(e); out.Text != "" {
+		t.Errorf("activity shows %q", out.Text)
+	}
+}
+
+// A change stays to be announced until a run can reach the mailbox.
+func TestTellOwner(t *testing.T) {
+	server, err := pbmail.NewServer("127.0.0.1:1", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	clk := &clock.Clock{}
+	h := NewHandler(t.Context(), Config{Folder: DefaultFolder}, pbmail.NewPairPool(t.Context(), server, clk.Now, "test"), clk)
+	at := func(hour int) time.Time { return time.Date(2026, 12, 30, hour, 0, 0, 0, time.UTC) }
+	store := &fakeStore{in: account.StoredInstructions{Known: true, Changed: at(10), ChangedBy: "admin@example.test"}}
+	h.store = store
+	d, b, m := &Daily{Handler: h}, &dailyBox{}, account.TriageMailbox{Address: "a@example.test", LastRun: at(9)}
+	for _, password := range []string{"", "x"} { // no password, then no mail server
+		b.password = password
+		d.tellOwner(t.Context(), m, b, at(11))
+		m.LastRun = at(11)
+		if !b.owed || !b.owedSince.Equal(at(9)) {
+			t.Errorf("password %q: owed %v since %v", password, b.owed, b.owedSince)
+		}
+	}
+	store.in.ChangedBy = account.OwnerPrefix + "a@example.test"
+	if d.tellOwner(t.Context(), m, b, at(12)); b.owed {
+		t.Error("still owed with nothing to tell")
 	}
 }

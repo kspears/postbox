@@ -29,7 +29,10 @@ const (
 	kwSummary      imap.Flag = "$MailMCPSummary"
 	kwInstructions imap.Flag = "$MailMCPInstructions"
 	kwNotice       imap.Flag = "$MailMCPNotice"
-	kwFromJunk     imap.Flag = "$MailMCPFromJunk"
+	// The two kinds of notice.
+	kwSuggested imap.Flag = "$MailMCPSuggested"
+	kwChanged   imap.Flag = "$MailMCPChanged"
+	kwFromJunk  imap.Flag = "$MailMCPFromJunk"
 	// kwExpired marks mail triage cleared out of a folder for its age. Found in such a folder, the
 	// owner put it back.
 	kwExpired imap.Flag = "$TriageExpired"

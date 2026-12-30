@@ -132,6 +132,9 @@ func entryOut(e entry) entry {
 	e.Reason = clip(e.Reason, maxLogReason)
 	e.MessageID = clip(e.MessageID, maxMessageID)
 	e.Text = compose.DropInvisible(e.Text)
+	if e.Action == actInstructionsSuggested {
+		e.Text = "" // for the owner, in Postbox: a message may have prompted it
+	}
 	return e
 }
 

@@ -123,12 +123,13 @@ export const strings = {
   triage: {
     heading: 'Daily triage',
     intro:
-      "Claude, by Anthropic, sorts your new mail by these instructions once a day. It is sent each message's sender and subject, your instructions, your folder names and what was done with that sender's recent mail, never a message's text.",
+      "Claude, by Anthropic, sorts your new mail by these instructions once a day. It is sent each message's sender and subject, your instructions, your folder names and what was done with that sender's recent mail, never a message's text. Whoever runs your mail server can read and change the instructions.",
     instructions: 'What Claude should do with your new mail',
     starter: 'Nothing is saved yet. This is a text to start from: change it as you like, then save it.',
     folderHint: 'To file mail in a folder, make the folder first, then write, for example: File receipts into Receipts.',
     changedByYou: (date: string) => `Last changed by you on ${date}.`,
     changedBy: (who: string, date: string) => `Last changed by ${who} on ${date}.`,
+    copied: (date: string) => `Copied from the message in your mailbox that held them, dated ${date}.`,
     save: 'Save instructions',
     saved: 'Saved. Used from the next run.',
     tooLong: 'Instructions can be at most 5,000 characters.',
@@ -139,6 +140,7 @@ export const strings = {
     turnOn: 'Turn on',
     turnOff: 'Turn off',
     saveFirst: 'Save your instructions first.',
+    nothingToFollow: 'With no instructions, a run does nothing.',
     turnedOffNote: 'Turning it off moves nothing back.',
     noRun: 'No run yet.',
     lastRun: (date: string, moved: number, kept: number) => `Last run ${date}: ${moved} moved, ${kept} left in the Inbox.`,

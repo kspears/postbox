@@ -33,6 +33,7 @@ const (
 	maxInstructions     = 5000
 	instructionsSubject = "Cleanup instructions"
 	msgAcceptToApply    = "Saved as a suggestion, not in force. The owner has a message in their Inbox with a link to the page in Postbox where they can read and accept it; tell them so."
+	msgAcceptInSettings = "Saved as a suggestion, not in force. The owner can read and accept it in Postbox, under Settings, Daily triage; tell them so."
 	msgFlagToApply      = "Saved, not yet in force. Tell the owner to flag the newest \"Cleanup instructions\" message in the %s folder to put it in force."
 )
 
@@ -394,6 +395,9 @@ func (h *Handler) readInstructions(ctx context.Context, s *session) (instruction
 		return h.mailboxInstructions(ctx, s, false)
 	}
 	in, err := h.store.Instructions(ctx, s.mailbox)
+	if errors.Is(err, account.ErrNotFound) { // an older mailctl
+		return h.mailboxInstructions(ctx, s, false)
+	}
 	if err != nil {
 		return instructionsState{}, err
 	}
@@ -406,6 +410,11 @@ func (h *Handler) readInstructions(ctx context.Context, s *session) (instruction
 			Text: old.inForce.text, Changed: old.inForce.saved, Suggestion: old.pending.text, Suggested: old.pending.saved,
 		}); err != nil {
 			return instructionsState{}, err
+		}
+		if old.pending.uid != 0 {
+			if err := h.fileNotice(ctx, s, suggestedNotice(h.cfg.WebmailURL)); err != nil {
+				h.logf(s.caller, s.mailbox, "notice", failure(err)) // it shows in Settings
+			}
 		}
 		// Read again: someone may have saved text of their own meanwhile, which wins.
 		if in, err = h.store.Instructions(ctx, s.mailbox); err != nil {
@@ -480,7 +489,9 @@ func (h *Handler) updateInstructions(ctx context.Context, s *session, in instruc
 		return nil, userError(fmt.Sprintf(msgHasLink, "Instructions"))
 	}
 	if h.store != nil {
-		return h.suggestInstructions(ctx, s, in.Text)
+		if _, err := h.store.Instructions(ctx, s.mailbox); !errors.Is(err, account.ErrNotFound) {
+			return h.suggestInstructions(ctx, s, in.Text)
+		} // else an older mailctl, which keeps none
 	}
 	return h.logged(ctx, s, func(ctx context.Context) (any, error) {
 		now := h.now()
@@ -576,9 +587,11 @@ func (h *Handler) suggestInstructions(ctx context.Context, s *session, text stri
 		if err != nil {
 			return nil, err
 		}
+		message := msgAcceptToApply
 		if err := h.fileNotice(ctx, s, suggestedNotice(h.cfg.WebmailURL)); err != nil {
-			h.logf(s.caller, s.mailbox, "notice", failure(err)) // the suggestion is saved and shows in Settings
+			h.logf(s.caller, s.mailbox, "notice", failure(err))
+			message = msgAcceptInSettings
 		}
-		return map[string]any{"saved": rfc3339(now), "in_force": false, "message": msgAcceptToApply}, nil
+		return map[string]any{"saved": rfc3339(now), "in_force": false, "message": message}, nil
 	})
 }

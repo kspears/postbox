@@ -38,6 +38,9 @@ func TestTriage(t *testing.T) {
 	answer = `{"on":true,"instructions":{"version":3,"text":"x","changed":"2026-12-29T10:00:00Z","changed_by":"admin@example.test"}}`
 	want("changed by an admin", "GET", "/api/triage", "", false, 200, `"changedBy":"admin@example.test"`)
 
+	answer = `{"on":true,"instructions":{"version":1,"text":"x","changed":"2026-12-29T10:00:00Z","changed_by":"mailbox:a@example.test"}}`
+	want("copied from the mailbox", "GET", "/api/triage", "", false, 200, `"changedBy":""`, `"copied":true`)
+
 	answer = `{}`
 	calls := x.api.calls
 	want("on, password not entered", "PUT", "/api/triage", `{"on":true}`, false, 403, "confirm_needed")

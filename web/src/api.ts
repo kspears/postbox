@@ -670,6 +670,8 @@ export interface Triage {
   changed?: string;
   /** Who else changed them; empty for the owner. */
   changedBy?: string;
+  /** Taken over from the mailbox, where who wrote them is not known. */
+  copied?: boolean;
   lastRun?: { time: string; moved: number; kept: number; problem: string };
   suggestion?: { text: string; time: string };
 }

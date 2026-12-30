@@ -8,6 +8,7 @@
     type ErrorCode,
     type Triage,
   } from './api';
+  import { lineDiff } from './lineDiff';
   import { mediumDate } from './listFormat';
   import { strings } from './strings';
 
@@ -29,6 +30,10 @@
   let phase = $state<'hidden' | 'ready' | 'unavailable'>('hidden');
   let status = $state<Triage | null>(null);
   let text = $state('');
+  // What the box held when it was last filled, and the version that was: a save is based on it, not on
+  // a newer version that a later look at the server found.
+  let filled = $state('');
+  let base = 0;
   let problem = $state('');
   let done = $state('');
   // The saved text, shown after a save was refused because it changed.
@@ -36,16 +41,22 @@
   let working = $state(false);
   let heading = $state<HTMLElement>();
 
-  // Takes the server's state. The box keeps what was typed when keepText is set.
+  // Takes the server's state. With keepText the box keeps what was typed in it.
   async function load(keepText = false): Promise<void> {
     const result = await fetchTriage();
     if (!result.ok) {
       if (reloadIfSignedOut(result.error)) return;
-      if (result.error !== 'not_found') phase = 'unavailable';
+      if (status) problem = t.unavailable; // the box, and what was typed in it, stays
+      else if (result.error !== 'not_found') phase = 'unavailable';
       return;
     }
+    const sameText = status?.text === result.value.text;
     status = result.value;
-    if (!keepText) text = status.text || t.starterText;
+    if (!keepText || text === filled) {
+      // An emptied text is shown as empty: the starter would look as if it were in force.
+      text = filled = status.changed ? status.text : t.starterText;
+      base = status.version;
+    } else if (sameText) base = status.version;
     phase = 'ready';
   }
 
@@ -74,6 +85,8 @@
         done = message;
       } else if (result.error === 'changed') {
         await load(true);
+        // Shown below the box, so the next save may replace it.
+        base = version();
         conflict = status?.text ?? '';
       } else failed(result.error);
     } finally {
@@ -82,11 +95,11 @@
   }
 
   const version = (): number => status?.version ?? 0;
-  const unsaved = $derived(status !== null && text.trim() !== status.text && text !== t.starterText);
+  const unsaved = $derived(text !== filled);
 
   function save(event: SubmitEvent): void {
     event.preventDefault();
-    void change(() => saveInstructions(text, version()), t.saved, false);
+    void change(() => saveInstructions(text, base), t.saved, false);
   }
 
   function accept(): void {
@@ -95,18 +108,21 @@
   }
 
   async function turnOn(): Promise<void> {
-    const result = await setTriage(true);
-    if (result.ok) await load(true);
-    else if (result.error === 'confirm_needed') confirmFirst(turnOn);
-    else failed(result.error);
+    if (working) return;
+    working = true;
+    problem = done = '';
+    conflict = null;
+    try {
+      const result = await setTriage(true);
+      if (result.ok) await load(true);
+      else if (result.error === 'confirm_needed') confirmFirst(turnOn);
+      else failed(result.error);
+    } finally {
+      working = false;
+    }
   }
 
-  // The lines of text, marking those that other does not have.
-  function marked(text: string, other: string): { line: string; changed: boolean }[] {
-    if (!text) return [];
-    const kept = new Set(other.split('\n').map((line) => line.trim()));
-    return text.split('\n').map((line) => ({ line, changed: line.trim() !== '' && !kept.has(line.trim()) }));
-  }
+  const diff = $derived(status?.suggestion ? lineDiff(status.text, status.suggestion.text) : null);
 
   const runProblem = (code: string): string => t.problems[code] ?? t.problem;
 </script>
@@ -125,11 +141,11 @@
           <div class="compare">
             <div>
               <h5>{t.inUse}</h5>
-              <pre>{#each marked(status.text, status.suggestion.text) as l, i (i)}{#if l.changed}<del>{l.line + '\n'}</del>{:else}{l.line + '\n'}{/if}{:else}{t.nothingSaved}{/each}</pre>
+              <pre>{#each diff?.before ?? [] as l, i (i)}{#if l.changed}<del>{l.line + '\n'}</del>{:else}{l.line + '\n'}{/if}{:else}{t.nothingSaved}{/each}</pre>
             </div>
             <div>
               <h5>{t.suggested}</h5>
-              <pre>{#each marked(status.suggestion.text, status.text) as l, i (i)}{#if l.changed}<ins>{l.line + '\n'}</ins>{:else}{l.line + '\n'}{/if}{:else}{t.nothingSaved}{/each}</pre>
+              <pre>{#each diff?.after ?? [] as l, i (i)}{#if l.changed}<ins>{l.line + '\n'}</ins>{:else}{l.line + '\n'}{/if}{:else}{t.nothingSaved}{/each}</pre>
             </div>
           </div>
           <div class="buttons">
@@ -141,9 +157,9 @@
 
       <form onsubmit={save}>
         <label for="triage-text">{t.instructions}</label>
-        <textarea id="triage-text" rows="8" maxlength="5000" bind:value={text}></textarea>
+        <textarea id="triage-text" rows="8" bind:value={text}></textarea>
         <p class="note">
-          {#if !status.changed}{t.starter}{:else if status.changedBy}{t.changedBy(status.changedBy, mediumDate(status.changed))}{:else}{t.changedByYou(
+          {#if !status.changed}{t.starter}{:else if status.copied}{t.copied(mediumDate(status.changed))}{:else if status.changedBy}{t.changedBy(status.changedBy, mediumDate(status.changed))}{:else}{t.changedByYou(
               mediumDate(status.changed),
             )}{/if}
           {t.folderHint}
@@ -173,7 +189,7 @@
           <button type="button" disabled={working || !status.text} onclick={turnOn}>{t.turnOn}</button>
         {/if}
       </div>
-      {#if !status.on && !status.text}<p class="note">{t.saveFirst}</p>{/if}
+      {#if !status.text}<p class="note">{status.on ? t.nothingToFollow : t.saveFirst}</p>{/if}
       {@render confirmForm()}
     {/if}
   </section>

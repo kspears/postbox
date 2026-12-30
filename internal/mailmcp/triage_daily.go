@@ -59,7 +59,11 @@ type dailyBox struct {
 	tried, retry time.Time
 	// copied is set once the instructions the mailbox held were offered to mailctl.
 	copied bool
-	unsent *account.TriageReport
+	// owed is set while the owner may still have to be told of a change made after owedSince, because
+	// the last run could not reach the mailbox.
+	owed      bool
+	owedSince time.Time
+	unsent    *account.TriageReport
 }
 
 // TimeOfDay is a time each day in a time zone.
@@ -176,13 +180,37 @@ func (d *Daily) run(ctx context.Context, m account.TriageMailbox, b *dailyBox) {
 	b.ran, b.failed, b.retry = start, 0, time.Time{}
 	log.Printf("mailbox=%s triage: moved=%d kept=%d unsubscribed=%d unjudged=%d problem=%q: %s",
 		m.Address, res.Moved, res.Kept, res.Unsubscribed, res.Unjudged, res.Problem, plainLine(outcome))
-	if b.password != "" && res.Problem != ProblemMail && res.Problem != ProblemRefused {
-		if err := d.Handler.noticeChange(limited, m.Address, b.password, m.LastRun, start); err != nil {
-			log.Printf("mailbox=%s triage: could not tell the owner of changed instructions: %s", m.Address, plainLine(err.Error()))
-		}
-	}
+	d.tellOwner(ctx, m, b, start)
 	b.unsent = &account.TriageReport{Address: m.Address, Time: b.ran, Moved: res.Moved, Kept: res.Kept, Problem: res.Problem}
 	d.report(ctx, b)
+}
+
+// tellOwner files a notice when someone else changed the instructions since the last run that could.
+func (d *Daily) tellOwner(ctx context.Context, m account.TriageMailbox, b *dailyBox, start time.Time) {
+	if !b.owed {
+		b.owed, b.owedSince = true, m.LastRun
+	}
+	if b.password == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	if err := guarded(func() error { return d.Handler.noticeChange(ctx, m.Address, b.password, b.owedSince, start) }); err != nil {
+		log.Printf("mailbox=%s triage: could not tell the owner of changed instructions, the next run tries again: %s", m.Address, plainLine(err.Error()))
+		return
+	}
+	b.owed = false
+}
+
+// guarded turns a panic in f into an error: hostile mail must not stop the process for every mailbox.
+func guarded(f func() error) (err error) {
+	defer func() {
+		if v := recover(); v != nil {
+			log.Printf("triage: %s\n%s", pbmail.PanicText(v), debug.Stack())
+			err = errors.New("panic")
+		}
+	}()
+	return f()
 }
 
 // worthRetrying reports whether a run failed before it did anything, for a reason that may pass.
@@ -197,6 +225,9 @@ func (d *Daily) copyInstructions(ctx context.Context, address string, b *dailyBo
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	in, err := d.API.Instructions(ctx, address)
+	if errors.Is(err, account.ErrNotFound) {
+		return // an older mailctl, which keeps none
+	}
 	if err == nil && !in.Known {
 		if b.password == "" {
 			if b.password, err = d.API.Password(ctx, address); err != nil {
@@ -205,7 +236,10 @@ func (d *Daily) copyInstructions(ctx context.Context, address string, b *dailyBo
 			time.Sleep(d.settle)
 		}
 		if err == nil {
-			_, err = d.Handler.readInstructions(ctx, &session{mailbox: address, password: b.password})
+			err = guarded(func() error {
+				_, err := d.Handler.readInstructions(ctx, &session{mailbox: address, password: b.password})
+				return err
+			})
 		}
 	}
 	if err != nil {

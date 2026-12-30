@@ -176,8 +176,9 @@ func (c *Client) call(ctx context.Context, timeout time.Duration, path string, i
 	}
 	json.Unmarshal(data, &e)
 	// mailctl answers a path it does not know with not_found too; only revoke can mean an app
-	// password, and for the owner's triage status an unknown path means there is no triage.
-	if known, ok := codes[e.Error]; ok && (known != ErrNotFound || path == "/v1/app-passwords/revoke" || path == "/v1/triage/status") {
+	// password, and an unknown path means there is no triage, or that this mailctl keeps no
+	// instructions.
+	if known, ok := codes[e.Error]; ok && (known != ErrNotFound || path == "/v1/app-passwords/revoke" || path == "/v1/triage/status" || path == "/v1/triage/instructions/read") {
 		return known
 	}
 	return fmt.Errorf("%w: %s answered %d %q", ErrUnavailable, path, resp.StatusCode, e.Error)

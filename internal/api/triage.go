@@ -35,8 +35,11 @@ func (a *apiHandler) triageStatus(w http.ResponseWriter, r *http.Request, s *ses
 	if !in.Changed.IsZero() {
 		out["changed"] = in.Changed
 		// Empty for the owner's own change.
-		if out["changedBy"] = in.ChangedBy; in.ChangedBy == "owner:"+s.Account {
+		switch out["changedBy"] = in.ChangedBy; in.ChangedBy {
+		case account.OwnerPrefix + s.Account:
 			out["changedBy"] = ""
+		case account.CopiedPrefix + s.Account:
+			out["changedBy"], out["copied"] = "", true
 		}
 	}
 	if t.LastRun != nil {
