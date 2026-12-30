@@ -145,8 +145,8 @@ A header that cannot be read or parsed makes a message unmovable.
 |---|---|---|---|---|
 | Chosen | The sender is marked "always clean up" | Listed | Moves | Moves |
 | Discussion | `List-Post` present with a value other than `NO`, or `Precedence: list` | Listed | Stays | Stays |
-| Bulk | Not discussion, and `List-Unsubscribe` or `List-Id` present, or `Precedence: bulk` | Listed | Stays | Moves; with Claude on, only if Claude says clean |
-| Notification | Claude says clean, and the sender has 3 or more messages in the Inbox | Listed | Stays | Moves |
+| Bulk | Not discussion, and `List-Unsubscribe` or `List-Id` present, or `Precedence: bulk` | Listed | Stays | Moves; with Claude on, only if Claude says clean (sender or message) |
+| Notification | Claude says clean (sender or message), and the sender has 3 or more messages in the Inbox | Listed | Stays | Moves |
 | Anything else | | Not listed | Stays | Stays |
 
 The first kind that fits applies. Discussion lists carry mail from people: school, team and family
@@ -185,6 +185,17 @@ folder.
   the messages as not found.
 - `postbox-mcp` treats `$CleanupKept`, and `$CleanupMoved` in the Inbox, as kept, so neither tool
   moves what the owner put back after the other. It skips messages with `$CleanupMoving`.
+
+### Beside the `postbox-mcp` runs
+
+The two do different jobs. A `postbox-mcp` run triages new mail the same day: it reads messages,
+follows written instructions, files into folders and uses Trash. That needs judgment about single
+messages, and rules by sender are not enough for it. This feature clears what is left after 14 days
+into a folder that is still searched, so a wrong move costs little and it can work from headers.
+
+A mailbox that has scheduled `postbox-mcp` runs keeps them and leaves automatic cleanup off. Both on
+the same mailbox do no harm: whichever moves a message first takes it out of the Inbox, and each
+honours what the owner moved back from the other.
 
 ## Data and interfaces
 
@@ -258,7 +269,7 @@ senders. Sends sender names, addresses and a few subject lines to Anthropic, nev
 A check uses it too, so its count matches the run.
 
 - Asked once per sender: address, name, whether it is bulk, how many messages and how many read,
-  and up to 3 subjects through `postbox-mcp`'s redaction. The answer is `clean`, `keep` or `unsure`,
+  and up to 3 subjects through `postbox-mcp`'s redaction. The answer is `clean`, `keep`, `mixed` or `unsure`,
   and is stored. `unsure` is asked again after 30 days.
 - The model is `claude-haiku-5-5`, through Anthropic's Go SDK, with structured output. At most 50
   senders a request and 1,000 a run. An error, refusal or answer that does not fit the schema leaves
@@ -266,9 +277,10 @@ A check uses it too, so its count matches the run.
   stays.
 - Subjects are written by strangers and may try to steer the answer. An answer can only choose
   between leaving mail and filing it in "Cleaned up", and cannot override "What can move".
-- It is told to answer `keep` for a sender of sign-in or security alerts, and for one that mixes ads
-  with mail worth seeing, such as a school or a charity. It judges senders, not single messages; an
-  owner who wants finer rules uses `postbox-mcp`, which stays as it is.
+- It is told to answer `keep` for a sender of sign-in or security alerts, and `mixed` for one that
+  sends both clutter and mail worth seeing, such as a school or a charity. A `mixed` sender's
+  messages are then judged one at a time from their subjects, at most 500 a run, and only those
+  answered `clean` move. Each answer is stored with the message's UID.
 - It asks nothing about a sender the owner has written to or marked.
 - Estimated cost, from list prices on 2026-12-29: about $0.03 for a 4,000-message backlog and
   $0.01 a month after, per mailbox. Token use is logged per run without addresses.
@@ -315,14 +327,17 @@ The Anthropic key is a new SSM parameter, handled like `/mailstack/account-api/k
 
 Each is one or more pull requests, released and used before the next starts.
 
-1. **Clean up page** (postbox). The rules without Claude, runs, undo, corrections, the page.
-   Tried first on Kevin's mailboxes.
+1. **Clean up page** (postbox). The rules without Claude, runs, undo, corrections, the page. Tried
+   on a test mailbox filled with copies of several thousand real messages from Kevin's Trash, with
+   their dates kept, since Kevin's Inboxes are too tidy to show much.
 2. **Automatic** (mailstack, then postbox, then iac). The switch, the API, the nightly run, both
-   settings screens. Turned on first for one of Kevin's mailboxes for a week, then for the largest
+   settings screens. Turned on first for the test mailbox for a week, then for the largest
    neglected mailbox, after its owner has looked down the sender list on the Clean up page once (an
    admin sees only counts).
 3. **Claude sorting** (postbox, iac). Built after a check of what the rules left behind.
 4. **Unsubscribe on the page** (postbox). `postbox-mcp`'s one-click code, moved to a shared package.
+   Only when the owner presses it. Not offered for discussion mail: on GitHub it unsubscribes from
+   one thread, not the sender. A sender's refusal is shown.
 
 ## Acceptance criteria
 
@@ -355,6 +370,7 @@ Each is one or more pull requests, released and used before the next starts.
 | Modes | Both automatic and ask first | Owners differ in how much say they want | Kevin, 2026-12-29 |
 | Switching on for someone who never opens Postbox | The admin UI | Some owners use only a mail app | Kevin, 2026-12-29 |
 | Paying for Claude | Acceptable if needed | | Kevin, 2026-12-29 |
+| Reading message bodies | No; subjects at most | A wrong move costs little here; triage that needs the text stays with `postbox-mcp` | proposed |
 | Where automatic mail goes | "Cleaned up", not Trash | Trash is deleted after 180 days and Postbox's search skips it | proposed |
 | Destinations on the page | "Cleaned up" only | Fewer ways to lose mail or break undo | proposed |
 | Expiry of "Cleaned up" | None for now | Nothing is ever lost to a mistake nobody noticed | proposed |
@@ -365,5 +381,7 @@ Each is one or more pull requests, released and used before the next starts.
 ## Open questions
 
 1. Are 14 days in the Inbox and no expiry of "Cleaned up" right?
-2. Should any admin be able to switch this on for any mailbox, or is an owner's agreement needed
+2. Do Kevin's own scheduled `postbox-mcp` runs stay on? Proposed: yes, with automatic cleanup off
+   for those mailboxes.
+3. Should any admin be able to switch this on for any mailbox, or is an owner's agreement needed
    for some?
