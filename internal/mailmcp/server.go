@@ -80,7 +80,7 @@ func newMCPServer(h *Handler) *mcp.Server {
 	}, readTool(h, "get_instructions", h.getInstructions))
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "update_instructions",
-		Description: "Save new cleanup instructions, text being the whole of them, at most 5,000 characters. Only on the owner's word in this conversation or from file_summary's moved_back list. They take effect only once the owner accepts them; the answer says how, so tell them. Logged, counted and shown in full in the next summary.",
+		Description: "Save new cleanup instructions, text being the whole of them, at most 5,000 characters. Only on the owner's word in this conversation or from file_summary's moved_back list. They take effect only once the owner accepts them; the answer says how, so tell them. Logged and counted.",
 		Annotations: &mcp.ToolAnnotations{DestructiveHint: new(false)},
 	}, tool(h, "update_instructions", h.updateInstructions))
 	mcp.AddTool(s, &mcp.Tool{

@@ -63,7 +63,8 @@ func (h *Handler) noticeChange(ctx context.Context, mailbox, password string, la
 	return h.fileNotice(ctx, &session{mailbox: mailbox, password: password}, changedNotice(h.cfg.WebmailURL, in.ChangedBy, in.Changed))
 }
 
-// fileNotice puts n in the Inbox, unread, and moves earlier notices of its kind to Trash.
+// fileNotice puts n in the Inbox, unread, and moves earlier notices of its kind to Trash. An error
+// means that n was not filed: the move is tidying, which the next notice does again.
 func (h *Handler) fileNotice(ctx context.Context, s *session, n notice) error {
 	return h.pool.Do(ctx, s.account(), func(c *pbmail.Conn) error {
 		earlier, err := c.WithFlag("INBOX", n.kind, time.Time{}, time.Time{})
@@ -76,11 +77,13 @@ func (h *Handler) fileNotice(ctx context.Context, s *session, n notice) error {
 			return err
 		}
 		trash, err := c.RoleFolder(pbmail.RoleTrash)
-		if err != nil {
-			return err
+		if err == nil {
+			_, err = c.Move("INBOX", earlier, trash)
 		}
-		_, err = c.Move("INBOX", earlier, trash)
-		return err
+		if err != nil {
+			h.logf(s.caller, s.mailbox, "notice", "earlier ones not moved: "+failure(err))
+		}
+		return nil
 	})
 }
 

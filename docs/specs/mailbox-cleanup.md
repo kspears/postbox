@@ -199,7 +199,8 @@ is in the store and its backups, which mail encryption does not cover, and an ad
   whose triage is on this happens within a minute of the start, not at the next run. The messages stay
   in the mailbox, and flagging them no longer does anything. With triage off, the copy waits for the
   first `get_instructions`. The text shows as copied, not as the owner's, since who wrote it is not known.
-- **An older mailctl** answers `404` to the read below, and `postbox-mcp` keeps to the mailbox and the flag.
+- **An older mailctl** answers `404 not_found` to the read below (a current one says `409 not_enabled` of a mailbox that is not
+  active), and `postbox-mcp` keeps to the mailbox and the flag.
 - **The change log** records who changed or suggested a text, not the text.
 
 **The owner's calls** carry Postbox's key and the mailbox's own password, checked and throttled as

@@ -170,7 +170,10 @@ Mail the owner moves back into the Inbox after a cleanup is marked kept: the ser
 it again, and the next summary lists it so Claude can learn from the correction.
 
 With mailctl's triage key (below), new instructions Claude saves wait as a suggestion: a message in the
-Inbox links to Postbox's Settings, where you accept or discard them. Without it, new instructions
+Inbox links to Postbox's Settings, where you read, accept or discard them. The summary only says that
+they were suggested.
+
+Without that key, or with a mailctl older than 0.10.0, new instructions
 Claude saves are not in force until you flag their message ("Cleanup
 instructions", in `Claude`) in a mail app. Claude cannot flag mail in that folder, so a message
 it reads during a cleanup cannot quietly change what every later cleanup does. The summary shows

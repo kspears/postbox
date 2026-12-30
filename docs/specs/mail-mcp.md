@@ -327,7 +327,7 @@ mail". Each tool carries MCP annotations saying whether it only reads.
 | `unsubscribe` | `folder`, `uid` | `unsubscribed`, or `could_not` with the reason. | yes |
 | `create_folder` | `name`, `reason` | The folder's name. | yes |
 | `get_instructions` | none | The instructions in force: `text` (empty when there are none) and `changed`, the time it was saved. When newer text waits for the owner, also `pending`, its save time. The waiting text is not returned: a message may have prompted it, so it never reaches Claude as the server's words; the owner reads it in the summary. A new save replaces it. Claude builds a new save on `text` alone, so waiting text never rides along with a correction the owner accepts. | no |
-| `update_instructions` | `text`, at most 5,000 characters, no web address | `saved`, `in_force: false` and `message`: "Saved, not yet in force. Tell the owner to flag the newest \"Cleanup instructions\" message in the <folder> folder to put it in force." With mailctl's store: "Saved as a suggestion, not in force. The owner has a message in their Inbox with a link to the page in Postbox where they can read and accept it; tell them so." | yes |
+| `update_instructions` | `text`, at most 5,000 characters, no web address | `saved`, `in_force: false` and `message`: "Saved, not yet in force. Tell the owner to flag the newest \"Cleanup instructions\" message in the <folder> folder to put it in force." With mailctl's store: "Saved as a suggestion, not in force. The owner has a message in their Inbox with a link to the page in Postbox where they can read and accept it; tell them so.", or, when that message could not be filed, where in Postbox to look | yes |
 | `activity` | `since`, `until` (default: the last two UTC days; at most 7 days apart, else "Ask for at most 7 days of activity at a time.") | Log entries, newest first, at most 500, and `more` when there were more. | no |
 | `file_summary` | `note`, at most 2,000 characters | `filed` (true or false) and `moved_back`: `folder` and `uid` of each message under "You moved these back", and nothing its sender wrote, since the answer is not wrapped. Claude reads them with `read_conversation`. | yes |
 
@@ -1205,7 +1205,7 @@ never read or touched.
 `update_instructions` leaves a suggestion there and files a notice in the Inbox, and the owner accepts
 it in Postbox (`mailbox-cleanup.md`, "Setting it up"). Nothing the server's tools offer can accept one.
 The first look at a mailbox the store does not know copies what the mailbox holds.
-Without the key they live in the mailbox, as the rest of this section says. A message with subject "Cleanup instructions" carrying
+Without the key, or with a mailctl older than 0.10.0, they live in the mailbox, as the rest of this section says. A message with subject "Cleanup instructions" carrying
 `$MailMCPInstructions`, one plain-text part. `update_instructions` saves a new one, unflagged,
 and moves earlier ones to Trash, except the one in force, so only the newest unflagged one
 waits for the owner. If the owner flags a waiting one in the moment between a save reading

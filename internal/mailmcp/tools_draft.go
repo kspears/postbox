@@ -411,14 +411,14 @@ func (h *Handler) readInstructions(ctx context.Context, s *session) (instruction
 		}); err != nil {
 			return instructionsState{}, err
 		}
-		if old.pending.uid != 0 {
-			if err := h.fileNotice(ctx, s, suggestedNotice(h.cfg.WebmailURL)); err != nil {
-				h.logf(s.caller, s.mailbox, "notice", failure(err)) // it shows in Settings
-			}
-		}
 		// Read again: someone may have saved text of their own meanwhile, which wins.
 		if in, err = h.store.Instructions(ctx, s.mailbox); err != nil {
 			return instructionsState{}, err
+		}
+		if !in.Suggested.IsZero() {
+			if err := h.fileNotice(ctx, s, suggestedNotice(h.cfg.WebmailURL)); err != nil {
+				h.logf(s.caller, s.mailbox, "notice", failure(err)) // it shows in Settings
+			}
 		}
 	}
 	return instructionsState{
@@ -466,7 +466,7 @@ func (h *Handler) getInstructions(ctx context.Context, s *session, _ noArgs) (an
 		out["changed"] = rfc3339(st.inForce.saved)
 	}
 	// Only the time: text no person accepted may have been prompted by a message, so it never reaches
-	// Claude as the server's own words. The owner reads it in the summary.
+	// Claude as the server's own words. The owner reads it in Postbox, or without a store in the summary.
 	if !st.pending.saved.IsZero() {
 		out["pending"] = rfc3339(st.pending.saved)
 	}

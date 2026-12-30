@@ -134,6 +134,7 @@ export const strings = {
     saved: 'Saved. Used from the next run.',
     tooLong: 'Instructions can be at most 5,000 characters.',
     changedMeanwhile: 'Not saved: the instructions or the suggestion changed since you opened this page. The saved text is now:',
+    changedUnread: 'Not saved: the instructions changed since you opened this page, and they could not be read. Save again to see them.',
     nothingSaved: '(nothing saved)',
     on: 'On.',
     off: 'Off.',

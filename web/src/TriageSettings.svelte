@@ -34,6 +34,7 @@
   // a newer version that a later look at the server found.
   let filled = $state('');
   let base = 0;
+  let baseText = ''; // the saved text of that version
   let problem = $state('');
   let done = $state('');
   // The saved text, shown after a save was refused because it changed.
@@ -42,22 +43,28 @@
   let heading = $state<HTMLElement>();
 
   // Takes the server's state. With keepText the box keeps what was typed in it.
-  async function load(keepText = false): Promise<void> {
+  // Reports whether the state was read.
+  async function load(keepText = false): Promise<boolean> {
     const result = await fetchTriage();
     if (!result.ok) {
-      if (reloadIfSignedOut(result.error)) return;
+      if (reloadIfSignedOut(result.error)) return false;
       if (status) problem = t.unavailable; // the box, and what was typed in it, stays
       else if (result.error !== 'not_found') phase = 'unavailable';
-      return;
+      return false;
     }
-    const sameText = status?.text === result.value.text;
     status = result.value;
     if (!keepText || text === filled) {
       // An emptied text is shown as empty: the starter would look as if it were in force.
       text = filled = status.changed ? status.text : t.starterText;
-      base = status.version;
-    } else if (sameText) base = status.version;
+      rebase(status);
+    } else if (status.text === baseText) rebase(status);
     phase = 'ready';
+    return true;
+  }
+
+  function rebase(on: Triage): void {
+    base = on.version;
+    baseText = on.text;
   }
 
   $effect(() => {
@@ -84,10 +91,11 @@
         await load(keepText);
         done = message;
       } else if (result.error === 'changed') {
-        await load(true);
-        // Shown below the box, so the next save may replace it.
-        base = version();
-        conflict = status?.text ?? '';
+        if ((await load(true)) && status) {
+          // Shown below the box, so the next save may replace it.
+          rebase(status);
+          conflict = status.text;
+        } else problem = t.changedUnread;
       } else failed(result.error);
     } finally {
       working = false;
@@ -99,6 +107,11 @@
 
   function save(event: SubmitEvent): void {
     event.preventDefault();
+    if ([...text.trim()].length > 5000) {
+      problem = t.tooLong;
+      done = '';
+      return;
+    }
     void change(() => saveInstructions(text, base), t.saved, false);
   }
 
@@ -157,7 +170,7 @@
 
       <form onsubmit={save}>
         <label for="triage-text">{t.instructions}</label>
-        <textarea id="triage-text" rows="8" bind:value={text}></textarea>
+        <textarea id="triage-text" rows="8" readonly={working} bind:value={text}></textarea>
         <p class="note">
           {#if !status.changed}{t.starter}{:else if status.copied}{t.copied(mediumDate(status.changed))}{:else if status.changedBy}{t.changedBy(status.changedBy, mediumDate(status.changed))}{:else}{t.changedByYou(
               mediumDate(status.changed),
@@ -214,6 +227,7 @@
 
   .note {
     margin: 0.25rem 0 0.5rem;
+    padding: 0;
     font-size: 0.85rem;
     color: var(--text-muted);
   }
