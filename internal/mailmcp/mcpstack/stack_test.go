@@ -128,6 +128,15 @@ func call(t *testing.T, cs *mcp.ClientSession, name string, args map[string]any,
 	}
 }
 
+// owners holds one pool per test and mailbox: each keeps its connection open until the test ends,
+// and the mail server allows a mailbox 10 from one address.
+var owners sync.Map
+
+type ownerKey struct {
+	t       *testing.T
+	mailbox string
+}
+
 // owner signs in to IMAP with the account password, as a second mail app would.
 func owner(t *testing.T, mailbox string) (*pbmail.Pool, pbmail.Account) {
 	t.Helper()
@@ -135,7 +144,13 @@ func owner(t *testing.T, mailbox string) (*pbmail.Pool, pbmail.Account) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return pbmail.NewPool(t.Context(), server, time.Now), pbmail.Account{
+	key := ownerKey{t, mailbox}
+	pool, ok := owners.Load(key)
+	if !ok {
+		pool, _ = owners.LoadOrStore(key, pbmail.NewPool(t.Context(), server, time.Now))
+		t.Cleanup(func() { owners.Delete(key) })
+	}
+	return pool.(*pbmail.Pool), pbmail.Account{
 		ClientIP: netip.MustParseAddr("192.0.2.200"), Name: mailbox, Password: env(t, "SEED_PASSWORD"),
 	}
 }
