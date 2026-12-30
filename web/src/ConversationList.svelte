@@ -104,9 +104,7 @@
   <ul>
     {#each conversations as c (c.id)}
       <li
-        class:unread={c.unread}
-        class:selected={c.id === selected}
-        class:checked={checked.includes(c.id)}
+        class={{ unread: c.unread, selected: c.id === selected, checked: checked.includes(c.id) }}
         draggable="true"
         ondragstart={(e) => dragStart(e, c.id)}
       >

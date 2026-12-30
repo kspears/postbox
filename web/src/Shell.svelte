@@ -1007,7 +1007,7 @@
         onCompose={(mode, m) => compose(mode, m.folder, m.uid)}
       >
         {#if openConversationRow}
-          {@const target = openConversationRow}
+          {const target = $derived(openConversationRow)}
           <ActionBar
             role={currentFolder?.role}
             unread={target.unread}
@@ -1037,7 +1037,7 @@
 
 {#if composing}
   {#key composing}
-    {@const view = composing.view}
+    {const view = $derived(composing.view)}
     <Composer
       bind:this={composer}
       {view}
@@ -1070,7 +1070,7 @@
 {/if}
 
 {#if signingOut}
-  {@const choice = signingOut}
+  {const choice = $derived(signingOut)}
   <Dialog label={strings.account.signOutQuestion} busy={leaving} onClose={() => (signingOut = null)}>
     <h2 class="dialog-title">{strings.account.signOutQuestion}</h2>
     <label class="everywhere">
@@ -1100,7 +1100,7 @@
 {/if}
 
 {#if asking?.kind === 'moveTo'}
-  {@const ids = asking.ids}
+  {const ids = $derived(asking.ids)}
   <Dialog label={strings.actions.moveHeading} onClose={() => (asking = null)}>
     <h2 class="dialog-title">{strings.actions.moveHeading}</h2>
     {@render picker(
@@ -1109,7 +1109,7 @@
     )}
   </Dialog>
 {:else if asking?.kind === 'expunge'}
-  {@const { ids, uids } = asking}
+  {const { ids, uids } = $derived(asking)}
   <Dialog label={strings.actions.deleteForever} onClose={() => (asking = null)}>
     <p>{strings.actions.deleteForever}</p>
     <div class="buttons">
@@ -1118,10 +1118,10 @@
     </div>
   </Dialog>
 {:else if asking?.kind === 'moveFolder'}
-  {@const folder = asking.folder}
+  {const folder = $derived(asking.folder)}
   <Dialog label={strings.folders.moveFolderHeading(folder.label)} onClose={() => (asking = null)}>
     <h2 class="dialog-title">{strings.folders.moveFolderHeading(folder.label)}</h2>
-    {@const under = new Set(descendants(folder))}
+    {const under = $derived(new Set(descendants(folder)))}
     {#if folder.parent}
       <button type="button" class="top-level" onclick={() => reparent(folder, '')}>{strings.folders.topLevel}</button>
     {/if}
@@ -1131,7 +1131,7 @@
     )}
   </Dialog>
 {:else if asking?.kind === 'deleteFolder'}
-  {@const folder = asking.folder}
+  {const folder = $derived(asking.folder)}
   <Dialog label={asking.text} onClose={() => (asking = null)}>
     <p>{asking.text}</p>
     <div class="buttons">

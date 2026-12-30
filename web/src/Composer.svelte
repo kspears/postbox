@@ -559,8 +559,7 @@
 </script>
 
 <section
-  class="composer"
-  class:dragging
+  class={['composer', { dragging }]}
   aria-label={subject || strings.compose.newMessage}
   ondragover={dragover}
   ondragleave={(event) => {
