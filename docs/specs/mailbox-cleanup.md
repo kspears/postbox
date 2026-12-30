@@ -150,7 +150,8 @@ who never open Postbox. Both edit the same text.
 2. **What leaves the server.** Beside the switch, always visible: "Claude, by Anthropic, sorts your
    new mail by these instructions once a day. It is sent each message's sender and subject, your
    instructions, your folder names and what was done with that sender's recent mail, never a message's
-   text."
+   text. Whoever runs your mail server can read and
+   change the instructions."
 3. **The switch.** "Turn on" and "Turn off". In Postbox, turning on needs the password entered in the
    last 10 minutes, as making an app password does, because it gives the server standing access to
    the mailbox. Off does not. The section shows the last run's time, counts and any problem.

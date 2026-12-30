@@ -3,6 +3,7 @@ package mailmcp
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -108,5 +109,14 @@ func TestTellOwner(t *testing.T) {
 	store.in.ChangedBy = account.OwnerPrefix + "a@example.test"
 	if d.tellOwner(t.Context(), m, b, at(12)); b.owed {
 		t.Error("still owed with nothing to tell")
+	}
+}
+
+func TestStoreErrors(t *testing.T) {
+	h := &Handler{}
+	for _, err := range []error{account.ErrTriageOff, fmt.Errorf("%w: http://admin.internal:8081", account.ErrUnavailable)} {
+		if text := h.toolError(&session{}, err); strings.Contains(text, "admin.internal") || strings.Contains(text, "mail server") {
+			t.Errorf("%v: %s", err, text)
+		}
 	}
 }

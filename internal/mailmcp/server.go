@@ -9,6 +9,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/kspears/postbox/internal/account"
 	pbmail "github.com/kspears/postbox/internal/mail"
 )
 
