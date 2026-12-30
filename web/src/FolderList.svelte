@@ -252,9 +252,7 @@
     {#each shown as folder (folder.name)}
       <li
         style:--depth={depths.get(folder.name) ?? 0}
-        class:drop-into={over?.name === folder.name && over.zone === 'into'}
-        class:drop-before={over?.name === folder.name && over.zone === 'before'}
-        class:drop-after={over?.name === folder.name && over.zone === 'after'}
+        class={over?.name === folder.name ? `drop-${over.zone}` : undefined}
         draggable={!folder.role && editing?.kind !== 'rename'}
         ondragstart={(e) => dragStart(e, folder)}
         ondragend={() => {
@@ -270,14 +268,14 @@
             <input
               aria-label={strings.folders.name}
               bind:value={draft}
-              use:focus
+              {@attach focus}
               onkeydown={cancelOnEscape}
               onblur={() => !editError && (editing = null)}
             />
             {#if editError}<p class="error" role="alert">{editError}</p>{/if}
           </form>
         {:else}
-          {@const unread = unreadShown(folder)}
+          {const unread = $derived(unreadShown(folder))}
           <div class="row">
             {#if parents.has(folder.name)}
               <button
@@ -297,8 +295,7 @@
             {#if folder.selectable}
               <button
                 type="button"
-                class="open"
-                class:current={folder.name === current}
+                class={['open', { current: folder.name === current }]}
                 aria-current={folder.name === current ? 'page' : undefined}
                 onclick={() => onOpen(folder.name)}
               >
@@ -361,7 +358,7 @@
         {/if}
         {#if editing?.kind === 'create' && editing.parent === folder.name}
           <form class="child" onsubmit={commit}>
-            <input aria-label={strings.folders.name} bind:value={draft} use:focus onkeydown={cancelOnEscape} />
+            <input aria-label={strings.folders.name} bind:value={draft} {@attach focus} onkeydown={cancelOnEscape} />
             {#if editError}<p class="error" role="alert">{editError}</p>{/if}
           </form>
         {/if}
@@ -371,7 +368,7 @@
 
   {#if editing?.kind === 'create' && editing.parent === ''}
     <form onsubmit={commit}>
-      <input aria-label={strings.folders.name} bind:value={draft} use:focus onkeydown={cancelOnEscape} />
+      <input aria-label={strings.folders.name} bind:value={draft} {@attach focus} onkeydown={cancelOnEscape} />
       {#if editError}<p class="error" role="alert">{editError}</p>{/if}
     </form>
   {:else}

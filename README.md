@@ -40,8 +40,9 @@ mail server. An account password of that form must be changed by an admin.
 ## Deployment
 
 The image is `ghcr.io/kspears/postbox`, for linux/amd64 and linux/arm64, published from each
-version tag once the full check passes. GitHub creates the package private; make it public in
-its package settings for others to pull it. The image runs as an unprivileged user.
+version tag, or run of the `release` workflow, once the full check passes. GitHub creates the
+package private; make it public in its package settings for others to pull it. The image runs
+as an unprivileged user.
 
 ```yaml
 services:
