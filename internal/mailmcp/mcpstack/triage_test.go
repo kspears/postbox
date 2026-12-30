@@ -128,9 +128,16 @@ func TestTriage(t *testing.T) {
 		}
 	}
 
+	// The owner puts the cleared-out receipt back where it was, by hand.
+	old, _ := find(t, box, "Trash", "Old receipt")
+	do(func(c *pbmail.Conn) error { _, err := c.Move("Trash", []imap.UID{old}, "Receipts"); return err })
+
 	// Next: only what went unjudged. The summary itself is never judged.
 	if res := run(keepAll); res != (mailmcp.TriageResult{Kept: 1}) || !slices.Equal(asked, []string{"Triage 6"}) {
 		t.Errorf("second run: %+v, asked %v", res, asked)
+	}
+	if uid, _ := find(t, box, "Receipts", "Old receipt"); uid == 0 {
+		t.Error("a receipt the owner put back was cleared out again")
 	}
 	if run(keepAll); len(asked) != 0 {
 		t.Errorf("third run asked about %v", asked)

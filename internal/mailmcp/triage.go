@@ -71,6 +71,9 @@ type TriageRequest struct {
 type Verdict struct {
 	// Judged is false when there is no usable answer; the message then stays.
 	Judged bool
+	// Unusable says the judge did answer, but not usably for this message, so asking again may well
+	// go the same way. It is false when the judge could not be reached.
+	Unusable bool
 	Choice
 	Unsubscribe bool
 	Reason      string
@@ -133,7 +136,8 @@ const (
 type history map[string][]pastMove
 
 type pastMove struct {
-	at time.Time
+	at        time.Time
+	messageID string
 	Precedent
 }
 
@@ -150,7 +154,7 @@ func address(sender string) string {
 func newHistory(entries []entry, folders []pbmail.Folder) history {
 	h := history{}
 	for _, e := range entries {
-		p := pastMove{at: e.at(), Precedent: Precedent{Subject: subjectOut(e.Subject, false)}}
+		p := pastMove{at: e.at(), messageID: e.MessageID, Precedent: Precedent{Subject: subjectOut(e.Subject, false)}}
 		switch {
 		case e.Action == actMoved && e.State == stateDone && strings.EqualFold(e.FromFolder, "INBOX"):
 			p.Done, p.Reason = choiceFor(folders, e.ToFolder).String(), clip(e.Reason, maxReason)
@@ -167,17 +171,23 @@ func newHistory(entries []entry, folders []pbmail.Folder) history {
 }
 
 // before is what was done with sender's mail before t, newest first: what a run at t would know.
+// The owner's corrections come first, so that a sender's newer mail does not crowd them out, and
+// a move the owner took back is left out: it did not stand.
 func (h history) before(sender string, t time.Time) []Precedent {
-	var out []Precedent
+	var corrected, stood []Precedent
+	back := map[string]bool{}
 	for _, p := range slices.Backward(h[address(sender)]) {
-		if len(out) == maxPrecedents {
-			break
-		}
-		if p.at.Before(t) {
-			out = append(out, p.Precedent)
+		switch {
+		case !p.at.Before(t):
+		case p.Done == movedBackDone:
+			corrected = append(corrected, p.Precedent)
+			back[p.messageID] = true
+		case p.messageID == "" || !back[p.messageID]:
+			stood = append(stood, p.Precedent)
 		}
 	}
-	return out
+	out := append(corrected, stood...)
+	return out[:min(len(out), maxPrecedents)]
 }
 
 // logFrom reads the activity log from from until now, a few days to a command.
@@ -325,7 +335,9 @@ func (h *Handler) Replay(ctx context.Context, mailbox, password string, since ti
 // settleVerdict holds a judge's answer to the server's rules. Anything that does not fit them
 // leaves the message where it is.
 func settleVerdict(v Verdict, m TriageMessage, folders []string) Verdict {
-	keep := func(why string) Verdict { return Verdict{Choice: Choice{Action: Keep}, Reason: why} }
+	keep := func(why string) Verdict {
+		return Verdict{Choice: Choice{Action: Keep}, Reason: why, Unusable: v.Judged || v.Unusable}
+	}
 	if !v.Judged {
 		return keep(cmp.Or(v.Reason, "no answer"))
 	}

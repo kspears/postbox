@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"time"
 
@@ -20,6 +21,10 @@ const (
 	// passwordSettles is how long the mail server may take to know a password just made.
 	passwordSettles = 2 * time.Second
 )
+
+// triageRetries are the waits before a run is made again that failed before it did anything. After
+// the last, the failure is reported as the day's run.
+var triageRetries = []time.Duration{time.Minute, 5 * time.Minute, 15 * time.Minute, 30 * time.Minute, time.Hour, time.Hour}
 
 // Daily makes the daily runs of every mailbox whose triage an admin switched on, one at a time.
 // mailctl keeps the switch, when each mailbox last ran and what it reported; Daily keeps only what
@@ -45,7 +50,10 @@ type TriageAPI interface {
 type dailyBox struct {
 	password string
 	ran      time.Time
-	unsent   *account.TriageReport
+	// failed counts the tries of the current run that did nothing, and retry is when the next is.
+	failed int
+	retry  time.Time
+	unsent *account.TriageReport
 }
 
 // TimeOfDay is a time each day in a time zone.
@@ -117,7 +125,7 @@ func (d *Daily) tick(ctx context.Context) {
 		if b.unsent != nil {
 			d.report(ctx, b)
 		}
-		if ctx.Err() == nil && d.due(m, b, d.Handler.now()) {
+		if now := d.Handler.now(); ctx.Err() == nil && !now.Before(b.retry) && d.due(m, b, now) {
 			d.run(ctx, m, b)
 		}
 	}
@@ -133,7 +141,7 @@ func (d *Daily) due(m account.TriageMailbox, b *dailyBox, now time.Time) bool {
 }
 
 func (d *Daily) run(ctx context.Context, m account.TriageMailbox, b *dailyBox) {
-	b.ran = d.Handler.now()
+	start := d.Handler.now()
 	limited, cancel := context.WithTimeout(ctx, triageTimeout)
 	defer cancel()
 	res, err := d.triage(limited, m, b)
@@ -147,6 +155,14 @@ func (d *Daily) run(ctx context.Context, m account.TriageMailbox, b *dailyBox) {
 	if err != nil {
 		outcome = err.Error()
 	}
+	if err != nil && res.Moved+res.Kept+res.Unsubscribed == 0 && b.failed < len(triageRetries) &&
+		(res.Problem == ProblemMail || res.Problem == ProblemInternal) {
+		b.retry = d.Handler.now().Add(triageRetries[b.failed])
+		b.failed++
+		log.Printf("mailbox=%s triage: nothing done, trying again at %s: %s", m.Address, rfc3339(b.retry), plainLine(outcome))
+		return
+	}
+	b.ran, b.failed, b.retry = start, 0, time.Time{}
 	log.Printf("mailbox=%s triage: moved=%d kept=%d unsubscribed=%d unjudged=%d problem=%q: %s",
 		m.Address, res.Moved, res.Kept, res.Unsubscribed, res.Unjudged, res.Problem, plainLine(outcome))
 	b.unsent = &account.TriageReport{Address: m.Address, Time: b.ran, Moved: res.Moved, Kept: res.Kept, Problem: res.Problem}
@@ -162,15 +178,33 @@ func (d *Daily) triage(ctx context.Context, m account.TriageMailbox, b *dailyBox
 			res.Problem, err = ProblemInternal, errors.New("panic")
 		}
 	}()
+	// Judging can take minutes, in which an admin may have switched triage off. Revoking the
+	// password does not end a connection already open.
+	ctx, stop := context.WithCancelCause(ctx)
+	defer stop(nil)
+	judge := func(limited context.Context, req TriageRequest) []Verdict {
+		verdicts := d.Judge(limited, req)
+		if list, err := d.API.List(ctx); err == nil && !slices.ContainsFunc(list, func(o account.TriageMailbox) bool { return o.Address == m.Address }) {
+			stop(account.ErrTriageOff)
+		}
+		return verdicts
+	}
 	for fresh := false; ; fresh = true {
 		if b.password == "" || fresh {
 			if b.password, err = d.API.Password(ctx, m.Address); err != nil {
-				return TriageResult{Problem: ProblemRefused}, err
+				b.password = ""
+				if errors.Is(err, account.ErrTooManyIssued) {
+					return TriageResult{Problem: ProblemPasswords}, err
+				}
+				return TriageResult{Problem: ProblemInternal}, err
 			}
 			fresh = true
 			time.Sleep(d.settle)
 		}
-		res, err = d.Handler.Triage(ctx, m.Address, b.password, m.Since, d.Judge)
+		res, err = d.Handler.Triage(ctx, m.Address, b.password, m.Since, judge)
+		if errors.Is(context.Cause(ctx), account.ErrTriageOff) {
+			return res, account.ErrTriageOff
+		}
 		if fresh || !errors.Is(err, pbmail.ErrRefused) {
 			return res, err
 		}

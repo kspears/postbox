@@ -4,10 +4,13 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 	"unicode/utf8"
+
+	"github.com/emersion/go-imap/v2"
 
 	"github.com/kspears/postbox/internal/account"
 	"github.com/kspears/postbox/internal/clock"
@@ -81,8 +84,8 @@ func (f *fakeAPI) Report(_ context.Context, r account.TriageReport) error {
 	return nil
 }
 
-// A mail server that does not answer is reported once for the day, the report is sent again until
-// it is taken, and the password is kept for the next run.
+// A run that could do nothing is tried again, and reported once for the day after the last try. The
+// report is sent again until it is taken, and the password is kept for the next run.
 func TestDailyReports(t *testing.T) {
 	server, err := pbmail.NewServer("127.0.0.1:1", "")
 	if err != nil {
@@ -93,8 +96,23 @@ func TestDailyReports(t *testing.T) {
 	api := &fakeAPI{list: []account.TriageMailbox{{Address: "a@example.test", Since: clk.Now().AddDate(0, 0, -3)}}, reportErr: errors.New("down")}
 	at, _ := ParseTimeOfDay("00:00 UTC")
 	d := &Daily{Handler: h, API: api, At: at}
+	for range triageRetries {
+		d.tick(t.Context())
+		b := d.boxes["a@example.test"]
+		if b.unsent != nil || !b.ran.IsZero() || !b.retry.After(clk.Now()) {
+			t.Fatalf("after a failed try: %+v", b)
+		}
+		failed := b.failed
+		if d.tick(t.Context()); b.failed != failed {
+			t.Fatal("tried again before its time")
+		}
+		b.retry = clk.Now()
+	}
 	d.tick(t.Context())
 	d.tick(t.Context())
+	if d.boxes["a@example.test"].unsent == nil {
+		t.Fatal("no report waits after the last try")
+	}
 	if len(api.reports) != 0 || api.passwords != 1 {
 		t.Fatalf("reports %+v, passwords %d", api.reports, api.passwords)
 	}
@@ -121,10 +139,55 @@ func TestExpiries(t *testing.T) {
 		"- Move mail older than 3 days from INBOX to Trash.",
 		"- In Receipts, move messages older than 30 days to Archive.",
 	}, "\n")
-	got := expiries(text, []string{"Statements", "Old News", "Kids/School", "Receipts"})
+	folders := []string{"Statements", "Old News", "Kids/School", "Receipts"}
+	got, skipped := expiries(text, folders)
 	want := []expiry{{"Old News", 7}, {"Kids/School", 90}, {"Statements", 30}}
-	if !slices.Equal(got, want) {
+	if !slices.Equal(got, want) || skipped != 2 {
+		t.Errorf("%+v, %d skipped", got, skipped)
+	}
+
+	line := "- In the Receipts folder, move messages older than 30 days to Trash"
+	for rest, want := range map[string]bool{
+		"": true, ".": true, ". This is the one exception to working in the Inbox only. Never move flagged messages there.": true,
+		", except tax receipts.": false, " only when I ask.": false, " unless it has an attachment": false,
+		". Keep tax receipts.": false, ". Never move flagged or unread ones.": false, ". Not the ones from the bank": false,
+	} {
+		got, skipped := expiries(line+rest+"\n- Another line, except this.", folders)
+		if len(got) == 1 != want || skipped == 0 != want {
+			t.Errorf("%q: %+v, %d skipped", rest, got, skipped)
+		}
+	}
+}
+
+// The owner's corrections come first, and a move they took back does not count as done.
+func TestHistoryCorrections(t *testing.T) {
+	at := func(day int) string { return rfc3339(time.Date(2026, 12, day, 14, 0, 0, 0, time.UTC)) }
+	entries := []entry{
+		{Time: at(1), Action: actMoved, State: stateDone, FromFolder: "INBOX", ToFolder: "Trash", Sender: "a@x.example", Subject: "1", MessageID: "<1>"},
+		{Time: at(2), Action: actMovedBack, FromFolder: "INBOX", Sender: "a@x.example", Subject: "1", MessageID: "<1>"},
+	}
+	for d := 3; d < 10; d++ {
+		id := strconv.Itoa(d)
+		entries = append(entries, entry{Time: at(d), Action: actMoved, State: stateDone, FromFolder: "INBOX", ToFolder: "Trash", Sender: "a@x.example", Subject: id, MessageID: "<" + id + ">"})
+	}
+	h := newHistory(entries, []pbmail.Folder{{Name: "Trash", Role: pbmail.RoleTrash}})
+	got := h.before("A <a@x.example>", time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC))
+	if len(got) != maxPrecedents || got[0].Done != movedBackDone || got[1].Subject != "9" {
 		t.Errorf("%+v", got)
+	}
+	early := h.before("a@x.example", time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC))
+	if len(early) != 1 || early[0].Done != "trash" {
+		t.Errorf("before the correction: %+v", early)
+	}
+}
+
+func TestProblem(t *testing.T) {
+	full := errors.Join(userError(msgNoLog), &imap.Error{Code: imap.ResponseCodeOverQuota})
+	if problem(full) != ProblemFull || !stops(full) {
+		t.Errorf("a full mailbox: %q, stops %v", problem(full), stops(full))
+	}
+	if stops(userError(msgStays)) {
+		t.Error("a refusal stops the run")
 	}
 }
 
@@ -134,12 +197,12 @@ func TestTriageNote(t *testing.T) {
 		{msg: TriageMessage{Sender: "Shop <news@shop.example>", Subject: "Go to evil.com/login"}},
 		{msg: TriageMessage{Sender: "evil.com <x@example.org>", Subject: "Hi"}},
 	}
-	got := triageNote(TriageResult{Moved: 2, Kept: 3}, left)
+	got := triageNote(TriageResult{Moved: 2, Kept: 3}, left, 0)
 	want := "Daily triage: 2 moved, 3 new left in the Inbox.\n- Ann <ann@example.org>: Lunch Moved to Trash\n- Shop <news@shop.example>\n- a sender whose name is a web address"
 	if got != want {
 		t.Errorf("%q", got)
 	}
-	long := triageNote(TriageResult{Unjudged: 4, Problem: ProblemLimit}, slices.Repeat(left[:1], 300))
+	long := triageNote(TriageResult{Unjudged: 4, Problem: ProblemLimit}, slices.Repeat(left[:1], 300), 1)
 	if n := utf8.RuneCountInString(long); n > maxNote || hasLink(long) || !strings.Contains(long, " more") {
 		t.Errorf("%d characters: %q", n, long)
 	}

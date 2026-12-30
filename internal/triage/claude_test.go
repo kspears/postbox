@@ -2,6 +2,7 @@ package triage
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -73,7 +74,7 @@ func TestJudge(t *testing.T) {
 	}
 }
 
-// One bad answer leaves its own batch unjudged and no other.
+// A message that spoils every batch it is in is found, and the mail beside it is judged.
 func TestJudgeBatches(t *testing.T) {
 	for name, bad := range map[string][2]string{
 		"cut short": {"max_tokens", `{"answers":[`},
@@ -81,24 +82,54 @@ func TestJudgeBatches(t *testing.T) {
 		"not JSON":  {"end_turn", "I would rather not."},
 	} {
 		t.Run(name, func(t *testing.T) {
-			c, bodies := fake(t, func(call int) (string, string) {
-				if call == 1 {
+			var c *Claude
+			var bodies *[]string
+			c, bodies = fake(t, func(call int) (string, string) {
+				body := (*bodies)[call-1]
+				if strings.Contains(body, "poison") {
 					return bad[0], bad[1]
 				}
-				return "end_turn", `{"answers":[{"n":1,"action":"trash","folder":"","unsubscribe":false,"reason":"ad"}]}`
+				var answers []string
+				for n := range strings.Count(body, `\"n\":`) {
+					answers = append(answers, fmt.Sprintf(`{"n":%d,"action":"trash","folder":"","unsubscribe":false,"reason":"ad"}`, n+1))
+				}
+				return "end_turn", `{"answers":[` + strings.Join(answers, ",") + `]}`
 			})
-			got := c.Judge(t.Context(), mailmcp.TriageRequest{Messages: make([]mailmcp.TriageMessage, batchSize+1)})
-			if len(got) != batchSize+1 || len(*bodies) != 2 {
-				t.Fatalf("%d verdicts in %d requests", len(got), len(*bodies))
+			msgs := make([]mailmcp.TriageMessage, 2*batchSize)
+			msgs[7].Subject = "poison"
+			got := c.Judge(t.Context(), mailmcp.TriageRequest{Messages: msgs})
+			if len(got) != len(msgs) {
+				t.Fatalf("%d verdicts", len(got))
 			}
-			for i, v := range got[:batchSize] {
-				if v.Judged || v.Reason == "" {
-					t.Fatalf("message %d of the bad batch: %+v", i, v)
+			for i, v := range got {
+				if v.Judged != (i != 7) || v.Unusable != (i == 7) {
+					t.Errorf("message %d: %+v", i, v)
 				}
 			}
-			if !got[batchSize].Judged {
-				t.Errorf("the good batch was not judged: %+v", got[batchSize])
+			if len(*bodies) > 12 {
+				t.Errorf("%d requests", len(*bodies))
 			}
 		})
+	}
+}
+
+// When Claude cannot be reached, or answers nothing usable at all, the requests stay few.
+func TestJudgeFailsWhole(t *testing.T) {
+	c, bodies := fake(t, func(int) (string, string) { return "refusal", "" })
+	for i, v := range c.Judge(t.Context(), mailmcp.TriageRequest{Messages: make([]mailmcp.TriageMessage, 8*batchSize)}) {
+		if v.Judged || v.Reason == "" {
+			t.Fatalf("message %d: %+v", i, v)
+		}
+	}
+	if want := 8 + 2*maxSplits; len(*bodies) != want {
+		t.Errorf("%d requests, want %d", len(*bodies), want)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusInternalServerError) }))
+	defer srv.Close()
+	c = New("test-key", DefaultModel, option.WithBaseURL(srv.URL), option.WithMaxRetries(0))
+	for i, v := range c.Judge(t.Context(), mailmcp.TriageRequest{Messages: make([]mailmcp.TriageMessage, 2)}) {
+		if v.Judged || v.Unusable {
+			t.Errorf("message %d, with Claude down: %+v", i, v)
+		}
 	}
 }

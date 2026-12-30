@@ -54,7 +54,7 @@ func (h *Handler) logged(ctx context.Context, s *session, body func(context.Cont
 		return moveErr
 	})
 	if moveErr != nil {
-		return nil, userError(msgNoOldLog)
+		return nil, errors.Join(userError(msgNoOldLog), moveErr)
 	}
 	if err != nil {
 		return nil, err
@@ -202,7 +202,7 @@ func (h *Handler) doMove(ctx context.Context, s *session, in moveArgs, reasons m
 			}
 		}
 		if err := h.appendLog(c, s, slices.Concat(pending, back)); err != nil {
-			return userError(msgNoLog)
+			return errors.Join(userError(msgNoLog), err)
 		}
 		if len(backUIDs) > 0 {
 			// Should this fail, the next move or summary finds the message again.
@@ -236,6 +236,9 @@ func (h *Handler) doMove(ctx context.Context, s *session, in moveArgs, reasons m
 			tagged := c.SetFlag(dest, []imap.UID{e.ToUID}, kwMoved, true) == nil
 			if fromJunk { // so unsubscribe refuses it wherever it goes
 				tagged = c.SetFlag(dest, []imap.UID{e.ToUID}, kwFromJunk, true) == nil && tagged
+			}
+			if reasons != nil && !strings.EqualFold(in.Folder, "INBOX") {
+				tagged = c.SetFlag(dest, []imap.UID{e.ToUID}, kwExpired, true) == nil && tagged
 			}
 			e.Tagged = &tagged
 			return nil

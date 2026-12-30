@@ -85,11 +85,16 @@ triage runs inside that process. Its password comes from mailctl, as cleanup's d
 
 What was left is marked with a keyword, `$TriageLeft` or, when it was unread, `$TriageLeftUnread`. A
 message with no usable answer, or past the day's limits, gets neither, and the next run tries it
-again. Mail already left is not judged again when the instructions change.
+again; one Claude answers unusably for on its own is marked as left once it is 3 days old. A batch
+with an unusable answer is asked about again in halves, so one message cannot hold up the rest. Mail already left is not judged again when the instructions change.
 
 Unsubscribing is on from the start: the message must offer one-click unsubscribe and pass
 `postbox-mcp`'s checks. A sender unsubscribed from in the last 30 days is not asked again, since mail
 can go on for some days after.
+
+A run that fails before it did anything is tried again 6 times over about 3 hours, then reported. A
+run stops between batches of 10 when the server shuts down, and before its first move when triage
+was switched off while Claude was judging.
 
 ### The switch and the account API
 
@@ -112,7 +117,7 @@ listener:
   in every mailbox whose triage is on, and cannot send.
 - The app password is named "Daily triage", can delete and cannot send. `postbox-mcp` holds it in memory
   only. Revoking it in any way switches triage off, and switching triage off revokes it.
-- `problem` is empty or one of `no_instructions`, `sign_in_refused`, `mail_unavailable`,
+- `problem` is empty or one of `no_instructions`, `sign_in_refused`, `password_limit`, `mail_unavailable`,
   `claude_unavailable`, `daily_limit`, `mailbox_full` and `internal`, so a report can carry nothing from
   a message.
 - Without `POSTBOX_ACCOUNT_API_URL`, `postbox-mcp` makes no daily runs.
@@ -149,10 +154,11 @@ list prices, so about $0.90 a month for both. `claude-haiku-5-5` would be about 
 - An instruction to clear old mail out of a folder is not Claude's to carry out, since triage shows
   it the Inbox only. The server reads two forms of line itself: `Move mail older than 30 days from
   <folder> to Trash` and `In the <folder> folder, move messages older than 30 days to Trash`. It moves
-  the oldest 50 a run and skips flagged and answered mail and what the owner put back. A line in any
-  other form is not carried out.
-- Messages the owner moved back in the last 30 days are shown to Claude as examples, by sender and
-  subject. The instructions change only when the owner changes them.
+  the oldest 50 a run and skips flagged and answered mail and what the owner put back. A line that
+  adds a condition, such as "except tax receipts", is not carried out, and the summary says so;
+  "never flagged ones" is no condition, since the server keeps to that anyway.
+- Messages the owner moved back in the last 30 days are shown to Claude as examples with that sender's
+  new mail, before what was done with the sender's other mail. The instructions change only when the owner changes them.
 
 ### The replay
 

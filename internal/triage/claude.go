@@ -5,6 +5,7 @@ package triage
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -22,8 +23,11 @@ import (
 const DefaultModel = "claude-sonnet-5-6"
 
 const (
-	// batchSize is how many messages one request holds. One bad answer costs its batch only.
+	// batchSize is how many messages one request holds.
 	batchSize = 25
+	// maxSplits is how many times one call of Judge halves a batch that got no usable answer. Two
+	// or three messages that spoil every batch they are in are found within it.
+	maxSplits = 15
 	// maxTokens leaves room for thinking, which counts toward it, and 25 short answers.
 	maxTokens      = 16000
 	requestTimeout = 2 * time.Minute
@@ -115,18 +119,35 @@ func schema(folders []string) map[string]any {
 	}
 }
 
-// Judge is a mailmcp.Judge. A request that fails leaves its messages unjudged, with the cause.
+// unusable is an answer that came but cannot be used, such as a refusal.
+type unusable struct{ error }
+
+// Judge is a mailmcp.Judge. A request that fails leaves its messages unjudged, with the cause. A
+// batch whose answer cannot be used is asked about again in halves, so that one message Claude will
+// not answer for does not hold up the mail beside it.
 func (c *Claude) Judge(ctx context.Context, req mailmcp.TriageRequest) []mailmcp.Verdict {
+	splits := maxSplits
+	var judge func(batch []mailmcp.TriageMessage) []mailmcp.Verdict
+	judge = func(batch []mailmcp.TriageMessage) []mailmcp.Verdict {
+		verdicts, err := c.ask(ctx, req, batch)
+		if err == nil {
+			return verdicts
+		}
+		_, bad := errors.AsType[unusable](err)
+		if half := len(batch) / 2; bad && half > 0 && splits > 0 && ctx.Err() == nil {
+			splits--
+			return append(judge(batch[:half]), judge(batch[half:])...)
+		}
+		verdicts = make([]mailmcp.Verdict, len(batch))
+		for i := range verdicts {
+			// Only alone is a message known to be the cause.
+			verdicts[i] = mailmcp.Verdict{Unusable: bad && len(batch) == 1, Reason: "Claude gave no usable answer: " + err.Error()}
+		}
+		return verdicts
+	}
 	out := make([]mailmcp.Verdict, 0, len(req.Messages))
 	for batch := range slices.Chunk(req.Messages, batchSize) {
-		verdicts, err := c.ask(ctx, req, batch)
-		if err != nil {
-			verdicts = make([]mailmcp.Verdict, len(batch))
-			for i := range verdicts {
-				verdicts[i].Reason = "Claude gave no usable answer: " + err.Error()
-			}
-		}
-		out = append(out, verdicts...)
+		out = append(out, judge(batch)...)
 	}
 	return out
 }
@@ -159,7 +180,7 @@ func (c *Claude) ask(ctx context.Context, req mailmcp.TriageRequest, batch []mai
 	c.Input += res.Usage.InputTokens
 	c.Output += res.Usage.OutputTokens
 	if res.StopReason != anthropic.StopReasonEndTurn {
-		return nil, fmt.Errorf("it stopped early (%s)", res.StopReason)
+		return nil, unusable{fmt.Errorf("it stopped early (%s)", res.StopReason)}
 	}
 	var text strings.Builder
 	for _, block := range res.Content {
@@ -177,19 +198,19 @@ func parse(text string, n int) ([]mailmcp.Verdict, error) {
 		Answers []answer `json:"answers"`
 	}
 	if err := json.Unmarshal([]byte(text), &got); err != nil {
-		return nil, fmt.Errorf("its answer was not the JSON asked for: %w", err)
+		return nil, unusable{fmt.Errorf("its answer was not the JSON asked for: %w", err)}
 	}
 	out := make([]mailmcp.Verdict, n)
 	seen := make([]bool, n)
 	for i := range out {
-		out[i].Reason = "Claude did not answer for this message"
+		out[i] = mailmcp.Verdict{Unusable: true, Reason: "Claude did not answer for this message"}
 	}
 	for _, a := range got.Answers {
 		if a.N < 1 || a.N > n {
 			continue
 		}
 		if seen[a.N-1] {
-			out[a.N-1] = mailmcp.Verdict{Reason: "Claude answered twice for this message"}
+			out[a.N-1] = mailmcp.Verdict{Unusable: true, Reason: "Claude answered twice for this message"}
 			continue
 		}
 		seen[a.N-1] = true
