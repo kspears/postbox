@@ -48,13 +48,17 @@ func (c *Conn) WithFlag(folder string, flag imap.Flag, since, until time.Time) (
 	return data.AllUIDs(), nil
 }
 
-// Since returns the UIDs in folder not marked deleted that arrived after since, and some that
-// arrived up to two days before: the mail server searches by whole days in its own time zone.
-func (c *Conn) Since(folder string, since time.Time) ([]imap.UID, error) {
+// Find returns the UIDs in folder that match criteria, leaving out messages marked \Deleted: a
+// mail app that copies and expunges has moved those already. The mail server compares dates by whole
+// days in its own time zone, so a caller that needs an exact time leaves a day either side and
+// checks Dated.
+func (c *Conn) Find(folder string, criteria *imap.SearchCriteria) ([]imap.UID, error) {
 	if _, err := c.Client.Select(folder, nil).Wait(); err != nil {
 		return nil, err
 	}
-	data, err := c.Client.UIDSearch(&imap.SearchCriteria{Since: since.AddDate(0, 0, -1), NotFlag: []imap.Flag{imap.FlagDeleted}}, nil).Wait()
+	live := *criteria
+	live.NotFlag = append(slices.Clone(criteria.NotFlag), imap.FlagDeleted)
+	data, err := c.Client.UIDSearch(&live, nil).Wait()
 	if err != nil {
 		return nil, err
 	}

@@ -3,6 +3,7 @@
 package mailmcp
 
 import (
+	"cmp"
 	"fmt"
 	"net"
 	"net/netip"
@@ -27,6 +28,14 @@ type Config struct {
 	// OwnName is the mail server's public host name. Unsubscribe requests never go to an
 	// address it resolves to. Empty means none is known.
 	OwnName string
+	// AccountAPIURL is mailctl's account API, which says whose daily triage is on. Empty leaves
+	// triage out, and the settings below unset.
+	AccountAPIURL string
+	TriageKey     string
+	AnthropicKey  string
+	// TriageModel is the model asked, or empty for the default.
+	TriageModel string
+	TriageAt    TimeOfDay
 }
 
 // Defaults for the optional settings.
@@ -34,6 +43,7 @@ const (
 	DefaultListen     = ":8080"
 	DefaultDailyLimit = 200
 	DefaultFolder     = "Claude"
+	DefaultTriageTime = "14:00 UTC"
 )
 
 // specialNames are folder names the server's folder may not take: the Inbox and the usual names
@@ -82,6 +92,20 @@ func FromEnv(getenv func(string) string) (Config, error) {
 	}
 	if c.OwnName != "" && strings.ContainsAny(c.OwnName, "/: ") {
 		return Config{}, fmt.Errorf("POSTBOX_MCP_OWN_NAME must be a host name, such as mail.example.com, got %q", c.OwnName)
+	}
+	if v := getenv("POSTBOX_ACCOUNT_API_URL"); v != "" {
+		if c.AccountAPIURL, err = config.AccountAPIURL(v); err != nil {
+			return Config{}, err
+		}
+		for name, into := range map[string]*string{"POSTBOX_TRIAGE_API_KEY": &c.TriageKey, "POSTBOX_ANTHROPIC_API_KEY": &c.AnthropicKey} {
+			if *into = strings.TrimSpace(getenv(name)); *into == "" {
+				return Config{}, fmt.Errorf("POSTBOX_ACCOUNT_API_URL is set but %s is not; daily triage needs it", name)
+			}
+		}
+		c.TriageModel = getenv("POSTBOX_TRIAGE_MODEL")
+		if c.TriageAt, err = ParseTimeOfDay(cmp.Or(getenv("POSTBOX_TRIAGE_TIME"), DefaultTriageTime)); err != nil {
+			return Config{}, fmt.Errorf("POSTBOX_TRIAGE_TIME: %w", err)
+		}
 	}
 	return c, nil
 }

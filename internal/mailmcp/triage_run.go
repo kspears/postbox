@@ -1,0 +1,450 @@
+package mailmcp
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"log"
+	"maps"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/emersion/go-imap/v2"
+
+	pbmail "github.com/kspears/postbox/internal/mail"
+)
+
+// Triage marks what it left in the Inbox, so that each message is judged once. One judged unread
+// is judged once more when it has been read, because an instruction can turn on that.
+const (
+	kwTriaged       imap.Flag = "$TriageLeft"
+	kwTriagedUnread imap.Flag = "$TriageLeftUnread"
+)
+
+const (
+	// maxTriage is how many messages one run judges, oldest first; the rest wait for the next.
+	maxTriage = 200
+	// triageBefore is how far before triage was switched on its first run reaches.
+	triageBefore = 24 * time.Hour
+	noReason     = "no reason given"
+)
+
+// The problems a run reports (mailstack's store.TriageProblems).
+const (
+	ProblemNoInstructions = "no_instructions"
+	ProblemRefused        = "sign_in_refused"
+	ProblemMail           = "mail_unavailable"
+	ProblemClaude         = "claude_unavailable"
+	ProblemLimit          = "daily_limit"
+	ProblemFull           = "mailbox_full"
+	ProblemInternal       = "internal"
+)
+
+// TriageResult is how a run went.
+type TriageResult struct {
+	Moved, Kept, Unsubscribed int
+	// Unjudged counts messages Claude gave no usable answer for. The next run tries them again.
+	Unjudged int
+	Problem  string
+}
+
+// Triage makes one daily run: it judges the Inbox's new mail that arrived since a day before
+// since, does what the judge chose, and files the summary (docs/specs/mailbox-cleanup.md,
+// "Triage"). Everything that changes mail goes through the tools' own code, so their limits, log
+// and undo hold. The error says why the run stopped early; the result covers what was done.
+func (h *Handler) Triage(ctx context.Context, mailbox, password string, since time.Time, judge Judge) (TriageResult, error) {
+	s := &session{mailbox: mailbox, password: password}
+	var out TriageResult
+	err := h.triage(ctx, s, since, judge, &out)
+	if err != nil {
+		out.Problem = problem(err)
+	}
+	return out, err
+}
+
+func problem(err error) string {
+	var status *imap.Error
+	switch {
+	case errors.Is(err, pbmail.ErrRefused):
+		return ProblemRefused
+	case errors.As(err, &status) && status.Code == imap.ResponseCodeOverQuota:
+		return ProblemFull
+	case errors.Is(err, pbmail.ErrUnreachable), errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
+		return ProblemMail
+	}
+	return ProblemInternal
+}
+
+// decision is what a run will do with one message.
+type decision struct {
+	uid imap.UID
+	msg TriageMessage
+	Verdict
+}
+
+func (h *Handler) triage(ctx context.Context, s *session, since time.Time, judge Judge, out *TriageResult) error {
+	st, err := h.readInstructions(ctx, s)
+	if err != nil {
+		return err
+	}
+	if st.inForce.text == "" {
+		out.Problem = ProblemNoInstructions
+		return nil
+	}
+	var folders []pbmail.Folder
+	var today dayCount
+	err = h.pool.Do(ctx, s.account(), func(c *pbmail.Conn) error {
+		h.prepare(c, s)
+		var err error
+		if folders, _, err = c.FolderTree(); err != nil {
+			return err
+		}
+		now := h.now()
+		entries, err := h.readLog(c, dayStart(now), dayStart(now).AddDate(0, 0, 1))
+		today = countDay(entries, roleFolder(folders, pbmail.RoleJunk))
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	offered := h.fileable(folders)
+
+	items, err := h.newMail(ctx, s, since.Add(-triageBefore))
+	if err != nil {
+		return err
+	}
+	entries, err := h.logFrom(ctx, s, h.now().AddDate(0, 0, -precedentDays))
+	if err != nil {
+		return err
+	}
+	past := newHistory(entries, folders)
+	unsubscribed := map[string]bool{}
+	for _, e := range entries {
+		if e.Action == actUnsubscribed {
+			unsubscribed[address(e.Sender)] = true
+		}
+	}
+
+	var decisions []decision
+	if len(items) > 0 {
+		known, err := h.writtenTo(ctx, s)
+		if err != nil {
+			return err
+		}
+		req := TriageRequest{Instructions: st.inForce.text, Folders: offered}
+		for _, it := range items {
+			it.msg.WrittenTo, it.msg.Earlier = known[address(it.msg.Sender)], past.before(it.msg.Sender, h.now().Add(time.Second))
+			decisions = append(decisions, decision{uid: it.uid, msg: it.msg})
+			req.Messages = append(req.Messages, it.msg)
+		}
+		verdicts := judge(ctx, req)
+		if len(verdicts) != len(decisions) {
+			return errors.New("the judge did not answer every message")
+		}
+		judged := decisions[:0]
+		for i, d := range decisions {
+			if !verdicts[i].Judged {
+				out.Unjudged++
+				continue
+			}
+			d.Verdict = settleVerdict(verdicts[i], d.msg, offered)
+			// A sender may go on mailing for some days after an unsubscribe.
+			if a := address(d.msg.Sender); d.Unsubscribe {
+				d.Unsubscribe, unsubscribed[a] = !unsubscribed[a], true
+			}
+			judged = append(judged, d)
+		}
+		decisions = judged
+		if out.Unjudged > 0 {
+			out.Problem = ProblemClaude
+		}
+	}
+
+	left, err := h.carryOut(ctx, s, decisions, today, out)
+	if err == nil {
+		err = h.expire(ctx, s, expiries(st.inForce.text, offered), out)
+	}
+	// What was done is summed up even when the run stopped part way.
+	if _, serr := h.fileSummary(ctx, s, summaryArgs{Note: triageNote(*out, left)}); err == nil {
+		err = serr
+	}
+	return err
+}
+
+type newItem struct {
+	uid imap.UID
+	msg TriageMessage
+}
+
+// newMail reads what a judge is shown of the Inbox's mail that arrived since since and has not
+// been judged as it is now, oldest first. Flagged and answered mail, mail the owner moved back and
+// the server's own is left out.
+func (h *Handler) newMail(ctx context.Context, s *session, since time.Time) ([]newItem, error) {
+	var uids []imap.UID
+	err := h.pool.Do(ctx, s.account(), func(c *pbmail.Conn) error {
+		stays := []imap.Flag{imap.FlagFlagged, imap.FlagAnswered, kwKept, kwMoved, kwSummary, kwTriaged}
+		unjudged, err := c.Find("INBOX", &imap.SearchCriteria{Since: since.AddDate(0, 0, -1), NotFlag: append(slices.Clone(stays), kwTriagedUnread)})
+		if err != nil {
+			return err
+		}
+		read, err := c.Find("INBOX", &imap.SearchCriteria{Since: since.AddDate(0, 0, -1), Flag: []imap.Flag{kwTriagedUnread, imap.FlagSeen}, NotFlag: stays})
+		if err != nil {
+			return err
+		}
+		dates, err := c.Dated("INBOX", append(unjudged, read...))
+		for uid, d := range dates {
+			if !d.Before(since) {
+				uids = append(uids, uid)
+			}
+		}
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	slices.Sort(uids)
+	uids = uids[:min(len(uids), maxTriage)]
+	var out []newItem
+	for part := range slices.Chunk(uids, maxUIDs) {
+		err := h.pool.Do(ctx, s.account(), func(c *pbmail.Conn) error {
+			items, err := h.replayItems(c, "INBOX", part)
+			for _, uid := range part {
+				if it, ok := items[uid]; ok && !it.guarded {
+					out = append(out, newItem{uid, it.msg})
+				}
+			}
+			return err
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+// carryOut unsubscribes, moves and marks as decided, as far as today's limits reach, and returns
+// the decisions that left mail in the Inbox. What the limits stop is not marked, so the next run
+// judges it again.
+func (h *Handler) carryOut(ctx context.Context, s *session, decisions []decision, today dayCount, out *TriageResult) ([]decision, error) {
+	var left []decision
+	moves := map[Choice][]decision{}
+	for _, d := range decisions {
+		if d.Action == Keep {
+			left = append(left, d)
+			continue
+		}
+		junk := 0
+		if d.Action == Junk {
+			junk = 1
+		}
+		if today.check(h.cfg.DailyLimit, 1, junk, 0) != nil {
+			out.Problem = ProblemLimit
+			continue
+		}
+		today.actions++
+		today.junk += junk
+		if d.Unsubscribe && today.check(h.cfg.DailyLimit, 1, 0, 0) == nil {
+			today.actions++
+		} else {
+			d.Unsubscribe = false
+		}
+		moves[d.Choice] = append(moves[d.Choice], d)
+	}
+	// Marked first: should the run stop later, what was judged is not judged again.
+	if err := h.markLeft(ctx, s, left); err != nil {
+		return left, err
+	}
+	out.Kept += len(left)
+	for _, choice := range slices.SortedFunc(maps.Keys(moves), func(a, b Choice) int { return cmp.Compare(a.String(), b.String()) }) {
+		to := cmp.Or(choice.Folder, string(choice.Action))
+		for part := range slices.Chunk(moves[choice], maxUIDs) {
+			reasons := map[imap.UID]string{}
+			for _, d := range part {
+				reasons[d.uid] = triageReason(d.Reason)
+				if !d.Unsubscribe {
+					continue
+				}
+				// Before the move, while the message is known to be where it was judged. A sender's
+				// refusal is logged and in the summary; it does not stop the move.
+				res, err := h.unsubscribe(ctx, s, unsubscribeArgs{Folder: "INBOX", UID: d.uid})
+				if m, _ := res.(map[string]any); err == nil && m["result"] == "unsubscribed" {
+					out.Unsubscribed++
+				}
+				if stops(err) {
+					return left, err
+				}
+			}
+			if err := h.triageMove(ctx, s, "INBOX", to, reasons, out); err != nil {
+				return left, err
+			}
+		}
+	}
+	return left, nil
+}
+
+// stops reports whether an error ends the run: one that is not the tool's own refusal.
+func stops(err error) bool {
+	_, refusal := errors.AsType[userError](err)
+	return err != nil && !refusal
+}
+
+// triageReason is a judge's reason as the log and summary may hold it.
+func triageReason(v string) string {
+	if r, err := checkReason(oneLine(v)); err == nil {
+		return r
+	}
+	return noReason
+}
+
+// triageMove moves the messages of reasons, each logged with its own.
+func (h *Handler) triageMove(ctx context.Context, s *session, from, to string, reasons map[imap.UID]string, out *TriageResult) error {
+	in := moveArgs{Folder: from, UIDs: slices.Sorted(maps.Keys(reasons)), To: to}
+	var results []moveOut
+	_, err := h.logged(ctx, s, func(ctx context.Context) (any, error) {
+		res, err := h.doMove(ctx, s, in, reasons)
+		results = res["results"]
+		return nil, err
+	})
+	if err != nil {
+		if stops(err) {
+			return err
+		}
+		// Another cleanup may have used up the limit since it was read.
+		log.Printf("mailbox=%s triage: a move of %d messages was refused: %v", s.mailbox, len(reasons), err)
+		out.Problem = ProblemInternal
+		if strings.Contains(err.Error(), "limit") || strings.Contains(err.Error(), "actions are left") {
+			out.Problem = ProblemLimit
+		}
+		return nil
+	}
+	for _, r := range results {
+		switch {
+		case r.Result == "moved":
+			out.Moved++
+		case r.Result == "failed" && strings.Contains(strings.ToLower(r.Reason), "quota"):
+			out.Problem = ProblemFull
+		case r.Result == "failed":
+			out.Problem = cmp.Or(out.Problem, ProblemMail)
+		}
+	}
+	return nil
+}
+
+// markLeft marks mail as judged and left, by whether it had been read when it was judged.
+func (h *Handler) markLeft(ctx context.Context, s *session, left []decision) error {
+	marks := map[imap.Flag][]imap.UID{}
+	for _, d := range left {
+		kw := kwTriaged
+		if d.msg.Unread {
+			kw = kwTriagedUnread
+		}
+		marks[kw] = append(marks[kw], d.uid)
+	}
+	return h.pool.Do(ctx, s.account(), func(c *pbmail.Conn) error {
+		for kw, uids := range marks {
+			if err := c.SetFlag("INBOX", uids, kw, true); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// expiry is an instruction to clear old mail out of a folder.
+type expiry struct {
+	folder string
+	days   int
+}
+
+// The two forms of a line that asks for old mail to be cleared out of a folder. The server carries
+// it out itself, since a judge sees the Inbox only.
+var expiryLines = []*regexp.Regexp{
+	regexp.MustCompile(`(?im)^[ \t]*(?:[-*][ \t]*)?move (?:mail|messages) older than (?P<days>[0-9]{1,4}) days from (?:the )?(?P<folder>.+?)(?: folder)? to trash\b`),
+	regexp.MustCompile(`(?im)^[ \t]*(?:[-*][ \t]*)?in (?:the )?(?P<folder>.+?)(?: folder)?, move (?:mail|messages) older than (?P<days>[0-9]{1,4}) days to trash\b`),
+}
+
+// expiries reads the instructions' lines about old mail that name one of folders.
+func expiries(instructions string, folders []string) []expiry {
+	var out []expiry
+	for _, re := range expiryLines {
+		for _, m := range re.FindAllStringSubmatch(instructions, -1) {
+			folder := strings.Trim(m[re.SubexpIndex("folder")], `"'“”`)
+			days, err := strconv.Atoi(m[re.SubexpIndex("days")])
+			if err == nil && days > 0 && slices.Contains(folders, folder) {
+				out = append(out, expiry{folder, days})
+			}
+		}
+	}
+	return out
+}
+
+// expire moves a folder's old mail to Trash, at most maxUIDs a run, oldest first. Flagged and
+// answered mail stays, and mail the owner put back.
+func (h *Handler) expire(ctx context.Context, s *session, rules []expiry, out *TriageResult) error {
+	for _, r := range rules {
+		cutoff := h.now().AddDate(0, 0, -r.days)
+		reasons := map[imap.UID]string{}
+		err := h.pool.Do(ctx, s.account(), func(c *pbmail.Conn) error {
+			uids, err := c.Find(r.folder, &imap.SearchCriteria{Before: cutoff.AddDate(0, 0, 1), NotFlag: []imap.Flag{imap.FlagFlagged, imap.FlagAnswered, kwKept}})
+			if err != nil {
+				return err
+			}
+			dates, err := c.Dated(r.folder, uids)
+			if err != nil {
+				return err
+			}
+			old := slices.DeleteFunc(slices.Collect(maps.Keys(dates)), func(u imap.UID) bool { return !dates[u].Before(cutoff) })
+			slices.SortFunc(old, func(a, b imap.UID) int { return cmp.Or(dates[a].Compare(dates[b]), cmp.Compare(a, b)) })
+			for _, u := range old[:min(len(old), maxUIDs)] {
+				reasons[u] = fmt.Sprintf("older than %d days, by the instructions", r.days)
+			}
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+		if len(reasons) == 0 {
+			continue
+		}
+		if err := h.triageMove(ctx, s, r.folder, string(Trash), reasons, out); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// triageNote is the summary's note: the counts, and the new mail that was left.
+func triageNote(r TriageResult, left []decision) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "Daily triage: %d moved, %d new left in the Inbox.", r.Moved, r.Kept)
+	if r.Unjudged > 0 {
+		fmt.Fprintf(&b, " Claude gave no answer for %d, which the next run tries again.", r.Unjudged)
+	}
+	if r.Problem == ProblemLimit {
+		b.WriteString(" The daily limit was reached; the rest waits for the next run.")
+	}
+	const more = "\n- and %d more"
+	size := utf8.RuneCountInString(b.String())
+	for i, d := range left {
+		line := "\n- " + oneLine(d.msg.Sender+": "+d.msg.Subject)
+		// A note may hold no web address, and a subject can.
+		if hasLink(line) {
+			line = "\n- " + oneLine(d.msg.Sender)
+		}
+		if hasLink(line) {
+			line = "\n- a sender whose name is a web address"
+		}
+		size += utf8.RuneCountInString(line)
+		if size > maxNote-len(more)-10 {
+			fmt.Fprintf(&b, more, len(left)-i)
+			break
+		}
+		b.WriteString(line)
+	}
+	return b.String()
+}

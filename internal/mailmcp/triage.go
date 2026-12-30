@@ -180,6 +180,27 @@ func (h history) before(sender string, t time.Time) []Precedent {
 	return out
 }
 
+// logFrom reads the activity log from from until now, a few days to a command.
+func (h *Handler) logFrom(ctx context.Context, s *session, from time.Time) ([]entry, error) {
+	var entries []entry
+	now := h.now()
+	for ; from.Before(now); from = from.AddDate(0, 0, replayLogDays) {
+		to := from.AddDate(0, 0, replayLogDays)
+		if to.After(now) {
+			to = now.Add(time.Second)
+		}
+		err := h.pool.Do(ctx, s.account(), func(c *pbmail.Conn) error {
+			part, err := h.readLog(c, from, to)
+			entries = append(entries, part...)
+			return err
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+	return entries, nil
+}
+
 // writtenTo is every address the owner has sent mail to, lower-cased.
 func (h *Handler) writtenTo(ctx context.Context, s *session) (map[string]bool, error) {
 	out := map[string]bool{}
@@ -198,7 +219,6 @@ func (h *Handler) writtenTo(ctx context.Context, s *session) (map[string]bool, e
 // owner moved by hand is in neither. Flags are as they are now, not as they were then.
 func (h *Handler) Replay(ctx context.Context, mailbox, password string, since time.Time, judge Judge) (*Comparison, error) {
 	s := &session{mailbox: mailbox, password: password}
-	now := h.now()
 	out := &Comparison{Since: since, Until: since}
 
 	st, err := h.readInstructions(ctx, s)
@@ -207,20 +227,9 @@ func (h *Handler) Replay(ctx context.Context, mailbox, password string, since ti
 	}
 	out.InstructionsChanged = st.inForce.saved
 
-	var entries []entry
-	for from := since.AddDate(0, 0, -precedentDays); from.Before(now); from = from.AddDate(0, 0, replayLogDays) {
-		to := from.AddDate(0, 0, replayLogDays)
-		if to.After(now) {
-			to = now.Add(time.Second)
-		}
-		err := h.pool.Do(ctx, s.account(), func(c *pbmail.Conn) error {
-			part, err := h.readLog(c, from, to)
-			entries = append(entries, part...)
-			return err
-		})
-		if err != nil {
-			return nil, err
-		}
+	entries, err := h.logFrom(ctx, s, since.AddDate(0, 0, -precedentDays))
+	if err != nil {
+		return nil, err
 	}
 	moves := map[string][]entry{} // by the folder the mail is in now
 	unsubscribed := map[string]bool{}
@@ -383,8 +392,7 @@ func (h *Handler) replayMoved(ctx context.Context, s *session, folder string, th
 func (h *Handler) replayKept(ctx context.Context, s *session, since, until time.Time) ([]replayItem, error) {
 	var uids []imap.UID
 	err := h.pool.Do(ctx, s.account(), func(c *pbmail.Conn) error {
-
-		all, err := c.Since("INBOX", since)
+		all, err := c.Find("INBOX", &imap.SearchCriteria{Since: since.AddDate(0, 0, -1)})
 		if err != nil {
 			return err
 		}

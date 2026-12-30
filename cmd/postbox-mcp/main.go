@@ -3,6 +3,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"log"
@@ -12,10 +13,13 @@ import (
 	"os/signal"
 	"syscall"
 	"time"
+	_ "time/tzdata" // the image has no time zones, which POSTBOX_TRIAGE_TIME names
 
+	"github.com/kspears/postbox/internal/account"
 	"github.com/kspears/postbox/internal/clock"
 	"github.com/kspears/postbox/internal/mail"
 	"github.com/kspears/postbox/internal/mailmcp"
+	"github.com/kspears/postbox/internal/triage"
 	"golang.org/x/net/netutil"
 )
 
@@ -59,7 +63,18 @@ func serve() error {
 	if err != nil {
 		return fmt.Errorf("cannot listen on POSTBOX_LISTEN: %w", err)
 	}
-	srv := newServer(mailmcp.NewHandler(ctx, cfg, pool, clk))
+	handler := mailmcp.NewHandler(ctx, cfg, pool, clk)
+	srv := newServer(handler)
+	triaged := make(chan struct{})
+	if cfg.AccountAPIURL == "" {
+		close(triaged)
+	} else {
+		daily := &mailmcp.Daily{
+			Handler: handler, API: account.NewTriage(cfg.AccountAPIURL, cfg.TriageKey), At: cfg.TriageAt,
+			Judge: loggedJudge(triage.New(cfg.AnthropicKey, cmp.Or(cfg.TriageModel, triage.DefaultModel))),
+		}
+		go func() { defer close(triaged); daily.Run(ctx) }()
+	}
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(ln) }()
 
@@ -71,7 +86,31 @@ func serve() error {
 	}
 	drain, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	return srv.Shutdown(drain)
+	err = srv.Shutdown(drain)
+	// A triage run stops between steps, so that each move it made is in the log.
+	select {
+	case <-triaged:
+	case <-drain.Done():
+	}
+	return err
+}
+
+// loggedJudge is claude's Judge with a log line of what each run used, and why messages went
+// unjudged. The daily runs are made one at a time, so the counts are the run's own.
+func loggedJudge(claude *triage.Claude) mailmcp.Judge {
+	return func(ctx context.Context, req mailmcp.TriageRequest) []mailmcp.Verdict {
+		requests, input, output := claude.Requests, claude.Input, claude.Output
+		verdicts := claude.Judge(ctx, req)
+		log.Printf("triage: judged %d messages in %d requests, %d input and %d output tokens",
+			len(req.Messages), claude.Requests-requests, claude.Input-input, claude.Output-output)
+		for _, v := range verdicts {
+			if !v.Judged {
+				log.Printf("triage: a message was not judged: %q", v.Reason)
+				break // the rest of its batch has the same cause
+			}
+		}
+		return verdicts
+	}
 }
 
 // listen listens on addr with at most max connections open at once.

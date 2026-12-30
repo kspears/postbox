@@ -228,6 +228,11 @@ mean for Postbox:
 | `POSTBOX_MCP_DAILY_LIMIT` | `200` | Counted actions allowed per mailbox per UTC day. |
 | `POSTBOX_MCP_FOLDER` | `Claude` | The server's own folder in each mailbox. |
 | `POSTBOX_MCP_OWN_NAME` | none | The mail server's public host name, which unsubscribe requests never go to. |
+| `POSTBOX_ACCOUNT_API_URL` | none | mailctl's account API. Setting it turns on daily triage, below. |
+| `POSTBOX_TRIAGE_API_KEY` | none | mailctl's triage key. Required with the URL. |
+| `POSTBOX_ANTHROPIC_API_KEY` | none | Required with the URL. |
+| `POSTBOX_TRIAGE_TIME` | `14:00 UTC` | When the daily runs start: a time and a time zone, such as `06:00 America/Los_Angeles`. |
+| `POSTBOX_TRIAGE_MODEL` | `claude-sonnet-5-6` | The model that judges. |
 
 Run it with `--entrypoint postbox-mcp` and no command. The mail server must list the server's
 address in dovecot's `login_trusted_networks`: the server sends a made-up address per mailbox
@@ -286,6 +291,18 @@ the first 20 people of a list and how many more there are, or just that there ar
 does not know: a cut header, or a conversation's participants, which it stops reading at 20. A
 message whose structure the mail server will not give is shown with no sender or subject, and
 its body says the mail server could not read it.
+
+### Daily triage
+
+For each mailbox an admin has switched on in mailctl, the server makes a daily run of its own: Claude
+judges the Inbox's new mail by the mailbox's saved instructions, and the server trashes, junks, files,
+unsubscribes or leaves it, within the same limits, log and undo as the tools
+(`docs/specs/mailbox-cleanup.md`, "Triage"). It sends Anthropic what `postbox-triage` does, below. A
+run needs saved instructions in force; without them it moves nothing.
+
+The triage key opens every mailbox whose triage is on, to read, move and delete mail but not to send.
+If this container is compromised, change that key, switch triage off for each mailbox, which revokes
+its app password, and close open connections with `doveadm kick`.
 
 ## postbox-triage
 

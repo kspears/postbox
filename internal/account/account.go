@@ -39,6 +39,8 @@ var codes = map[string]error{
 	"password_too_short":   ErrPasswordTooShort,
 	"password_too_long":    ErrPasswordTooLong,
 	"password_not_allowed": ErrPasswordNotAllowed,
+	"not_enabled":          ErrTriageOff,
+	"too_many_issued":      ErrTooManyIssued,
 }
 
 // How long Postbox waits: a list reads only, and a change outlasts mailctl's own 30 seconds

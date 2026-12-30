@@ -1,0 +1,187 @@
+package mailmcp
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log"
+	"runtime/debug"
+	"strings"
+	"time"
+
+	"github.com/kspears/postbox/internal/account"
+	pbmail "github.com/kspears/postbox/internal/mail"
+)
+
+const (
+	triageTick = time.Minute
+	// triageTimeout bounds one mailbox's run.
+	triageTimeout = 30 * time.Minute
+	// passwordSettles is how long the mail server may take to know a password just made.
+	passwordSettles = 2 * time.Second
+)
+
+// Daily makes the daily runs of every mailbox whose triage an admin switched on, one at a time.
+// mailctl keeps the switch, when each mailbox last ran and what it reported; Daily keeps only what
+// it can lose, so a restart at worst repeats a run, which finds nothing new.
+type Daily struct {
+	Handler *Handler
+	API     TriageAPI
+	Judge   Judge
+	At      TimeOfDay
+
+	boxes   map[string]*dailyBox
+	apiDown bool
+	settle  time.Duration
+}
+
+// TriageAPI is mailctl's side of triage: account.TriageClient.
+type TriageAPI interface {
+	List(context.Context) ([]account.TriageMailbox, error)
+	Password(ctx context.Context, address string) (string, error)
+	Report(context.Context, account.TriageReport) error
+}
+
+type dailyBox struct {
+	password string
+	ran      time.Time
+	unsent   *account.TriageReport
+}
+
+// TimeOfDay is a time each day in a time zone.
+type TimeOfDay struct {
+	hour, minute int
+	zone         *time.Location
+}
+
+// ParseTimeOfDay reads "HH:MM Zone", such as "06:00 America/Los_Angeles".
+func ParseTimeOfDay(v string) (TimeOfDay, error) {
+	clock, zone, _ := strings.Cut(v, " ")
+	t, err := time.Parse("15:04", clock)
+	if err != nil || zone == "" {
+		return TimeOfDay{}, fmt.Errorf("%q is not a time and zone such as 06:00 America/Los_Angeles", v)
+	}
+	loc, err := time.LoadLocation(zone)
+	if err != nil {
+		return TimeOfDay{}, fmt.Errorf("%q: %w", v, err)
+	}
+	return TimeOfDay{t.Hour(), t.Minute(), loc}, nil
+}
+
+// last is the latest such time that is not after now.
+func (t TimeOfDay) last(now time.Time) time.Time {
+	now = now.In(t.zone)
+	at := time.Date(now.Year(), now.Month(), now.Day(), t.hour, t.minute, 0, 0, t.zone)
+	if at.After(now) {
+		at = time.Date(now.Year(), now.Month(), now.Day()-1, t.hour, t.minute, 0, 0, t.zone)
+	}
+	return at
+}
+
+// Run checks for work each minute until ctx ends. A run in progress then stops between steps.
+func (d *Daily) Run(ctx context.Context) {
+	d.settle = passwordSettles
+	t := time.NewTicker(triageTick)
+	defer t.Stop()
+	for {
+		d.tick(ctx)
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}
+
+func (d *Daily) tick(ctx context.Context) {
+	list, err := d.API.List(ctx)
+	if err != nil {
+		if !d.apiDown && ctx.Err() == nil {
+			log.Printf("triage: cannot ask which mailboxes to run, trying each minute: %v", err)
+		}
+		d.apiDown = true
+		return
+	}
+	d.apiDown = false
+	boxes := map[string]*dailyBox{} // a mailbox switched off is forgotten, its password with it
+	for _, m := range list {
+		b := d.boxes[m.Address]
+		if b == nil {
+			b = &dailyBox{}
+		}
+		boxes[m.Address] = b
+	}
+	d.boxes = boxes
+	for _, m := range list {
+		b := boxes[m.Address]
+		if b.unsent != nil {
+			d.report(ctx, b)
+		}
+		if ctx.Err() == nil && d.due(m, b, d.Handler.now()) {
+			d.run(ctx, m, b)
+		}
+	}
+}
+
+func (d *Daily) due(m account.TriageMailbox, b *dailyBox, now time.Time) bool {
+	last := b.ran
+	if m.LastRun.After(last) {
+		last = m.LastRun
+	}
+	scheduled := d.At.last(now)
+	return scheduled.After(m.Since) && scheduled.After(last) || m.Requested.After(last)
+}
+
+func (d *Daily) run(ctx context.Context, m account.TriageMailbox, b *dailyBox) {
+	b.ran = d.Handler.now()
+	limited, cancel := context.WithTimeout(ctx, triageTimeout)
+	defer cancel()
+	res, err := d.triage(limited, m, b)
+	if ctx.Err() != nil {
+		return // cut short by a shutdown: with no report, it is made again after the start
+	}
+	if errors.Is(err, account.ErrTriageOff) {
+		return // switched off since it was listed
+	}
+	outcome := "ok"
+	if err != nil {
+		outcome = err.Error()
+	}
+	log.Printf("mailbox=%s triage: moved=%d kept=%d unsubscribed=%d unjudged=%d problem=%q: %s",
+		m.Address, res.Moved, res.Kept, res.Unsubscribed, res.Unjudged, res.Problem, plainLine(outcome))
+	b.unsent = &account.TriageReport{Address: m.Address, Time: b.ran, Moved: res.Moved, Kept: res.Kept, Problem: res.Problem}
+	d.report(ctx, b)
+}
+
+// triage makes one run, with a new password when there is none or the mail server refuses it.
+func (d *Daily) triage(ctx context.Context, m account.TriageMailbox, b *dailyBox) (res TriageResult, err error) {
+	// Hostile mail must not stop the process for every mailbox (see tool).
+	defer func() {
+		if v := recover(); v != nil {
+			log.Printf("mailbox=%s triage: %s\n%s", m.Address, pbmail.PanicText(v), debug.Stack())
+			res.Problem, err = ProblemInternal, errors.New("panic")
+		}
+	}()
+	for fresh := false; ; fresh = true {
+		if b.password == "" || fresh {
+			if b.password, err = d.API.Password(ctx, m.Address); err != nil {
+				return TriageResult{Problem: ProblemRefused}, err
+			}
+			fresh = true
+			time.Sleep(d.settle)
+		}
+		res, err = d.Handler.Triage(ctx, m.Address, b.password, m.Since, d.Judge)
+		if fresh || !errors.Is(err, pbmail.ErrRefused) {
+			return res, err
+		}
+	}
+}
+
+func (d *Daily) report(ctx context.Context, b *dailyBox) {
+	err := d.API.Report(ctx, *b.unsent)
+	if err == nil || errors.Is(err, account.ErrTriageOff) {
+		b.unsent = nil
+		return
+	}
+	log.Printf("mailbox=%s triage: the run's report was not taken, trying again: %v", b.unsent.Address, err)
+}

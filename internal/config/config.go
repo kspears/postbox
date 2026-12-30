@@ -73,19 +73,27 @@ func FromEnv(getenv func(string) string) (Config, error) {
 		c.PasskeyKey = key
 	}
 	if v := getenv("POSTBOX_ACCOUNT_API_URL"); v != "" {
-		u, err := url.Parse(v)
-		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil ||
-			(u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
-			// The value is left out: one with user info would put a credential in the log.
-			return Config{}, fmt.Errorf("POSTBOX_ACCOUNT_API_URL must be an http:// or https:// URL with no user info and no path, such as http://admin:8081")
+		var err error
+		if c.AccountAPIURL, err = AccountAPIURL(v); err != nil {
+			return Config{}, err
 		}
-		c.AccountAPIURL = u.Scheme + "://" + u.Host
 		c.AccountAPIKey = strings.TrimSpace(getenv("POSTBOX_ACCOUNT_API_KEY"))
 		if c.AccountAPIKey == "" {
 			return Config{}, fmt.Errorf("POSTBOX_ACCOUNT_API_URL is set but POSTBOX_ACCOUNT_API_KEY is not; set it to the account API's shared key")
 		}
 	}
 	return c, nil
+}
+
+// AccountAPIURL checks v, the value of POSTBOX_ACCOUNT_API_URL.
+func AccountAPIURL(v string) (string, error) {
+	u, err := url.Parse(v)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil ||
+		(u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
+		// The value is left out: one with user info would put a credential in the log.
+		return "", fmt.Errorf("POSTBOX_ACCOUNT_API_URL must be an http:// or https:// URL with no user info and no path, such as http://admin:8081")
+	}
+	return u.Scheme + "://" + u.Host, nil
 }
 
 var defaultPort = map[string]string{"http": "80", "https": "443"}
