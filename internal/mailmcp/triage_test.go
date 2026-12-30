@@ -64,6 +64,12 @@ func TestSettleVerdict(t *testing.T) {
 			t.Errorf("%s: %+v", tt.name, got)
 		}
 	}
+	if got := settleVerdict(Verdict{Unreachable: true}, can, nil); !got.Unreachable || got.Unusable {
+		t.Errorf("an outage: %+v", got)
+	}
+	if got := settleVerdict(Verdict{Unusable: true}, can, nil); got.Unreachable || !got.Unusable {
+		t.Errorf("an unusable answer: %+v", got)
+	}
 }
 
 func TestCompared(t *testing.T) {

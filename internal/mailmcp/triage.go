@@ -338,7 +338,7 @@ func (h *Handler) Replay(ctx context.Context, mailbox, password string, since ti
 // leaves the message where it is.
 func settleVerdict(v Verdict, m TriageMessage, folders []string) Verdict {
 	keep := func(why string) Verdict {
-		return Verdict{Choice: Choice{Action: Keep}, Reason: why, Unusable: v.Judged || v.Unusable}
+		return Verdict{Choice: Choice{Action: Keep}, Reason: why, Unusable: v.Judged || v.Unusable, Unreachable: v.Unreachable}
 	}
 	if !v.Judged {
 		return keep(cmp.Or(v.Reason, "no answer"))

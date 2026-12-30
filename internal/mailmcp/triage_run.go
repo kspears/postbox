@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/emersion/go-imap/v2"
@@ -432,8 +433,8 @@ type expiry struct {
 // The two forms of a line that asks for old mail to be cleared out of a folder. The server carries
 // it out itself, since a judge sees the Inbox only.
 var expiryLines = []*regexp.Regexp{
-	regexp.MustCompile(`(?i)^[ \t]*(?:[-*][ \t]*)?move (?:mail|messages) older than (?P<days>[0-9]{1,4}) days from (?:the )?(?P<folder>.+?)(?: folder)? to trash\b(?P<rest>.*)$`),
-	regexp.MustCompile(`(?i)^[ \t]*(?:[-*][ \t]*)?in (?:the )?(?P<folder>.+?)(?: folder)?, move (?:mail|messages) older than (?P<days>[0-9]{1,4}) days to trash\b(?P<rest>.*)$`),
+	regexp.MustCompile(`(?i)^[ \t]*(?:(?:[-*•+]|[0-9]+[.)])[ \t]*)?move (?:mail|messages) older than (?P<days>[0-9]{1,4}) days from (?:the )?(?P<folder>.+?)(?: folder)? to trash\b(?P<rest>.*)$`),
+	regexp.MustCompile(`(?i)^[ \t]*(?:(?:[-*•+]|[0-9]+[.)])[ \t]*)?in (?:the )?(?P<folder>.+?)(?: folder)?, move (?:mail|messages) older than (?P<days>[0-9]{1,4}) days to trash\b(?P<rest>.*)$`),
 }
 
 // harmless are the only sentences that may follow the order on such a line. Whatever else is there
@@ -455,31 +456,28 @@ func plainRest(rest string) bool {
 
 var bullet = regexp.MustCompile(`^(?:[-*•+]|[0-9]+[.)])[ \t]`)
 
-func indented(line string) bool { return strings.HasPrefix(line, " ") || strings.HasPrefix(line, "\t") }
-
-func isExpiry(line string) bool {
-	return slices.ContainsFunc(expiryLines, func(re *regexp.Regexp) bool { return re.MatchString(line) })
-}
-
-// standsAlone reports whether line i is an item or a paragraph of its own, with nothing above or
-// below that may belong to it: a sentence that began on the line before, a wrapped line, or a list.
+// standsAlone reports whether line i is an item of a list that is not indented, with no text of its
+// own below it, in a list no sentence leads into. In any other place, the lines around it may set a
+// condition.
 func standsAlone(lines []string, i int) bool {
-	bulleted := func(line string) bool { return bullet.MatchString(strings.TrimSpace(line)) }
-	apart := func(line string) bool {
-		return strings.TrimSpace(line) == "" || strings.HasPrefix(line, "#") || isExpiry(line)
-	}
-	if indented(lines[i]) || i > 0 && !bulleted(lines[i]) && !apart(lines[i-1]) {
+	blank := func(line string) bool { return strings.TrimSpace(line) == "" }
+	indented := func(line string) bool { return line != strings.TrimLeftFunc(line, unicode.IsSpace) }
+	if !bullet.MatchString(lines[i]) {
 		return false
 	}
 	below := lines[i+1:]
-	if len(below) > 0 && !apart(below[0]) && !bulleted(below[0]) {
+	if len(below) > 0 && !blank(below[0]) && !bullet.MatchString(below[0]) && !strings.HasPrefix(below[0], "#") {
 		return false
 	}
-	next := slices.IndexFunc(below, func(line string) bool { return strings.TrimSpace(line) != "" })
-	if next < 0 {
-		return true
+	if next := slices.IndexFunc(below, func(line string) bool { return !blank(line) }); next >= 0 && indented(below[next]) {
+		return false
 	}
-	return !indented(below[next]) && (bulleted(lines[i]) || !bulleted(below[next]) || isExpiry(below[next]))
+	for _, line := range slices.Backward(lines[:i]) {
+		if !blank(line) && !indented(line) && !bullet.MatchString(line) {
+			return strings.HasPrefix(line, "#") || !strings.HasSuffix(strings.TrimSpace(line), ":")
+		}
+	}
+	return true
 }
 
 // expiries reads the instructions' lines about old mail that name one of folders. skipped counts

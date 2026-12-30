@@ -36,6 +36,7 @@ func TestTriage(t *testing.T) {
 	h := mailmcp.NewHandler(t.Context(), mailmcp.Config{Folder: mailmcp.DefaultFolder, DailyLimit: 20},
 		pbmail.NewPairPool(t.Context(), server, clk.Now, "postbox-mcp"), clk)
 	var asked []string
+	var runErr error
 	run := func(judge func(subject string) mailmcp.Verdict) mailmcp.TriageResult {
 		t.Helper()
 		asked = nil
@@ -47,7 +48,7 @@ func TestTriage(t *testing.T) {
 			}
 			return out
 		})
-		if err != nil && res.Problem != mailmcp.ProblemClaude {
+		if runErr = err; err != nil && res.Problem != mailmcp.ProblemClaude {
 			t.Fatal(err)
 		}
 		return res
@@ -92,7 +93,7 @@ func TestTriage(t *testing.T) {
 	})
 
 	// Claude cannot be reached: nothing is done, so that the whole run can be made again.
-	if res := run(func(string) mailmcp.Verdict { return mailmcp.Verdict{Unreachable: true, Reason: "down"} }); res.Problem != mailmcp.ProblemClaude || res.Moved+res.Kept != 0 {
+	if res := run(func(string) mailmcp.Verdict { return mailmcp.Verdict{Unreachable: true, Reason: "down"} }); runErr == nil || res.Problem != mailmcp.ProblemClaude || res.Moved+res.Kept != 0 {
 		t.Errorf("without Claude: %+v", res)
 	}
 	if uid, _ := find(t, box, "Receipts", "Old receipt"); uid == 0 || len(withSubject(t, box, "INBOX", "Cleanup summary")) != 0 {
@@ -139,6 +140,11 @@ func TestTriage(t *testing.T) {
 	// The owner puts the cleared-out receipt back where it was, by hand.
 	old, _ := find(t, box, "Trash", "Old receipt")
 	do(func(c *pbmail.Conn) error { _, err := c.Move("Trash", []imap.UID{old}, "Receipts"); return err })
+
+	// An answer that cannot be used is no outage: the run counts as made.
+	if res := run(func(string) mailmcp.Verdict { return mailmcp.Verdict{Reason: "nonsense"} }); runErr != nil || res != (mailmcp.TriageResult{Unjudged: 1, Problem: mailmcp.ProblemClaude}) {
+		t.Errorf("with no usable answer: %+v, %v", res, runErr)
+	}
 
 	// Next: only what went unjudged. The summary itself is never judged.
 	if res := run(keepAll); res != (mailmcp.TriageResult{Kept: 1}) || !slices.Equal(asked, []string{"Triage 6"}) {

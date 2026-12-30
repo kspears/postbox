@@ -137,8 +137,8 @@ func TestDailyReports(t *testing.T) {
 func TestExpiries(t *testing.T) {
 	text := strings.Join([]string{
 		"- In the Statements folder, move messages older than 30 days to Trash. Never flagged ones.",
-		"Move mail older than 7 days from Old News to Trash.",
-		`- move messages older than 90 days from the "Kids/School" folder to trash`,
+		"- Move mail older than 7 days from Old News to Trash.",
+		`* move messages older than 90 days from the "Kids/School" folder to trash`,
 		"- Do not move mail older than 5 days from Receipts to Trash.",
 		"- Move mail older than 0 days from Receipts to Trash.",
 		"- Move mail older than 3 days from INBOX to Trash.",
@@ -170,24 +170,32 @@ func TestExpiries(t *testing.T) {
 	}
 }
 
-// An order that is part of a sentence, a list or a paragraph is not carried out.
+// Only an order that is a list item of its own is carried out: anywhere else, the lines around it
+// may set a condition.
 func TestExpiriesStandAlone(t *testing.T) {
 	order := "Move mail older than 30 days from Receipts to Trash."
-	for text, want := range map[string]bool{
-		order:                                 true,
-		"# Old mail\n" + order:                true,
-		"- File ads in Ads.\n- " + order:      true,
-		"Be careful.\n\n" + order:             true,
-		"Do not\n" + order:                    false,
-		"- When I tell you to,\n  " + order:   false,
-		"- When I tell you to:\n  - " + order: false,
-		order + "\n- except tax receipts":     false,
-		order + "\n\n- except tax receipts":   false,
-		order + "\n\n    except tax receipts": false,
-		order + "\nTax receipts stay.":        false,
+	other := "Move mail older than 30 days from Ads to Trash."
+	for text, want := range map[string]int{
+		"- " + order:                                   1,
+		"1. " + order + "\n2. File ads in Ads.":        1,
+		"# Old mail\n\n- " + order + "\n- " + other:    2,
+		"Be careful.\n\n- " + order + "\n\nThank you.": 1,
+		"- File ads in Ads.\n  Not all.\n- " + order:   1,
+		order:              0,
+		"Do not\n" + order: 0,
+		order + "\n" + other + "\nBoth only when I ask.":     0,
+		order + "\n\n– except tax receipts":                  0,
+		"When I ask you to:\n- " + order:                     0,
+		"Never do these:\n\n- File ads in Ads.\n- " + order:  0,
+		"- When I tell you to,\n  " + order:                  0,
+		"- When I tell you to:\n  - " + order:                0,
+		"- " + order + "\n– except tax receipts":             0,
+		"- " + order + "\n\n    except tax receipts":         0,
+		"- " + order + "\n\n\u00a0\u00a0except tax receipts": 0,
+		"- " + order + "\nTax receipts stay.":                0,
 	} {
-		got, skipped := expiries(text, []string{"Receipts"})
-		if len(got) == 1 != want || skipped == 0 != want {
+		got, skipped := expiries(text, []string{"Receipts", "Ads"})
+		if len(got) != want || want == 0 && skipped == 0 {
 			t.Errorf("%q: %+v, %d skipped", text, got, skipped)
 		}
 	}
