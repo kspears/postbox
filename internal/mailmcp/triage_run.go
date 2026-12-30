@@ -54,6 +54,9 @@ const (
 	ProblemInternal       = "internal"
 )
 
+// errNoAnswer is a run in which Claude could not be reached for any message.
+var errNoAnswer = errors.New("Claude could not be asked about any message")
+
 // TriageResult is how a run went.
 type TriageResult struct {
 	Moved, Kept, Unsubscribed int
@@ -79,6 +82,8 @@ func (h *Handler) Triage(ctx context.Context, mailbox, password string, since ti
 func problem(err error) string {
 	var status *imap.Error
 	switch {
+	case errors.Is(err, errNoAnswer):
+		return ProblemClaude
 	case errors.Is(err, pbmail.ErrRefused):
 		return ProblemRefused
 	case errors.As(err, &status) && status.Code == imap.ResponseCodeOverQuota:
@@ -165,11 +170,14 @@ func (h *Handler) triage(ctx context.Context, s *session, since time.Time, judge
 		if len(verdicts) != len(decisions) {
 			return errors.New("the judge did not answer every message")
 		}
-		judged := decisions[:0]
+		judged, unreached := decisions[:0], 0
 		for i, d := range decisions {
 			d.Verdict = settleVerdict(verdicts[i], d.msg, offered)
 			if !d.Judged && !(d.Unusable && h.now().Sub(d.msg.Received) > giveUpAfter) {
 				out.Unjudged++
+				if !d.Unusable {
+					unreached++
+				}
 				continue
 			}
 			// A sender may go on mailing for some days after an unsubscribe.
@@ -179,6 +187,10 @@ func (h *Handler) triage(ctx context.Context, s *session, since time.Time, judge
 			judged = append(judged, d)
 		}
 		decisions = judged
+		// Before the old mail and the summary, so that the run can be made again as a whole.
+		if len(judged) == 0 && unreached > 0 {
+			return errNoAnswer
+		}
 		if out.Unjudged > 0 {
 			out.Problem = ProblemClaude
 		}
@@ -420,47 +432,62 @@ type expiry struct {
 // The two forms of a line that asks for old mail to be cleared out of a folder. The server carries
 // it out itself, since a judge sees the Inbox only.
 var expiryLines = []*regexp.Regexp{
-	regexp.MustCompile(`(?im)^[ \t]*(?:[-*][ \t]*)?move (?:mail|messages) older than (?P<days>[0-9]{1,4}) days from (?:the )?(?P<folder>.+?)(?: folder)? to trash\b(?P<rest>.*)$`),
-	regexp.MustCompile(`(?im)^[ \t]*(?:[-*][ \t]*)?in (?:the )?(?P<folder>.+?)(?: folder)?, move (?:mail|messages) older than (?P<days>[0-9]{1,4}) days to trash\b(?P<rest>.*)$`),
+	regexp.MustCompile(`(?i)^[ \t]*(?:[-*][ \t]*)?move (?:mail|messages) older than (?P<days>[0-9]{1,4}) days from (?:the )?(?P<folder>.+?)(?: folder)? to trash\b(?P<rest>.*)$`),
+	regexp.MustCompile(`(?i)^[ \t]*(?:[-*][ \t]*)?in (?:the )?(?P<folder>.+?)(?: folder)?, move (?:mail|messages) older than (?P<days>[0-9]{1,4}) days to trash\b(?P<rest>.*)$`),
 }
 
-var (
-	restriction = regexp.MustCompile(`(?i)\b(?:except|unless|but|keep|leave|skip|not|never|don['’]t|only (?:when|if|for))\b`)
-	// flaggedOnly is a restriction the server keeps anyway.
-	flaggedOnly = regexp.MustCompile(`(?i)\b(?:flagged|starred)\b`)
-	alsoOthers  = regexp.MustCompile(`(?i)\b(?:and|or|unread)\b`)
-)
+// harmless are the only sentences that may follow the order on such a line. Whatever else is there
+// may be a condition the server cannot read, so the line is then not carried out.
+var harmless = regexp.MustCompile(`(?i)^(?:|this is the (?:one|only) exception to working in the inbox only|(?:never|do not|don['’]t) (?:move |trash |touch )?(?:flagged|starred)(?: (?:ones|mail|messages|emails))?(?: there| from there)?|(?:flagged|starred) (?:ones|mail|messages|emails) stay)$`)
 
-// plainRest reports whether what follows "to Trash" on such a line leaves the order as it is. The
-// order must end its sentence there, and a later sentence may restrict it only for flagged mail.
 func plainRest(rest string) bool {
-	if rest = strings.TrimSpace(rest); rest == "" {
-		return true
-	}
-	rest, ends := strings.CutPrefix(rest, ".")
-	if !ends {
+	rest = strings.TrimSpace(rest)
+	if rest != "" && !strings.HasPrefix(rest, ".") {
 		return false
 	}
-	for _, sentence := range strings.Split(rest, ".") {
-		if restriction.MatchString(sentence) && (!flaggedOnly.MatchString(sentence) || alsoOthers.MatchString(sentence)) {
+	for sentence := range strings.SplitSeq(rest, ".") {
+		if !harmless.MatchString(strings.TrimSpace(sentence)) {
 			return false
 		}
 	}
 	return true
 }
 
+var bullet = regexp.MustCompile(`^(?:[-*•+]|[0-9]+[.)])[ \t]`)
+
+// goesOn reports whether next, the line after line, may belong to it: a wrapped line, a bullet below
+// it, or plain text.
+func goesOn(line, next string) bool {
+	indent := func(s string) int { return len(s) - len(strings.TrimLeft(s, " \t")) }
+	text := strings.TrimSpace(next)
+	if text == "" {
+		return false
+	}
+	if indent(next) > indent(line) {
+		return true
+	}
+	return !bullet.MatchString(text) && !strings.HasPrefix(text, "#") && !slices.ContainsFunc(expiryLines, func(re *regexp.Regexp) bool { return re.MatchString(next) })
+}
+
 // expiries reads the instructions' lines about old mail that name one of folders. skipped counts
 // lines of that form that are not carried out: another folder, or more to them than the form.
 func expiries(instructions string, folders []string) (out []expiry, skipped int) {
-	for _, re := range expiryLines {
-		for _, m := range re.FindAllStringSubmatch(instructions, -1) {
+	lines := strings.Split(strings.ReplaceAll(instructions, "\r\n", "\n"), "\n")
+	for i, line := range lines {
+		for _, re := range expiryLines {
+			m := re.FindStringSubmatch(line)
+			if m == nil {
+				continue
+			}
 			folder := strings.Trim(m[re.SubexpIndex("folder")], `"'“”`)
 			days, err := strconv.Atoi(m[re.SubexpIndex("days")])
-			if err == nil && days > 0 && slices.Contains(folders, folder) && plainRest(m[re.SubexpIndex("rest")]) {
+			if err == nil && days > 0 && slices.Contains(folders, folder) && plainRest(m[re.SubexpIndex("rest")]) &&
+				(i+1 == len(lines) || !goesOn(line, lines[i+1])) {
 				out = append(out, expiry{folder, days})
 			} else {
 				skipped++
 			}
+			break
 		}
 	}
 	return out, skipped

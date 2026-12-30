@@ -157,8 +157,8 @@ func newHistory(entries []entry, folders []pbmail.Folder) history {
 		p := pastMove{at: e.at(), messageID: e.MessageID, Precedent: Precedent{Subject: subjectOut(e.Subject, false)}}
 		switch {
 		case e.Action == actMoved && e.State == stateDone && strings.EqualFold(e.FromFolder, "INBOX"):
-			p.Done, p.Reason = choiceFor(folders, e.ToFolder).String(), clip(e.Reason, maxReason)
-		case e.Action == actMovedBack, e.Action == actPutBack && e.State == stateDone:
+			p.Done, p.Reason = choiceFor(folders, e.ToFolder).String(), clip(redact(e.Reason), maxReason)
+		case e.Action == actMovedBack, e.Action == actPutBack && e.State == stateDone && strings.EqualFold(e.ToFolder, "INBOX"):
 			p.Done = movedBackDone
 		default:
 			continue

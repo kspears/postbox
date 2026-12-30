@@ -20,6 +20,8 @@ const (
 	triageTimeout = 30 * time.Minute
 	// passwordSettles is how long the mail server may take to know a password just made.
 	passwordSettles = 2 * time.Second
+	// offCheck is how often a run looks whether triage was switched off.
+	offCheck = 15 * time.Second
 )
 
 // triageRetries are the waits before a run is made again that failed before it did anything. After
@@ -50,10 +52,11 @@ type TriageAPI interface {
 type dailyBox struct {
 	password string
 	ran      time.Time
-	// failed counts the tries of the current run that did nothing, and retry is when the next is.
-	failed int
-	retry  time.Time
-	unsent *account.TriageReport
+	// failed counts the tries of the current run that did nothing, tried is when the last began and
+	// retry is when the next is.
+	failed       int
+	tried, retry time.Time
+	unsent       *account.TriageReport
 }
 
 // TimeOfDay is a time each day in a time zone.
@@ -125,7 +128,7 @@ func (d *Daily) tick(ctx context.Context) {
 		if b.unsent != nil {
 			d.report(ctx, b)
 		}
-		if now := d.Handler.now(); ctx.Err() == nil && !now.Before(b.retry) && d.due(m, b, now) {
+		if now := d.Handler.now(); ctx.Err() == nil && (!now.Before(b.retry) || m.Requested.After(b.tried)) && d.due(m, b, now) {
 			d.run(ctx, m, b)
 		}
 	}
@@ -156,9 +159,10 @@ func (d *Daily) run(ctx context.Context, m account.TriageMailbox, b *dailyBox) {
 		outcome = err.Error()
 	}
 	if err != nil && res.Moved+res.Kept+res.Unsubscribed == 0 && b.failed < len(triageRetries) &&
-		(res.Problem == ProblemMail || res.Problem == ProblemInternal) {
+		(res.Problem == ProblemMail || res.Problem == ProblemInternal || res.Problem == ProblemClaude) {
 		b.retry = d.Handler.now().Add(triageRetries[b.failed])
 		b.failed++
+		b.tried = start
 		log.Printf("mailbox=%s triage: nothing done, trying again at %s: %s", m.Address, rfc3339(b.retry), plainLine(outcome))
 		return
 	}
@@ -178,15 +182,30 @@ func (d *Daily) triage(ctx context.Context, m account.TriageMailbox, b *dailyBox
 			res.Problem, err = ProblemInternal, errors.New("panic")
 		}
 	}()
-	// Judging can take minutes, in which an admin may have switched triage off. Revoking the
-	// password does not end a connection already open.
+	// An admin may switch triage off during a run. Revoking the password does not end a connection
+	// already open.
 	ctx, stop := context.WithCancelCause(ctx)
 	defer stop(nil)
-	judge := func(limited context.Context, req TriageRequest) []Verdict {
-		verdicts := d.Judge(limited, req)
+	check := func() {
 		if list, err := d.API.List(ctx); err == nil && !slices.ContainsFunc(list, func(o account.TriageMailbox) bool { return o.Address == m.Address }) {
 			stop(account.ErrTriageOff)
 		}
+	}
+	go func() {
+		t := time.NewTicker(offCheck)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				check()
+			}
+		}
+	}()
+	judge := func(limited context.Context, req TriageRequest) []Verdict {
+		verdicts := d.Judge(limited, req)
+		check() // before the first move, whenever the last look was
 		return verdicts
 	}
 	for fresh := false; ; fresh = true {

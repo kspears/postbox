@@ -47,7 +47,7 @@ func TestTriage(t *testing.T) {
 			}
 			return out
 		})
-		if err != nil {
+		if err != nil && res.Problem != mailmcp.ProblemClaude {
 			t.Fatal(err)
 		}
 		return res
@@ -90,6 +90,14 @@ func TestTriage(t *testing.T) {
 		}
 		return nil
 	})
+
+	// Claude cannot be reached: nothing is done, so that the whole run can be made again.
+	if res := run(func(string) mailmcp.Verdict { return mailmcp.Verdict{Reason: "down"} }); res.Problem != mailmcp.ProblemClaude || res.Moved+res.Kept != 0 {
+		t.Errorf("without Claude: %+v", res)
+	}
+	if uid, _ := find(t, box, "Receipts", "Old receipt"); uid == 0 || len(withSubject(t, box, "INBOX", "Cleanup summary")) != 0 {
+		t.Error("a run without Claude cleared old mail or filed a summary")
+	}
 
 	res := run(func(subject string) mailmcp.Verdict {
 		switch subject {

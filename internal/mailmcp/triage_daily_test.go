@@ -106,7 +106,11 @@ func TestDailyReports(t *testing.T) {
 		if d.tick(t.Context()); b.failed != failed {
 			t.Fatal("tried again before its time")
 		}
-		b.retry = clk.Now()
+		// "Run now" does not wait for the next try.
+		if api.list[0].Requested = clk.Now(); failed == 1 {
+			continue
+		}
+		api.list[0].Requested, b.retry = time.Time{}, clk.Now()
 	}
 	d.tick(t.Context())
 	d.tick(t.Context())
@@ -141,7 +145,7 @@ func TestExpiries(t *testing.T) {
 	}, "\n")
 	folders := []string{"Statements", "Old News", "Kids/School", "Receipts"}
 	got, skipped := expiries(text, folders)
-	want := []expiry{{"Old News", 7}, {"Kids/School", 90}, {"Statements", 30}}
+	want := []expiry{{"Statements", 30}, {"Old News", 7}, {"Kids/School", 90}}
 	if !slices.Equal(got, want) || skipped != 2 {
 		t.Errorf("%+v, %d skipped", got, skipped)
 	}
@@ -151,6 +155,11 @@ func TestExpiries(t *testing.T) {
 		"": true, ".": true, ". This is the one exception to working in the Inbox only. Never move flagged messages there.": true,
 		", except tax receipts.": false, " only when I ask.": false, " unless it has an attachment": false,
 		". Keep tax receipts.": false, ". Never move flagged or unread ones.": false, ". Not the ones from the bank": false,
+		". Flagged ones stay.": true, "\n\nTax receipts stay.": true, "\n# Receipts": true,
+		". Tax receipts stay.": false, ". Only newsletters.": false, ". Ask me first.": false, "; ask me first": false,
+		". Never flagged ones, tax receipts, bank mail.": false, "! Not tax receipts.": false,
+		"\n  except tax receipts.": false, "\n  - except tax receipts": false, "\nexcept tax receipts.": false,
+		"\r\n  except tax receipts.": false,
 	} {
 		got, skipped := expiries(line+rest+"\n- Another line, except this.", folders)
 		if len(got) == 1 != want || skipped == 0 != want {
@@ -170,10 +179,15 @@ func TestHistoryCorrections(t *testing.T) {
 		id := strconv.Itoa(d)
 		entries = append(entries, entry{Time: at(d), Action: actMoved, State: stateDone, FromFolder: "INBOX", ToFolder: "Trash", Sender: "a@x.example", Subject: id, MessageID: "<" + id + ">"})
 	}
+	// Mail restored to a folder it was cleared from says nothing about the Inbox.
+	entries = append(entries, entry{Time: at(10), Action: actPutBack, State: stateDone, FromFolder: "Trash", ToFolder: "Receipts", Sender: "b@x.example", Subject: "1"})
 	h := newHistory(entries, []pbmail.Folder{{Name: "Trash", Role: pbmail.RoleTrash}})
 	got := h.before("A <a@x.example>", time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC))
 	if len(got) != maxPrecedents || got[0].Done != movedBackDone || got[1].Subject != "9" {
 		t.Errorf("%+v", got)
+	}
+	if got := h.before("b@x.example", time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC)); len(got) != 0 {
+		t.Errorf("restored to a folder: %+v", got)
 	}
 	early := h.before("a@x.example", time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC))
 	if len(early) != 1 || early[0].Done != "trash" {

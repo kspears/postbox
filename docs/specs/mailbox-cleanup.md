@@ -92,9 +92,10 @@ Unsubscribing is on from the start: the message must offer one-click unsubscribe
 `postbox-mcp`'s checks. A sender unsubscribed from in the last 30 days is not asked again, since mail
 can go on for some days after.
 
-A run that fails before it did anything is tried again 6 times over about 3 hours, then reported. A
-run stops between batches of 10 when the server shuts down, and before its first move when triage
-was switched off while Claude was judging.
+A run that fails before it did anything, because the mail server or Claude could not be reached, is
+tried again 6 times over about 3 hours, then reported. "Run now" does not wait for the next try. A
+run stops between batches of 10 when the server shuts down or triage is switched off, which it looks
+for after judging and every 15 seconds.
 
 ### The switch and the account API
 
@@ -155,8 +156,11 @@ list prices, so about $0.90 a month for both. `claude-haiku-5-5` would be about 
   it the Inbox only. The server reads two forms of line itself: `Move mail older than 30 days from
   <folder> to Trash` and `In the <folder> folder, move messages older than 30 days to Trash`. It moves
   the oldest 50 a run and skips flagged and answered mail and what the owner put back. A line that
-  adds a condition, such as "except tax receipts", is not carried out, and the summary says so;
-  "never flagged ones" is no condition, since the server keeps to that anyway.
+  says anything more, there or in text below that belongs to it, is not carried out, and the summary
+  says so, because it may be a condition the server cannot read. Two sentences may follow: "Never move
+  flagged messages there", which the server keeps to anyway, and "This is the one exception to working
+  in the Inbox only". The server does not see a condition given elsewhere in the instructions, such as
+  in a separate item or a heading above.
 - Messages the owner moved back in the last 30 days are shown to Claude as examples with that sender's
   new mail, before what was done with the sender's other mail. The instructions change only when the owner changes them.
 
