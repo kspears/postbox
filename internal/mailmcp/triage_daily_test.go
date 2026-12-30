@@ -77,6 +77,9 @@ func (f *fakeAPI) Password(context.Context, string) (string, error) {
 	f.passwords++
 	return "aaaa-bbbb-cccc-dddd", nil
 }
+func (f *fakeAPI) Instructions(context.Context, string) (account.StoredInstructions, error) {
+	return account.StoredInstructions{Known: true}, nil
+}
 func (f *fakeAPI) Report(_ context.Context, r account.TriageReport) error {
 	if f.reportErr != nil {
 		return f.reportErr

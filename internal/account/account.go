@@ -22,7 +22,7 @@ var (
 	ErrInvalidName        = errors.New("account API: invalid name")
 	ErrNameTaken          = errors.New("account API: name taken")
 	ErrLimitReached       = errors.New("account API: limit reached")
-	ErrNotFound           = errors.New("account API: no such app password")
+	ErrNotFound           = errors.New("account API: not found")
 	ErrPasswordTooShort   = errors.New("account API: password too short")
 	ErrPasswordTooLong    = errors.New("account API: password too long")
 	ErrPasswordNotAllowed = errors.New("account API: password has the form of an app password")
@@ -41,6 +41,8 @@ var codes = map[string]error{
 	"password_not_allowed": ErrPasswordNotAllowed,
 	"not_enabled":          ErrTriageOff,
 	"too_many_issued":      ErrTooManyIssued,
+	"changed":              ErrChanged,
+	"text_too_long":        ErrTextTooLong,
 }
 
 // How long Postbox waits: a list reads only, and a change outlasts mailctl's own 30 seconds
@@ -174,8 +176,8 @@ func (c *Client) call(ctx context.Context, timeout time.Duration, path string, i
 	}
 	json.Unmarshal(data, &e)
 	// mailctl answers a path it does not know with not_found too; only revoke can mean an app
-	// password.
-	if known, ok := codes[e.Error]; ok && (known != ErrNotFound || path == "/v1/app-passwords/revoke") {
+	// password, and for the owner's triage status an unknown path means there is no triage.
+	if known, ok := codes[e.Error]; ok && (known != ErrNotFound || path == "/v1/app-passwords/revoke" || path == "/v1/triage/status") {
 		return known
 	}
 	return fmt.Errorf("%w: %s answered %d %q", ErrUnavailable, path, resp.StatusCode, e.Error)

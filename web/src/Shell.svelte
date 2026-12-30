@@ -85,6 +85,8 @@
   // --- settings ---
   let preferences = $state<Preferences>({ appearance: 'system', composer: 'rich' });
   let identities = $state<Identity[]>([]);
+  // The messages postbox-mcp files about cleanup instructions link to /#triage.
+  let showTriage = $state(location.hash === '#triage');
   let settingsOpen = $state(false);
   let accountAPI = $state(false);
 
@@ -94,6 +96,10 @@
       setPreferences(result.value.preferences);
       identities = result.value.identities;
       accountAPI = result.value.accountAPI;
+      if (showTriage) {
+        settingsOpen = true;
+        history.replaceState(null, '', location.pathname);
+      }
     });
   });
 
@@ -1059,9 +1065,10 @@
     {preferences}
     {identities}
     {accountAPI}
+    {showTriage}
     onPreferences={setPreferences}
     onIdentities={(list) => (identities = list)}
-    onClose={() => (settingsOpen = false)}
+    onClose={() => (settingsOpen = showTriage = false)}
   />
 {/if}
 

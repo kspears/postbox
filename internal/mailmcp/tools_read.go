@@ -28,6 +28,7 @@ const (
 	kwLog          imap.Flag = "$MailMCPLog"
 	kwSummary      imap.Flag = "$MailMCPSummary"
 	kwInstructions imap.Flag = "$MailMCPInstructions"
+	kwNotice       imap.Flag = "$MailMCPNotice"
 	kwFromJunk     imap.Flag = "$MailMCPFromJunk"
 	// kwExpired marks mail triage cleared out of a folder for its age. Found in such a folder, the
 	// owner put it back.
@@ -296,8 +297,11 @@ func conversationOut(folder string, c pbmail.Conversation, answered map[string]b
 		if isKept(folder, flags) {
 			out.KeptUIDs = append(out.KeptUIDs, uid)
 		}
-		if slices.Contains(flags, kwSummary) {
+		switch {
+		case slices.Contains(flags, kwSummary):
 			out.ServerMessage = "summary"
+		case slices.Contains(flags, kwNotice):
+			out.ServerMessage = "notice"
 		}
 	}
 	for _, id := range c.MessageIDs {
@@ -783,7 +787,7 @@ func (h *Handler) setFlags(ctx context.Context, s *session, in flagArgs) (any, e
 		}
 		var targets []pbmail.Message
 		for _, m := range msgs {
-			if slices.Contains(m.Flags, kwSummary) {
+			if ownMessage(m.Flags) {
 				out.Skipped = append(out.Skipped, m.UID)
 			} else {
 				targets = append(targets, m)

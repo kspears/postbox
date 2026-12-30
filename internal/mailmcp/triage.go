@@ -471,7 +471,7 @@ func (h *Handler) replayItems(c *pbmail.Conn, folder string, uids []imap.UID) (m
 	}
 	out := map[imap.UID]replayItem{}
 	for _, m := range msgs {
-		if slices.Contains(m.Flags, kwSummary) {
+		if ownMessage(m.Flags) {
 			continue
 		}
 		var e entry

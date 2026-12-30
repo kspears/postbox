@@ -75,12 +75,12 @@ func newMCPServer(h *Handler) *mcp.Server {
 	}, tool(h, "create_folder", h.createFolder))
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "get_instructions",
-		Description: "The owner's cleanup instructions in force: text (empty when there are none) and changed, when they were saved. When newer text waits for the owner's flag, also pending, when it was saved; that text is not in force and is not shown. Follow text, and build any new save on text alone. Read them before cleaning up.",
+		Description: "The owner's cleanup instructions in force: text (empty when there are none) and changed, when they were saved. When newer text waits for the owner to accept it, also pending, when it was saved; that text is not in force and is not shown. Follow text, and build any new save on text alone. Read them before cleaning up.",
 		Annotations: readOnly,
 	}, readTool(h, "get_instructions", h.getInstructions))
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "update_instructions",
-		Description: "Save new cleanup instructions, text being the whole of them, at most 5,000 characters. Only on the owner's word in this conversation or from file_summary's moved_back list. They take effect once the owner flags the message in their mail app; tell them so. Logged, counted and shown in full in the next summary.",
+		Description: "Save new cleanup instructions, text being the whole of them, at most 5,000 characters. Only on the owner's word in this conversation or from file_summary's moved_back list. They take effect only once the owner accepts them; the answer says how, so tell them. Logged, counted and shown in full in the next summary.",
 		Annotations: &mcp.ToolAnnotations{DestructiveHint: new(false)},
 	}, tool(h, "update_instructions", h.updateInstructions))
 	mcp.AddTool(s, &mcp.Tool{

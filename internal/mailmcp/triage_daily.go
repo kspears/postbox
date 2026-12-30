@@ -47,6 +47,7 @@ type TriageAPI interface {
 	List(context.Context) ([]account.TriageMailbox, error)
 	Password(ctx context.Context, address string) (string, error)
 	Report(context.Context, account.TriageReport) error
+	Instructions(ctx context.Context, address string) (account.StoredInstructions, error)
 }
 
 type dailyBox struct {
@@ -56,7 +57,9 @@ type dailyBox struct {
 	// retry is when the next is.
 	failed       int
 	tried, retry time.Time
-	unsent       *account.TriageReport
+	// copied is set once the instructions the mailbox held were offered to mailctl.
+	copied bool
+	unsent *account.TriageReport
 }
 
 // TimeOfDay is a time each day in a time zone.
@@ -128,6 +131,10 @@ func (d *Daily) tick(ctx context.Context) {
 		if b.unsent != nil {
 			d.report(ctx, b)
 		}
+		if !b.copied && ctx.Err() == nil {
+			b.copied = true // tried once: a run does it too
+			d.copyInstructions(ctx, m.Address, b)
+		}
 		if now := d.Handler.now(); ctx.Err() == nil && (!now.Before(b.retry) || m.Requested.After(b.tried)) && d.due(m, b, now) {
 			d.run(ctx, m, b)
 		}
@@ -169,6 +176,11 @@ func (d *Daily) run(ctx context.Context, m account.TriageMailbox, b *dailyBox) {
 	b.ran, b.failed, b.retry = start, 0, time.Time{}
 	log.Printf("mailbox=%s triage: moved=%d kept=%d unsubscribed=%d unjudged=%d problem=%q: %s",
 		m.Address, res.Moved, res.Kept, res.Unsubscribed, res.Unjudged, res.Problem, plainLine(outcome))
+	if b.password != "" && res.Problem != ProblemMail && res.Problem != ProblemRefused {
+		if err := d.Handler.noticeChange(limited, m.Address, b.password, m.LastRun, start); err != nil {
+			log.Printf("mailbox=%s triage: could not tell the owner of changed instructions: %s", m.Address, plainLine(err.Error()))
+		}
+	}
 	b.unsent = &account.TriageReport{Address: m.Address, Time: b.ran, Moved: res.Moved, Kept: res.Kept, Problem: res.Problem}
 	d.report(ctx, b)
 }
@@ -177,6 +189,28 @@ func (d *Daily) run(ctx context.Context, m account.TriageMailbox, b *dailyBox) {
 func worthRetrying(res TriageResult, err error) bool {
 	return err != nil && res.Moved+res.Kept+res.Unsubscribed == 0 &&
 		(res.Problem == ProblemMail || res.Problem == ProblemInternal || res.Problem == ProblemClaude)
+}
+
+// copyInstructions has mailctl take over what a mailbox held, soon after the start rather than at the
+// next run, so that Postbox and the admin UI show it.
+func (d *Daily) copyInstructions(ctx context.Context, address string, b *dailyBox) {
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	in, err := d.API.Instructions(ctx, address)
+	if err == nil && !in.Known {
+		if b.password == "" {
+			if b.password, err = d.API.Password(ctx, address); err != nil {
+				b.password = ""
+			}
+			time.Sleep(d.settle)
+		}
+		if err == nil {
+			_, err = d.Handler.readInstructions(ctx, &session{mailbox: address, password: b.password})
+		}
+	}
+	if err != nil {
+		log.Printf("mailbox=%s triage: could not hand over the saved instructions, the next run tries again: %s", address, plainLine(err.Error()))
+	}
 }
 
 // triage makes one run, with a new password when there is none or the mail server refuses it.

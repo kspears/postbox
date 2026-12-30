@@ -109,6 +109,10 @@ func TestAccountAPINotConfigured(t *testing.T) {
 		{"POST", "/api/app-passwords", `{"name":"x"}`},
 		{"POST", "/api/app-passwords/revoke", `{"id":"x"}`},
 		{"POST", "/api/password", `{"current":"pw","new":"something long"}`},
+		{"GET", "/api/triage", ""},
+		{"PUT", "/api/triage", `{"on":true}`},
+		{"PUT", "/api/triage/instructions", `{"text":"x","version":0}`},
+		{"POST", "/api/triage/discard", `{"version":0}`},
 	} {
 		r := httptest.NewRequest(c.method, c.path, strings.NewReader(c.body))
 		r.Header.Set("Origin", origin)

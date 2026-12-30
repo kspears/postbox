@@ -33,6 +33,7 @@ func buildSummary(note string, entries []entry, trash, junk string) string {
 	headings := []string{
 		"Moved to Trash", "Moved to Junk", "Filed", "Could not move", "Unsubscribed",
 		"Could not unsubscribe", "Drafts saved", "Folders created", "Instructions changed",
+		"Instructions suggested",
 		"You moved these back", "Put back",
 	}
 	lines := map[string][]string{}
@@ -82,6 +83,11 @@ func buildSummary(note string, entries []entry, trash, junk string) string {
 				// flagging it.
 				lines["Instructions changed"] = append(lines["Instructions changed"],
 					oneLine(e.Time+unconfirmed(e))+" (replaces any unflagged instructions before it; in force once you flag it)\n"+indent(e.Text))
+			}
+		case actInstructionsSuggested:
+			if e.State != stateFailed {
+				lines["Instructions suggested"] = append(lines["Instructions suggested"],
+					oneLine(e.Time+unconfirmed(e))+" (not in force until someone accepts it in Postbox)\n"+indent(e.Text))
 			}
 		case actMovedBack:
 			add("You moved these back", e.Sender, e.Subject)

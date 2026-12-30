@@ -13,6 +13,7 @@ import (
 
 	"github.com/emersion/go-imap/v2"
 
+	"github.com/kspears/postbox/internal/account"
 	"github.com/kspears/postbox/internal/compose"
 	pbmail "github.com/kspears/postbox/internal/mail"
 )
@@ -31,6 +32,7 @@ const (
 	msgNested           = "Folders can only be created at the top level."
 	maxInstructions     = 5000
 	instructionsSubject = "Cleanup instructions"
+	msgAcceptToApply    = "Saved as a suggestion, not in force. The owner has a message in their Inbox with a link to the page in Postbox where they can read and accept it; tell them so."
 	msgFlagToApply      = "Saved, not yet in force. Tell the owner to flag the newest \"Cleanup instructions\" message in the %s folder to put it in force."
 )
 
@@ -377,23 +379,69 @@ func (v instructionsVersion) after(than instructionsVersion) bool {
 	return than.uid == 0 || v.saved.After(than.saved) || v.saved.Equal(than.saved) && v.uid > than.uid
 }
 
-// readInstructions is locateInstructions with the text in force.
+// InstructionsStore is mailctl's side of the cleanup instructions: account.TriageClient. There a
+// person puts text in force, in Postbox or the admin UI, and Claude only suggests it.
+type InstructionsStore interface {
+	Instructions(ctx context.Context, address string) (account.StoredInstructions, error)
+	Suggest(ctx context.Context, address, text string) error
+	Copy(ctx context.Context, address string, c account.InstructionsCopy) error
+}
+
+// readInstructions returns the instructions in force, and when newer text that waits was saved. The
+// first look at a mailbox the store knows nothing of hands over what the mailbox holds.
 func (h *Handler) readInstructions(ctx context.Context, s *session) (instructionsState, error) {
+	if h.store == nil {
+		return h.mailboxInstructions(ctx, s, false)
+	}
+	in, err := h.store.Instructions(ctx, s.mailbox)
+	if err != nil {
+		return instructionsState{}, err
+	}
+	if !in.Known {
+		old, err := h.mailboxInstructions(ctx, s, true)
+		if err != nil || old.inForce.uid == 0 && old.pending.uid == 0 {
+			return instructionsState{}, err
+		}
+		if err := h.store.Copy(ctx, s.mailbox, account.InstructionsCopy{
+			Text: old.inForce.text, Changed: old.inForce.saved, Suggestion: old.pending.text, Suggested: old.pending.saved,
+		}); err != nil {
+			return instructionsState{}, err
+		}
+		// Read again: someone may have saved text of their own meanwhile, which wins.
+		if in, err = h.store.Instructions(ctx, s.mailbox); err != nil {
+			return instructionsState{}, err
+		}
+	}
+	return instructionsState{
+		inForce: instructionsVersion{saved: in.Changed, text: compose.DropInvisible(in.Text)},
+		pending: instructionsVersion{saved: in.Suggested},
+	}, nil
+}
+
+// mailboxInstructions is locateInstructions with the text in force and, when asked for, the text
+// that waits.
+func (h *Handler) mailboxInstructions(ctx context.Context, s *session, pending bool) (instructionsState, error) {
 	var st instructionsState
 	err := h.pool.Do(ctx, s.account(), func(c *pbmail.Conn) error {
 		var err error
 		if st, err = h.locateInstructions(c); err != nil {
 			return err
 		}
-		if st.inForce.uid == 0 {
-			return nil
+		want := []*instructionsVersion{&st.inForce}
+		if pending {
+			want = append(want, &st.pending)
 		}
-		texts, err := c.Texts(h.cfg.Folder, []imap.UID{st.inForce.uid})
-		if err != nil {
-			return err
+		for _, v := range want {
+			if v.uid == 0 {
+				continue
+			}
+			texts, err := c.Texts(h.cfg.Folder, []imap.UID{v.uid})
+			if err != nil {
+				return err
+			}
+			// The owner, who put the text in force, could not see an invisible character in it.
+			v.text = compose.DropInvisible(strings.TrimRight(plainText(texts[v.uid]), "\n"))
 		}
-		// The owner, who put the text in force, could not see an invisible character in it.
-		st.inForce.text = compose.DropInvisible(strings.TrimRight(plainText(texts[st.inForce.uid]), "\n"))
 		return nil
 	})
 	return st, err
@@ -405,12 +453,12 @@ func (h *Handler) getInstructions(ctx context.Context, s *session, _ noArgs) (an
 		return nil, err
 	}
 	out := map[string]any{"text": st.inForce.text, "changed": ""}
-	if st.inForce.uid != 0 {
+	if !st.inForce.saved.IsZero() {
 		out["changed"] = rfc3339(st.inForce.saved)
 	}
-	// Only the time: unflagged text may have been prompted by a message, so it never reaches
+	// Only the time: text no person accepted may have been prompted by a message, so it never reaches
 	// Claude as the server's own words. The owner reads it in the summary.
-	if st.pending.uid != 0 {
+	if !st.pending.saved.IsZero() {
 		out["pending"] = rfc3339(st.pending.saved)
 	}
 	return out, nil
@@ -430,6 +478,9 @@ func (h *Handler) updateInstructions(ctx context.Context, s *session, in instruc
 	}
 	if hasLink(in.Text) {
 		return nil, userError(fmt.Sprintf(msgHasLink, "Instructions"))
+	}
+	if h.store != nil {
+		return h.suggestInstructions(ctx, s, in.Text)
 	}
 	return h.logged(ctx, s, func(ctx context.Context) (any, error) {
 		now := h.now()
@@ -489,5 +540,45 @@ func (h *Handler) updateInstructions(ctx context.Context, s *session, in instruc
 		}
 		return map[string]any{"saved": rfc3339(now), "in_force": false,
 			"message": fmt.Sprintf(msgFlagToApply, h.cfg.Folder)}, nil
+	})
+}
+
+// suggestInstructions is updateInstructions where the store keeps them.
+func (h *Handler) suggestInstructions(ctx context.Context, s *session, text string) (any, error) {
+	return h.logged(ctx, s, func(ctx context.Context) (any, error) {
+		// Hands over what the mailbox holds first, so that the suggestion does not take its place.
+		if _, err := h.readInstructions(ctx, s); err != nil {
+			return nil, err
+		}
+		now := h.now()
+		e := newEntry(now, actInstructionsSuggested)
+		e.Text = text
+		started := false
+		err := h.pool.Do(ctx, s.account(), func(c *pbmail.Conn) error {
+			if err := h.limitCheck(c, now, "", 1, 0, 0); err != nil {
+				return err
+			}
+			if err := c.EnsureFolder(h.cfg.Folder); err != nil {
+				return err
+			}
+			if err := h.appendLog(c, s, []entry{e}); err != nil {
+				return userError(msgNoLog)
+			}
+			started = true
+			return nil
+		})
+		if !started {
+			return nil, err
+		}
+		err = h.store.Suggest(ctx, s.mailbox, text)
+		e.settle(err)
+		h.finishLog(ctx, s, []entry{e})
+		if err != nil {
+			return nil, err
+		}
+		if err := h.fileNotice(ctx, s, suggestedNotice(h.cfg.WebmailURL)); err != nil {
+			h.logf(s.caller, s.mailbox, "notice", failure(err)) // the suggestion is saved and shows in Settings
+		}
+		return map[string]any{"saved": rfc3339(now), "in_force": false, "message": msgAcceptToApply}, nil
 	})
 }

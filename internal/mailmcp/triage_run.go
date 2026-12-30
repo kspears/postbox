@@ -225,7 +225,7 @@ type newItem struct {
 func (h *Handler) newMail(ctx context.Context, s *session, since time.Time) (out []newItem, answered []decision, err error) {
 	var uids []imap.UID
 	err = h.pool.Do(ctx, s.account(), func(c *pbmail.Conn) error {
-		stays := []imap.Flag{imap.FlagFlagged, imap.FlagAnswered, kwKept, kwMoved, kwSummary, kwTriaged}
+		stays := []imap.Flag{imap.FlagFlagged, imap.FlagAnswered, kwKept, kwMoved, kwSummary, kwNotice, kwTriaged}
 		unjudged, err := c.Find("INBOX", &imap.SearchCriteria{Since: since.AddDate(0, 0, -1), NotFlag: append(slices.Clone(stays), kwTriagedUnread)})
 		if err != nil {
 			return err

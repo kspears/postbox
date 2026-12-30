@@ -29,17 +29,20 @@
   import { mediumDate } from './listFormat';
   import type RichEditor from './RichEditor.svelte';
   import { strings } from './strings';
+  import TriageSettings from './TriageSettings.svelte';
 
   interface Props {
     account: string;
     preferences: Preferences;
     identities: Identity[];
     accountAPI: boolean;
+    /** Opened by a link to "Daily triage". */
+    showTriage: boolean;
     onPreferences: (p: Preferences) => void;
     onIdentities: (list: Identity[]) => void;
     onClose: () => void;
   }
-  const { account, preferences, identities, accountAPI, onPreferences, onIdentities, onClose }: Props = $props();
+  const { account, preferences, identities, accountAPI, showTriage, onPreferences, onIdentities, onClose }: Props = $props();
 
   let dialog = $state<HTMLDialogElement>();
   $effect(() => {
@@ -187,13 +190,13 @@
   // --- the password again ---
   // Changing passkeys needs the password entered recently; the change waits here until it is.
   // null while asking: nothing to run after (adding a passkey is started again by its button).
-  let waiting = $state<{ then: (() => Promise<void>) | null; where: 'passkeys' | 'apps' } | null>(null);
+  let waiting = $state<{ then: (() => Promise<void>) | null; where: 'passkeys' | 'apps' | 'triage' } | null>(null);
   let confirmText = $state('');
   let confirmProblem = $state('');
   let confirmWorking = $state(false);
   let addButton = $state<HTMLButtonElement>();
 
-  function confirmFirst(then: (() => Promise<void>) | null, where: 'passkeys' | 'apps' = 'passkeys'): void {
+  function confirmFirst(then: (() => Promise<void>) | null, where: 'passkeys' | 'apps' | 'triage' = 'passkeys'): void {
     waiting = { then, where };
     confirmText = '';
     confirmProblem = '';
@@ -389,9 +392,9 @@
   ] as const;
 </script>
 
-{#snippet confirmForm()}
+{#snippet askPassword()}
   {#if waiting}
-    {const text = $derived(waiting.where === 'apps' ? strings.settings.confirmAppPassword : strings.settings.confirm)}
+    {const text = $derived({ passkeys: strings.settings.confirm, apps: strings.settings.confirmAppPassword, triage: strings.settings.confirmTriage }[waiting.where])}
     <form class="identity" onsubmit={confirm} aria-label={text}>
       <p class="note">{text}</p>
       <label>
@@ -472,7 +475,7 @@
         {/each}
       </ul>
       {#if passkeyProblem}<p class="error-banner" role="alert">{passkeyProblem}</p>{/if}
-      {#if waiting?.where === 'passkeys'}{@render confirmForm()}{/if}
+      {#if waiting?.where === 'passkeys'}{@render askPassword()}{/if}
       <button type="button" class="add" disabled={working} onclick={addPasskey} bind:this={addButton}>{strings.settings.addPasskey}</button>
       <label class="require">
         <input
@@ -489,6 +492,10 @@
   {/if}
 
   {#if accountAPI}
+    <TriageSettings focus={showTriage} confirmFirst={(then) => confirmFirst(then, 'triage')} {reloadIfSignedOut}>
+      {#snippet confirmForm()}{#if waiting?.where === 'triage'}{@render askPassword()}{/if}{/snippet}
+    </TriageSettings>
+
     <section aria-labelledby="apps-heading">
       <h3 id="apps-heading">{strings.settings.appPasswords}</h3>
       <p class="note">{strings.settings.appPasswordsIntro}</p>
@@ -525,7 +532,7 @@
             </tbody>
           </table>
         {/if}
-        {#if waiting?.where === 'apps'}{@render confirmForm()}{/if}
+        {#if waiting?.where === 'apps'}{@render askPassword()}{/if}
         {#if shown}
           <div class="secret-box">
             <code class="secret" aria-label={strings.settings.appPasswordSecret}>{shown.secret}</code>

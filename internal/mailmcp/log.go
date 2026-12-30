@@ -24,7 +24,9 @@ const (
 	actDraftSaved          = "draft_saved"
 	actFolderCreated       = "folder_created"
 	actInstructionsChanged = "instructions_changed"
-	actSummaryFiled        = "summary_filed"
+	// Suggested where mailctl keeps the instructions, for a person to accept.
+	actInstructionsSuggested = "instructions_suggested"
+	actSummaryFiled          = "summary_filed"
 
 	statePending = "pending"
 	stateDone    = "done"

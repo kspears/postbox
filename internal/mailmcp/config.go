@@ -31,8 +31,11 @@ type Config struct {
 	// AccountAPIURL is mailctl's account API, which says whose daily triage is on. Empty leaves
 	// triage out, and the settings below unset.
 	AccountAPIURL string
-	TriageKey     string
-	AnthropicKey  string
+	// WebmailURL is Postbox's address, for links to it in the messages about instructions. Empty
+	// leaves the link out.
+	WebmailURL   string
+	TriageKey    string
+	AnthropicKey string
 	// TriageModel is the model asked, or empty for the default.
 	TriageModel string
 	TriageAt    TimeOfDay
@@ -101,6 +104,13 @@ func FromEnv(getenv func(string) string) (Config, error) {
 			if *into = strings.TrimSpace(getenv(name)); *into == "" {
 				return Config{}, fmt.Errorf("POSTBOX_ACCOUNT_API_URL is set but %s is not; daily triage needs it", name)
 			}
+		}
+		if v := getenv("POSTBOX_PUBLIC_URL"); v != "" {
+			u, err := config.PublicURL(v)
+			if err != nil {
+				return Config{}, err
+			}
+			c.WebmailURL = u.String()
 		}
 		c.TriageModel = getenv("POSTBOX_TRIAGE_MODEL")
 		if c.TriageAt, err = ParseTimeOfDay(cmp.Or(getenv("POSTBOX_TRIAGE_TIME"), DefaultTriageTime)); err != nil {
