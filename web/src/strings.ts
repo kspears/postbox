@@ -53,6 +53,7 @@ export const strings = {
     rich: 'Rich text',
     plain: 'Plain text',
     identities: 'Identities',
+    identitiesIntro: 'The names and addresses you can send from, each with its own signature.',
     addIdentity: 'Add identity',
     edit: (email: string) => `Edit ${email}`,
     editShort: 'Edit',

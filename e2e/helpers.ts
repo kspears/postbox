@@ -195,7 +195,7 @@ export async function structureOf(account: string, folder: string, subject: stri
   return (await fetchBySubject(account, folder, subject, 'BODYSTRUCTURE')).toLowerCase();
 }
 
-export type SettingsSection = 'General' | 'Identities' | 'Sign-in' | 'App passwords';
+export type SettingsSection = 'General' | 'Identities' | 'Daily triage' | 'Sign-in' | 'App passwords';
 
 /** Opens Settings from the account menu, at section, and returns the page. */
 export async function openSettings(page: Page, section: SettingsSection = 'General'): Promise<Locator> {

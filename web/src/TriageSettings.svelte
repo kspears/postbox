@@ -35,6 +35,8 @@
   let filled = $state('');
   let base = 0;
   let baseText = ''; // the saved text of that version
+  // Where problem and done show: beside what was changed.
+  let spot = $state<'suggestion' | 'switch' | 'text'>('text');
   let problem = $state('');
   let done = $state('');
   // The saved text, shown after a save was refused because it changed.
@@ -80,8 +82,9 @@
   }
 
   // Runs one change, then shows the state it left. keepText keeps unsaved text in the box.
-  async function change(run: () => ReturnType<typeof setTriage>, message: string, keepText: boolean): Promise<void> {
+  async function change(run: () => ReturnType<typeof setTriage>, message: string, keepText: boolean, where: typeof spot): Promise<void> {
     if (working) return;
+    spot = where;
     working = true;
     problem = done = '';
     conflict = null;
@@ -108,20 +111,22 @@
   function save(event: SubmitEvent): void {
     event.preventDefault();
     if ([...text.trim()].length > 5000) {
+      spot = 'text';
       problem = t.tooLong;
       done = '';
       return;
     }
-    void change(() => saveInstructions(text, base), t.saved, false);
+    void change(() => saveInstructions(text, base), t.saved, false, 'text');
   }
 
   function accept(): void {
     const suggested = status?.suggestion?.text;
-    if (suggested !== undefined) void change(() => saveInstructions(suggested, version()), t.accepted, unsaved);
+    if (suggested !== undefined) void change(() => saveInstructions(suggested, version()), t.accepted, unsaved, 'suggestion');
   }
 
   async function turnOn(): Promise<void> {
     if (working) return;
+    spot = 'switch';
     working = true;
     problem = done = '';
     conflict = null;
@@ -140,15 +145,19 @@
   const runProblem = (code: string): string => t.problems[code] ?? t.problem;
 </script>
 
+{#snippet outcome()}
+  {#if problem}<p class="error-banner" role="alert">{problem}</p>{/if}
+  {#if done}<p class="note" role="status">{done}</p>{/if}
+{/snippet}
+
 {#if phase !== 'hidden'}
   <section aria-labelledby="triage-heading">
     <h2 id="triage-heading">{t.heading}</h2>
-    <p class="note">{t.intro}</p>
     {#if phase === 'unavailable'}
       <p class="error-banner" role="alert">{t.unavailable}</p>
     {:else if status}
       {#if status.suggestion}
-        <div class="box" role="group" aria-labelledby="suggestion-heading">
+        <div class="settings-card box" role="group" aria-labelledby="suggestion-heading">
           <h3 id="suggestion-heading">{t.suggestionHeading}</h3>
           <p class="note">{t.suggestionNote}</p>
           <div class="compare">
@@ -163,66 +172,67 @@
           </div>
           <div class="buttons">
             <button type="button" class="primary" disabled={working} onclick={accept}>{t.accept}</button>
-            <button type="button" disabled={working} onclick={() => change(() => discardSuggestion(version()), t.discarded, true)}>{t.discard}</button>
+            <button type="button" disabled={working} onclick={() => change(() => discardSuggestion(version()), t.discarded, true, 'suggestion')}>{t.discard}</button>
           </div>
+          {#if spot === 'suggestion'}{@render outcome()}{/if}
         </div>
       {/if}
 
-      <form onsubmit={save}>
-        <label for="triage-text">{t.instructions}</label>
-        <textarea id="triage-text" rows="8" readonly={working} bind:value={text}></textarea>
-        <p class="note">
-          {#if !status.changed}{t.starter}{:else if status.copied}{t.copied(mediumDate(status.changed))}{:else if status.changedBy}{t.changedBy(status.changedBy, mediumDate(status.changed))}{:else}{t.changedByYou(
-              mediumDate(status.changed),
-            )}{/if}
-          {t.folderHint}
-        </p>
-        {#if conflict !== null}
-          <div role="alert">
-            <p class="error-banner">{t.changedMeanwhile}</p>
-            <pre>{conflict || t.nothingSaved}</pre>
-          </div>
-        {/if}
-        <div class="buttons"><button type="submit" class="primary" disabled={working}>{t.save}</button></div>
-      </form>
-      {#if problem}<p class="error-banner" role="alert">{problem}</p>{/if}
-      {#if done}<p class="note" role="status">{done}</p>{/if}
-
-      <div class="switch">
-        <span>
-          {status.on ? t.on : t.off}
-          {#if status.lastRun}
-            {t.lastRun(mediumDate(status.lastRun.time), status.lastRun.moved, status.lastRun.kept)}
-            {#if status.lastRun.problem}{runProblem(status.lastRun.problem)}{/if}
-          {:else if status.on}{t.noRun}{/if}
-        </span>
-        {#if status.on}
-          <button type="button" disabled={working} onclick={() => change(() => setTriage(false), t.turnedOffNote, true)}>{t.turnOff}</button>
-        {:else}
-          <button type="button" disabled={working || !status.text} onclick={turnOn}>{t.turnOn}</button>
-        {/if}
+      <div class="settings-card">
+        <div class="switch">
+          <span>
+            <strong>{status.on ? t.on : t.off}</strong>
+            {#if status.lastRun}
+              {t.lastRun(mediumDate(status.lastRun.time), status.lastRun.moved, status.lastRun.kept)}
+              {#if status.lastRun.problem}{runProblem(status.lastRun.problem)}{/if}
+            {:else if status.on}{t.noRun}{/if}
+          </span>
+          {#if status.on}
+            <button type="button" disabled={working} onclick={() => change(() => setTriage(false), t.turnedOffNote, true, 'switch')}>{t.turnOff}</button>
+          {:else}
+            <button type="button" disabled={working || !status.text} onclick={turnOn}>{t.turnOn}</button>
+          {/if}
+        </div>
+        <p class="note">{t.intro}</p>
+        {#if !status.text}<p class="note">{status.on ? t.nothingToFollow : t.saveFirst}</p>{/if}
+        {#if spot === 'switch'}{@render outcome()}{/if}
+        {@render confirmForm()}
       </div>
-      {#if !status.text}<p class="note">{status.on ? t.nothingToFollow : t.saveFirst}</p>{/if}
-      {@render confirmForm()}
+
+      <div class="settings-card">
+        <form onsubmit={save}>
+          <label for="triage-text">{t.instructions}</label>
+          <textarea id="triage-text" rows="8" readonly={working} bind:value={text}></textarea>
+          <p class="note">
+            {#if !status.changed}{t.starter}{:else if status.copied}{t.copied(mediumDate(status.changed))}{:else if status.changedBy}{t.changedBy(status.changedBy, mediumDate(status.changed))}{:else}{t.changedByYou(
+                mediumDate(status.changed),
+              )}{/if}
+            {t.folderHint}
+          </p>
+          {#if conflict !== null}
+            <div role="alert">
+              <p class="error-banner">{t.changedMeanwhile}</p>
+              <pre>{conflict || t.nothingSaved}</pre>
+            </div>
+          {/if}
+          <div class="buttons"><button type="submit" class="primary" disabled={working}>{t.save}</button></div>
+        </form>
+        {#if spot === 'text' || (spot === 'suggestion' && !status.suggestion)}{@render outcome()}{/if}
+      </div>
     {/if}
   </section>
 {/if}
 
 <style>
   h2 {
-    margin: 0 0 0.75rem;
+    margin: 0 0 1rem;
     font-size: 1.25rem;
     font-weight: 650;
     letter-spacing: -0.02em;
   }
 
-  h3,
   h4 {
     margin: 0;
-    font-size: 0.95rem;
-  }
-
-  h4 {
     font-size: 0.85rem;
     color: var(--text-muted);
   }
@@ -231,14 +241,20 @@
     margin: 0.25rem 0 0.5rem;
     padding: 0;
     font-size: 0.85rem;
+    line-height: 1.45;
     color: var(--text-muted);
   }
 
+  .note:last-child {
+    margin-bottom: 0;
+  }
+
+  .error-banner {
+    margin-top: 0.75rem;
+  }
+
   .box {
-    margin: 0.75rem 0;
-    padding: 0.75rem;
-    border: 1px solid var(--accent);
-    border-radius: 0.6rem;
+    border-color: var(--accent);
   }
 
   .compare {
@@ -268,14 +284,13 @@
   }
 
   label {
-    font-size: 0.9rem;
-    color: var(--text-muted);
+    font-weight: 600;
   }
 
   textarea {
     box-sizing: border-box;
     width: 100%;
-    margin-top: 0.25rem;
+    margin-top: 0.6rem;
     padding: 0.45rem 0.55rem;
     border: 1px solid var(--border);
     border-radius: 0.4rem;
@@ -290,7 +305,7 @@
     align-items: center;
     justify-content: space-between;
     gap: 0.75rem;
-    margin-top: 0.75rem;
+    margin-bottom: 0.5rem;
   }
 
   .switch button {

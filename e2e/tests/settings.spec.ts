@@ -99,6 +99,7 @@ test('the link to daily triage opens General where triage is not offered', async
 
 test('Settings at phone width: the list of sections, then one section, neither wider than the screen', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
+  await offerTriage(page);
   await signIn(page, account, seedPassword());
   await expectInbox(page);
   await page.getByRole('button', { name: /^Account:/ }).click();
@@ -109,7 +110,7 @@ test('Settings at phone width: the list of sections, then one section, neither w
   await expect(settings.getByRole('navigation')).toBeVisible();
   await expect(settings.getByRole('heading', { name: 'General' })).toBeHidden();
   expect(await fits(settings.getByRole('navigation'))).toBe(true);
-  for (const section of ['General', 'Identities', 'Sign-in', 'App passwords'] as const) {
+  for (const section of ['General', 'Identities', 'Daily triage', 'Sign-in', 'App passwords'] as const) {
     await showSection(settings, section);
     await expect(settings.getByRole('navigation')).toBeHidden();
     expect(await fits(settings.locator('.content'))).toBe(true);

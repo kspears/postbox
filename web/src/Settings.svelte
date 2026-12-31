@@ -428,7 +428,7 @@
 {#snippet askPassword()}
   {#if waiting}
     {const text = $derived({ passkeys: strings.settings.confirm, apps: strings.settings.confirmAppPassword, triage: strings.settings.confirmTriage }[waiting.where])}
-    <form class="identity" onsubmit={confirm} aria-label={text}>
+    <form class="fields inset" onsubmit={confirm} aria-label={text}>
       <p class="note">{text}</p>
       <label>
         {strings.settings.confirmPassword}
@@ -479,8 +479,8 @@
       {#if status === 'ready'}
         <div hidden={current !== 'general' || waitingForTriage}>
           <h2>{strings.settings.general}</h2>
-          <fieldset>
-            <legend>{strings.settings.appearance}</legend>
+          <fieldset class="settings-card">
+            <legend><h3>{strings.settings.appearance}</h3></legend>
             {#each appearances as a (a.value)}
               <label>
                 <input type="radio" name="appearance" checked={preferences.appearance === a.value} onchange={() => choose({ ...preferences, appearance: a.value })} />
@@ -489,8 +489,8 @@
             {/each}
           </fieldset>
 
-          <fieldset>
-            <legend>{strings.settings.newMessages}</legend>
+          <fieldset class="settings-card">
+            <legend><h3>{strings.settings.newMessages}</h3></legend>
             {#each modes as m (m.value)}
               <label>
                 <input type="radio" name="composer" checked={preferences.composer === m.value} onchange={() => choose({ ...preferences, composer: m.value })} />
@@ -502,64 +502,67 @@
 
         <section aria-labelledby="identities-heading" hidden={current !== 'identities'}>
           <h2 id="identities-heading">{strings.settings.identities}</h2>
-          <ul class="identities">
-            {#each identities as i (i.id)}
-              <li>
-                <span class="who">{i.name ? `${i.name} <${i.email}>` : i.email}</span>
-                <button type="button" onclick={() => edit(i)} aria-label={strings.settings.edit(i.email)}>{strings.settings.editShort}</button>
-                {#if i.email.toLowerCase() !== account.toLowerCase()}
-                  <button type="button" onclick={() => remove(i)} aria-label={strings.settings.remove(i.email)}>{strings.settings.removeShort}</button>
-                {/if}
-              </li>
-            {/each}
-          </ul>
-          {#if editing}
-            <form class="identity" onsubmit={save} aria-label={editing.id ? strings.settings.edit(editing.email) : strings.settings.addIdentity}>
-              <label>
-                {strings.settings.name}
-                <input bind:value={editing.name} />
-              </label>
-              <label>
-                {strings.settings.email}
-                <input
-                  type="email"
-                  required
-                  bind:value={editing.email}
-                  readonly={editing.id !== 0 && editing.email.toLowerCase() === account.toLowerCase()}
-                  aria-invalid={invalid}
-                />
-              </label>
-              <div class="signature">
-                <span class="label">{strings.settings.signature}</span>
-                {#await richReady then Editor}
-                  {#key editing.id}
-                    <Editor
-                      bind:this={editor}
-                      content={editing.signature}
-                      label={strings.settings.signature}
-                      images={new Map()}
-                      onChange={() => {}}
-                      onImages={async () => []}
-                      onFiles={() => {}}
-                    />
-                  {/key}
-                {/await}
-              </div>
-              <div class="buttons">
-                <button type="submit" class="primary">{strings.settings.save}</button>
-                <button type="button" onclick={() => (editing = null)}>{strings.settings.cancel}</button>
-              </div>
-            </form>
-          {:else}
-            <button type="button" class="add" onclick={() => edit({ id: 0, name: '', email: '', signature: '' })}>{strings.settings.addIdentity}</button>
-          {/if}
+          <p class="note intro">{strings.settings.identitiesIntro}</p>
+          <div class="settings-card">
+            <ul class="identities">
+              {#each identities as i (i.id)}
+                <li>
+                  <span class="who">{i.name ? `${i.name} <${i.email}>` : i.email}</span>
+                  <button type="button" onclick={() => edit(i)} aria-label={strings.settings.edit(i.email)}>{strings.settings.editShort}</button>
+                  {#if i.email.toLowerCase() !== account.toLowerCase()}
+                    <button type="button" onclick={() => remove(i)} aria-label={strings.settings.remove(i.email)}>{strings.settings.removeShort}</button>
+                  {/if}
+                </li>
+              {/each}
+            </ul>
+            {#if editing}
+              <form class="fields inset" onsubmit={save} aria-label={editing.id ? strings.settings.edit(editing.email) : strings.settings.addIdentity}>
+                <label>
+                  {strings.settings.name}
+                  <input bind:value={editing.name} />
+                </label>
+                <label>
+                  {strings.settings.email}
+                  <input
+                    type="email"
+                    required
+                    bind:value={editing.email}
+                    readonly={editing.id !== 0 && editing.email.toLowerCase() === account.toLowerCase()}
+                    aria-invalid={invalid}
+                  />
+                </label>
+                <div class="signature">
+                  <span class="label">{strings.settings.signature}</span>
+                  {#await richReady then Editor}
+                    {#key editing.id}
+                      <Editor
+                        bind:this={editor}
+                        content={editing.signature}
+                        label={strings.settings.signature}
+                        images={new Map()}
+                        onChange={() => {}}
+                        onImages={async () => []}
+                        onFiles={() => {}}
+                      />
+                    {/key}
+                  {/await}
+                </div>
+                <div class="buttons">
+                  <button type="submit" class="primary">{strings.settings.save}</button>
+                  <button type="button" onclick={() => (editing = null)}>{strings.settings.cancel}</button>
+                </div>
+              </form>
+            {:else}
+              <button type="button" class="add" onclick={() => edit({ id: 0, name: '', email: '', signature: '' })}>{strings.settings.addIdentity}</button>
+            {/if}
+          </div>
         </section>
 
         {#if passkeysSupported || accountAPI}
           <div hidden={current !== 'sign-in'}>
             <h2>{strings.settings.signIn}</h2>
             {#if passkeysSupported}
-              <section aria-labelledby="passkeys-heading">
+              <section class="settings-card" aria-labelledby="passkeys-heading">
                 <h3 id="passkeys-heading">{strings.settings.passkeys}</h3>
                 <ul class="identities">
                   {#each passkeys as p (p.id)}
@@ -578,24 +581,26 @@
                 {#if passkeyProblem}<p class="error-banner" role="alert">{passkeyProblem}</p>{/if}
                 {#if waiting?.where === 'passkeys'}{@render askPassword()}{/if}
                 <button type="button" class="add" disabled={working} onclick={addPasskey} bind:this={addButton}>{strings.settings.addPasskey}</button>
-                <label class="require">
-                  <input
-                    type="checkbox"
-                    role="switch"
-                    checked={required}
-                    disabled={passkeys.length === 0}
-                    onchange={(e) => require(e.currentTarget.checked)}
-                  />
-                  {strings.settings.requirePasskey}
-                </label>
-                <p class="note">{strings.settings.requireNote}</p>
+                <div class="more">
+                  <label class="require">
+                    <input
+                      type="checkbox"
+                      role="switch"
+                      checked={required}
+                      disabled={passkeys.length === 0}
+                      onchange={(e) => require(e.currentTarget.checked)}
+                    />
+                    {strings.settings.requirePasskey}
+                  </label>
+                  <p class="note">{strings.settings.requireNote}</p>
+                </div>
               </section>
             {/if}
 
             {#if accountAPI}
-              <section aria-labelledby="password-heading">
+              <section class="settings-card" aria-labelledby="password-heading">
                 <h3 id="password-heading">{strings.settings.changePassword}</h3>
-                <form class="identity" onsubmit={submitPassword}>
+                <form class="fields" onsubmit={submitPassword}>
                   <label>
                     {strings.settings.currentPassword}
                     <input type="password" autocomplete="current-password" required bind:value={currentPw} />
@@ -632,79 +637,83 @@
 
           <section aria-labelledby="apps-heading" hidden={current !== 'app-passwords'}>
             <h2 id="apps-heading">{strings.settings.appPasswords}</h2>
-            <p class="note">{strings.settings.appPasswordsIntro}</p>
-            {#if appState === 'throttled'}
-              <p class="error-banner" role="alert">{strings.errors.throttled}</p>
-            {:else if appState === 'unavailable'}
-              <p class="error-banner" role="alert">{strings.settings.appPasswordsUnavailable}</p>
-            {:else if appState === 'ready'}
-              {#if appList.length === 0}
-                <p class="note">{strings.settings.noAppPasswords}</p>
-              {:else}
-                <table class="apps">
-                  <thead>
-                    <tr>
-                      <th scope="col">{strings.settings.name}</th>
-                      <th scope="col">{strings.settings.colAccess}</th>
-                      <th scope="col">{strings.settings.colCreated}</th>
-                      <td></td>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {#each appList as a (a.id)}
-                      <tr>
-                        <td class="app-name">{a.name}</td>
-                        <td>{access(a)}</td>
-                        <td>{mediumDate(a.created)}</td>
-                        <td>
-                          <button type="button" aria-label={strings.settings.revokeLabel(a.name)} onclick={() => (revoking = a)}>
-                            {strings.settings.revoke}
-                          </button>
-                        </td>
-                      </tr>
-                    {/each}
-                  </tbody>
-                </table>
-              {/if}
-              {#if waiting?.where === 'apps'}{@render askPassword()}{/if}
-              {#if shown}
-                <div class="secret-box">
-                  <code class="secret" aria-label={strings.settings.appPasswordSecret}>{shown.secret}</code>
-                  <p class="note">{strings.settings.copyNow}</p>
-                  {#if copied}
-                    <p class="note" role="status">
-                      {copied === 'copied' ? strings.settings.copied : strings.settings.copyFailed}
-                    </p>
+            <p class="note intro">{strings.settings.appPasswordsIntro}</p>
+            {#if appState !== 'loading'}
+              <div class="settings-card">
+                {#if appState === 'throttled'}
+                  <p class="error-banner" role="alert">{strings.errors.throttled}</p>
+                {:else if appState === 'unavailable'}
+                  <p class="error-banner" role="alert">{strings.settings.appPasswordsUnavailable}</p>
+                {:else if appState === 'ready'}
+                  {#if appList.length === 0}
+                    <p class="note">{strings.settings.noAppPasswords}</p>
+                  {:else}
+                    <table class="apps">
+                      <thead>
+                        <tr>
+                          <th scope="col">{strings.settings.name}</th>
+                          <th scope="col">{strings.settings.colAccess}</th>
+                          <th scope="col">{strings.settings.colCreated}</th>
+                          <td></td>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {#each appList as a (a.id)}
+                          <tr>
+                            <td class="app-name">{a.name}</td>
+                            <td>{access(a)}</td>
+                            <td>{mediumDate(a.created)}</td>
+                            <td>
+                              <button type="button" aria-label={strings.settings.revokeLabel(a.name)} onclick={() => (revoking = a)}>
+                                {strings.settings.revoke}
+                              </button>
+                            </td>
+                          </tr>
+                        {/each}
+                      </tbody>
+                    </table>
                   {/if}
-                  <div class="buttons">
-                    <button type="button" onclick={copySecret}>{strings.settings.copy}</button>
-                    <button type="button" class="primary" onclick={() => (shown = null)}>{strings.settings.done}</button>
-                  </div>
-                </div>
-              {:else if creating}
-                <form class="identity" onsubmit={submitCreate} aria-label={strings.settings.createAppPassword}>
-                  <label>
-                    {strings.settings.name}
-                    <input required maxlength="64" autocomplete="off" bind:value={newName} aria-invalid={createProblem !== ''} />
-                  </label>
-                  <label class="check">
-                    <input type="checkbox" bind:checked={newCanSend} />
-                    {strings.settings.canSend}
-                  </label>
-                  <label class="check">
-                    <input type="checkbox" bind:checked={newCanDelete} />
-                    {strings.settings.canDelete}
-                  </label>
-                  <p class="note">{strings.settings.canDeleteHint}</p>
-                  {#if createProblem}<p class="error-banner" role="alert">{createProblem}</p>{/if}
-                  <div class="buttons">
-                    <button type="submit" class="primary" disabled={createWorking}>{strings.settings.create}</button>
-                    <button type="button" onclick={() => (creating = false)}>{strings.settings.cancel}</button>
-                  </div>
-                </form>
-              {:else if waiting?.where !== 'apps'}
-                <button type="button" class="add" onclick={startCreate}>{strings.settings.createAppPassword}</button>
-              {/if}
+                  {#if waiting?.where === 'apps'}{@render askPassword()}{/if}
+                  {#if shown}
+                    <div class="secret-box inset">
+                      <code class="secret" aria-label={strings.settings.appPasswordSecret}>{shown.secret}</code>
+                      <p class="note">{strings.settings.copyNow}</p>
+                      {#if copied}
+                        <p class="note" role="status">
+                          {copied === 'copied' ? strings.settings.copied : strings.settings.copyFailed}
+                        </p>
+                      {/if}
+                      <div class="buttons">
+                        <button type="button" onclick={copySecret}>{strings.settings.copy}</button>
+                        <button type="button" class="primary" onclick={() => (shown = null)}>{strings.settings.done}</button>
+                      </div>
+                    </div>
+                  {:else if creating}
+                    <form class="fields inset" onsubmit={submitCreate} aria-label={strings.settings.createAppPassword}>
+                      <label>
+                        {strings.settings.name}
+                        <input required maxlength="64" autocomplete="off" bind:value={newName} aria-invalid={createProblem !== ''} />
+                      </label>
+                      <label class="check">
+                        <input type="checkbox" bind:checked={newCanSend} />
+                        {strings.settings.canSend}
+                      </label>
+                      <label class="check">
+                        <input type="checkbox" bind:checked={newCanDelete} />
+                        {strings.settings.canDelete}
+                      </label>
+                      <p class="note">{strings.settings.canDeleteHint}</p>
+                      {#if createProblem}<p class="error-banner" role="alert">{createProblem}</p>{/if}
+                      <div class="buttons">
+                        <button type="submit" class="primary" disabled={createWorking}>{strings.settings.create}</button>
+                        <button type="button" onclick={() => (creating = false)}>{strings.settings.cancel}</button>
+                      </div>
+                    </form>
+                  {:else if waiting?.where !== 'apps'}
+                    <button type="button" class="add" onclick={startCreate}>{strings.settings.createAppPassword}</button>
+                  {/if}
+                {/if}
+              </div>
             {/if}
           </section>
         {/if}
@@ -739,14 +748,18 @@
     display: flex;
     align-items: center;
     gap: 0.5rem;
-    margin-top: 0.75rem;
   }
 
   .note {
-    margin: 0.25rem 0 0.5rem;
+    margin: 0.25rem 0 0;
     padding: 0;
     font-size: 0.85rem;
+    line-height: 1.45;
     color: var(--text-muted);
+  }
+
+  .intro {
+    margin-bottom: 1rem;
   }
 
   .settings {
@@ -754,7 +767,7 @@
     min-height: 0;
     display: grid;
     grid-template-columns: clamp(10rem, 17vw, 14rem) minmax(0, 1fr);
-    background: var(--surface);
+    background: var(--bg);
   }
 
   [hidden] {
@@ -856,7 +869,7 @@
 
     nav {
       border: none;
-      background: var(--surface);
+      background: var(--bg);
     }
 
     nav li {
@@ -884,31 +897,26 @@
   }
 
   h2 {
-    margin: 0 0 0.75rem;
+    margin: 0 0 1rem;
     font-size: 1.25rem;
     font-weight: 650;
     letter-spacing: -0.02em;
-  }
-
-  h3 {
-    margin: 1.5rem 0 0.5rem;
-    font-size: 1rem;
   }
 
   fieldset {
     display: flex;
     flex-wrap: wrap;
     gap: 1rem;
-    margin: 0 0 1.5rem;
-    padding: 0;
-    border: none;
   }
 
   legend {
+    float: left; /* inside the card's border, not on it */
     width: 100%;
-    margin-bottom: 0.4rem;
     padding: 0;
-    font-weight: 600;
+  }
+
+  legend h3 {
+    margin: 0;
   }
 
   .identities {
@@ -938,17 +946,21 @@
     color: var(--text-muted);
   }
 
-  .identity {
+  .fields {
     display: flex;
     flex-direction: column;
-    gap: 0.6rem;
-    margin-top: 1rem;
-    padding: 0.75rem;
-    border: 1px solid var(--border);
-    border-radius: 0.6rem;
+    gap: 0.75rem;
   }
 
-  .identity label {
+  /* What a button in the card opened, or a setting of its own under a list. */
+  .inset,
+  .more {
+    margin-top: 1rem;
+    padding-top: 1rem;
+    border-top: 1px solid var(--border);
+  }
+
+  .fields label {
     display: flex;
     flex-direction: column;
     gap: 0.25rem;
@@ -956,7 +968,7 @@
     color: var(--text-muted);
   }
 
-  .identity input {
+  .fields input {
     padding: 0.45rem 0.55rem;
     border: 1px solid var(--border);
     border-radius: 0.4rem;
@@ -964,13 +976,13 @@
     color: var(--text);
   }
 
-  .identity label.check {
+  .fields label.check {
     flex-direction: row;
     align-items: center;
     gap: 0.5rem;
   }
 
-  .identity label.check input {
+  .fields label.check input {
     padding: 0;
   }
 
@@ -992,15 +1004,18 @@
     border-bottom: 1px solid var(--border);
   }
 
-  .app-name {
-    overflow-wrap: anywhere;
+  .apps td:last-child {
+    padding-right: 0;
+    text-align: right;
   }
 
-  .secret-box {
-    margin-top: 0.75rem;
-    padding: 0.75rem;
-    border: 1px solid var(--border);
-    border-radius: 0.6rem;
+  .identities li:last-child,
+  .apps tbody tr:last-child td {
+    border-bottom: none;
+  }
+
+  .app-name {
+    overflow-wrap: anywhere;
   }
 
   .secret {
