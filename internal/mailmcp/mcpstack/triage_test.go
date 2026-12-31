@@ -131,7 +131,7 @@ func TestTriage(t *testing.T) {
 	for uid := range withSubject(t, box, "INBOX", "Cleanup summary") {
 		summary = bodyOf(t, box, "INBOX", uid)
 	}
-	for _, want := range []string{"Daily triage: 4 moved, 1 new left in the Inbox.", "Triage 3", "| Triage 1 | an ad", "| Triage 2 | no reason given", "| Triage 5 | spam", "older than 30 days"} {
+	for _, want := range []string{"Daily triage: 5 messages sorted: 4 moved, 1 kept.", "Triage 3", "| Triage 1 | an ad", "| Triage 2 | no reason given", "| Triage 5 | spam", "older than 30 days"} {
 		if !strings.Contains(summary, want) {
 			t.Errorf("the summary lacks %q:\n%s", want, summary)
 		}

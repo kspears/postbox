@@ -144,7 +144,12 @@ export const strings = {
     nothingToFollow: 'With no instructions, a run does nothing.',
     turnedOffNote: 'Turning it off moves nothing back.',
     noRun: 'No run yet.',
-    lastRun: (date: string, moved: number, kept: number) => `Last run ${date}: ${moved} moved, ${kept} left in the Inbox.`,
+    // The total comes first: "0 left in the Inbox" would read as an empty Inbox.
+    lastRun: (date: string, moved: number, kept: number) => {
+      const n = moved + kept
+      if (n === 0) return `Last run ${date}: no messages sorted.`
+      return `Last run ${date}: ${n === 1 ? '1 message' : `${n} messages`} sorted: ${moved} moved, ${kept} kept.`
+    },
     limitReached: 'This mailbox already has 10 app passwords, and daily triage needs one. Revoke one first.',
     unavailable: 'Daily triage is unavailable right now. Try again later.',
     suggestionHeading: 'Claude suggests new instructions',

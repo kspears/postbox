@@ -326,7 +326,7 @@ func TestTriageNote(t *testing.T) {
 		{msg: TriageMessage{Sender: "evil.com <x@example.org>", Subject: "Hi"}},
 	}
 	got := triageNote(TriageResult{Moved: 2, Kept: 3}, left, 0)
-	want := "Daily triage: 2 moved, 3 new left in the Inbox.\n- Ann <ann@example.org>: Lunch Moved to Trash\n- Shop <news@shop.example>\n- a sender whose name is a web address"
+	want := "Daily triage: 5 messages sorted: 2 moved, 3 kept.\n- Ann <ann@example.org>: Lunch Moved to Trash\n- Shop <news@shop.example>\n- a sender whose name is a web address"
 	if got != want {
 		t.Errorf("%q", got)
 	}
