@@ -210,7 +210,8 @@
             {t.folderHint}
           </p>
           {#if conflict !== null}
-            <div role="alert">
+            <!-- Accept and Discard are cards above, so what refused them may be off screen. -->
+            <div role="alert" {@attach (e: HTMLElement) => e.scrollIntoView({ block: 'nearest' })}>
               <p class="error-banner">{t.changedMeanwhile}</p>
               <pre>{conflict || t.nothingSaved}</pre>
             </div>
