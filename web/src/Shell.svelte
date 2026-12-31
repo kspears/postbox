@@ -44,7 +44,7 @@
   import { applyAppearance } from './appearance';
   import Settings from './Settings.svelte';
   import UndoNotice, { type Notice } from './UndoNotice.svelte';
-  import { closeConversation, closeSettings, openFolder, openMessage, openSettings, route } from './route.svelte';
+  import { closeConversation, closeSettings, followRename, openFolder, openMessage, openSettings, route } from './route.svelte';
   import { strings } from './strings';
 
   interface Props {
@@ -738,7 +738,7 @@
     if (!result.ok) return { error: result.error };
     const { name, delimiter } = result.value;
     const at = route.folder;
-    if (at === folder.name || at.startsWith(folder.name + delimiter)) openFolder(name + at.slice(folder.name.length));
+    if (at === folder.name || at.startsWith(folder.name + delimiter)) followRename(name + at.slice(folder.name.length));
     await loadFolders(true);
     return { name };
   }
@@ -815,7 +815,10 @@
   async function leave(everywhere: boolean): Promise<void> {
     leaving = true;
     signOutFailed = false;
-    if (await signOut(everywhere)) return onSignedOut();
+    if (await signOut(everywhere)) {
+      closeSettings(); // the next sign-in starts in the mail
+      return onSignedOut();
+    }
     leaving = false;
     signOutFailed = true;
   }
@@ -1021,6 +1024,7 @@
         account={account.account}
         folder={route.folder}
         id={route.conversation}
+        hidden={route.settings !== undefined}
         onBack={closeConversation}
         onRead={markedRead}
         onError={(e) => (listFailure = handle(e))}

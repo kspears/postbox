@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Locator, type Page } from '@playwright/test';
 import { expectInbox, fromIP, openSettings, seedPassword, showSection, signIn } from '../helpers';
 
 test.use(fromIP('203.0.113.170'));
@@ -41,10 +41,12 @@ test('Settings: each section has an address that a reload and the back button ke
 test('Settings: closing it returns to the open conversation, and a search closes it', async ({ page }) => {
   await signIn(page, account, seedPassword());
   await expectInbox(page);
-  await page.getByRole('region', { name: 'Conversations' }).getByRole('listitem').first().click();
+  await page.getByRole('region', { name: 'Conversations' }).getByRole('listitem').first().getByRole('link').click();
   await expect(page).toHaveURL(/\/folder\/INBOX\/\d+$/);
   const conversation = page.url();
   const settings = await openSettings(page);
+  await showSection(settings, 'Identities');
+  await page.reload();
   await page.getByRole('button', { name: 'Back to mail' }).click();
   await expect(page).toHaveURL(conversation);
 
@@ -102,13 +104,16 @@ test('Settings at phone width: the list of sections, then one section, neither w
   await page.getByRole('button', { name: /^Account:/ }).click();
   await page.getByRole('menuitem', { name: 'Settings' }).click();
   const settings = page.getByRole('region', { name: 'Settings', exact: true });
-  const fits = () => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth);
+  // Each scrolls by itself, so the page's own width would not show it.
+  const fits = (pane: Locator) => pane.evaluate((e) => e.scrollWidth <= e.clientWidth && e.clientWidth <= innerWidth);
   await expect(settings.getByRole('navigation')).toBeVisible();
   await expect(settings.getByRole('heading', { name: 'General' })).toBeHidden();
-  expect(await fits()).toBe(true);
-  await showSection(settings, 'App passwords');
-  await expect(settings.getByRole('navigation')).toBeHidden();
-  expect(await fits()).toBe(true);
-  await settings.getByRole('button', { name: 'Settings', exact: true }).click();
-  await expect(settings.getByRole('navigation')).toBeVisible();
+  expect(await fits(settings.getByRole('navigation'))).toBe(true);
+  for (const section of ['General', 'Identities', 'Sign-in', 'App passwords'] as const) {
+    await showSection(settings, section);
+    await expect(settings.getByRole('navigation')).toBeHidden();
+    expect(await fits(settings.locator('.content'))).toBe(true);
+    await settings.getByRole('button', { name: 'Settings', exact: true }).click();
+    await expect(settings.getByRole('navigation')).toBeVisible();
+  }
 });

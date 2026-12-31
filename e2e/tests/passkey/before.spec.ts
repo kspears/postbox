@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { addAuthenticator, addPasskey, expectInbox, expectSignInScreen, fromIP, seedPassword, signIn } from '../../helpers';
+import { addAuthenticator, addPasskey, closeSettings, expectInbox, expectSignInScreen, fromIP, seedPassword, signIn } from '../../helpers';
 
 // Criterion 5, first half. deploy/ci/test.sh then runs `postbox passkeys clear` for the account
 // and after.spec.ts signs in with the password.
@@ -24,6 +24,7 @@ test('with "Require passkey" on, password sign-in is refused, and other password
   await elsewhere.reload();
   await expectSignInScreen(elsewhere);
   await page.reload();
+  await closeSettings(page);
   await expectInbox(page);
 
   await signIn(elsewhere, account, seedPassword());

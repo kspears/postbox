@@ -17,10 +17,12 @@
     onCompose: (mode: 'reply' | 'replyAll' | 'forward', message: Message) => void;
     // Told the messages each time they load, so actions act on what is shown.
     onLoaded: (folder: string, id: number, messages: Message[]) => void;
+    /** Out of sight behind Settings: nothing is loaded, or marked read, until it shows. */
+    hidden: boolean;
     // The actions for this conversation.
     children?: Snippet;
   }
-  const { account, folder, id, onBack, onRead, onError, refresh, onCompose, onLoaded, children }: Props = $props();
+  const { account, folder, id, hidden, onBack, onRead, onError, refresh, onCompose, onLoaded, children }: Props = $props();
 
   let messages = $state<Message[]>([]);
   let gone = $state(false);
@@ -31,6 +33,7 @@
   $effect(() => {
     const want = { folder, id };
     void refresh;
+    if (hidden) return;
     let current = true;
     // A different conversation starts empty; the same one fetched again keeps what is on
     // screen until the new copy arrives.

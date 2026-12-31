@@ -72,18 +72,18 @@
     const target = section === 'index' ? nav : content;
     untrack(() => {
       waiting = null; // asked in the section just left
-      problem = '';
     });
     if (content) content.scrollTop = 0;
     target?.focus();
   });
 
-  let problem = $state('');
+  // Why the last change in a section failed, shown in that section: the answer can come late.
+  let problem = $state<{ in: SettingsSection; text: string } | null>(null);
 
   async function choose(p: Preferences): Promise<void> {
     onPreferences(p);
     const result = await savePreferences(p);
-    problem = result.ok ? '' : strings.settings.saveFailed;
+    problem = result.ok ? null : { in: 'general', text: strings.settings.saveFailed };
   }
 
   // The identity being edited: an existing one by id, or a new one (id 0).
@@ -103,10 +103,10 @@
     const result = await saveIdentity({ ...editing, signature: editor?.html() ?? '' });
     if (!result.ok) {
       invalid = true;
-      problem = strings.settings.identityFailed;
+      problem = { in: 'identities', text: strings.settings.identityFailed };
       return;
     }
-    problem = '';
+    problem = null;
     const saved = result.value;
     onIdentities(identities.some((i) => i.id === saved.id) ? identities.map((i) => (i.id === saved.id ? saved : i)) : [...identities, saved]);
     editing = null;
@@ -115,9 +115,10 @@
   async function remove(i: Identity): Promise<void> {
     const result = await deleteIdentity(i.id);
     if (!result.ok) {
-      problem = strings.settings.identityFailed;
+      problem = { in: 'identities', text: strings.settings.identityFailed };
       return;
     }
+    problem = null;
     onIdentities(identities.filter((x) => x.id !== i.id));
   }
 
@@ -199,9 +200,10 @@
     const result = await removePasskey(p.id);
     if (!result.ok) {
       if (result.error === 'confirm_needed') confirmFirst(() => forget(p));
-      else problem = strings.settings.saveFailed;
+      else problem = { in: 'sign-in', text: strings.settings.saveFailed };
       return;
     }
+    problem = null;
     passkeys = passkeys.filter((x) => x.id !== p.id);
     required = result.value.requirePasskey;
   }
@@ -209,10 +211,13 @@
   async function require(on: boolean): Promise<void> {
     required = on;
     const result = await setRequirePasskey(on);
-    if (result.ok) return;
+    if (result.ok) {
+      problem = null;
+      return;
+    }
     required = !on;
     if (result.error === 'confirm_needed') confirmFirst(() => require(on));
-    else problem = strings.settings.saveFailed;
+    else problem = { in: 'sign-in', text: strings.settings.saveFailed };
   }
 
   // --- the password again ---
@@ -469,7 +474,7 @@
       {:else if status === 'loading' || waitingForTriage}
         <p class="status">{strings.settings.loading}</p>
       {/if}
-      {#if problem}<p class="error-banner" role="alert">{problem}</p>{/if}
+      {#if problem?.in === current}<p class="error-banner" role="alert">{problem.text}</p>{/if}
 
       {#if status === 'ready'}
         <div hidden={current !== 'general' || waitingForTriage}>

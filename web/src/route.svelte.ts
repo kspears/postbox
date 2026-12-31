@@ -24,11 +24,18 @@ function parseSettings(path: string): Route['settings'] {
   return sections.find((s) => path === `${settingsPath}/${s}`) ?? 'index';
 }
 
-/** What the address says is open. Settings opens over under. */
-function parse(under: Route): Route {
+/** What a history entry of Settings was opened over: go keeps it there, so it outlives a reload. */
+function savedUnder(): Route | undefined {
+  const s: unknown = history.state;
+  if (typeof s !== 'object' || s === null || !('folder' in s) || typeof s.folder !== 'string') return undefined;
+  return { folder: s.folder, conversation: 'conversation' in s && typeof s.conversation === 'number' ? s.conversation : undefined };
+}
+
+/** What the address says is open. Settings opens over what its entry was opened over, else fallback. */
+function parse(fallback: Route): Route {
   const { pathname, hash } = location;
   const settings = hash === triageHash ? 'triage' : parseSettings(pathname);
-  if (settings) return { ...under, settings };
+  if (settings) return { ...(savedUnder() ?? fallback), settings };
   if (!pathname.startsWith(folderPrefix)) return { folder: 'INBOX' };
   const [name = '', id] = pathname.slice(folderPrefix.length).split('/');
   try {
@@ -47,6 +54,8 @@ export function path(r: Route): string {
 
 export const route = $state<Route>(parse({ folder: 'INBOX' }));
 
+const entry = (r: Route): Route | null => (r.settings ? { folder: r.folder, conversation: r.conversation } : null);
+
 function show(next: Route): void {
   route.folder = next.folder;
   route.conversation = next.conversation;
@@ -55,18 +64,25 @@ function show(next: Route): void {
 
 // The link's own address is replaced, so the back button does not stop at it.
 function tidyAddress(): void {
-  if (location.hash === triageHash) history.replaceState(null, '', path(route));
+  if (location.hash === triageHash) history.replaceState(entry(route), '', path(route));
 }
 tidyAddress();
 
 function go(next: Route): void {
   if (next.folder === route.folder && next.conversation === route.conversation && next.settings === route.settings) return;
   show(next);
-  history.pushState(null, '', path(next));
+  history.pushState(entry(next), '', path(next));
 }
 
 export function openFolder(name: string): void {
   go({ folder: name });
+}
+
+/** Follows the open folder to its new name, leaving Settings open if it is. */
+export function followRename(name: string): void {
+  if (!route.settings) return openFolder(name);
+  show({ folder: name, settings: route.settings });
+  history.replaceState(entry(route), '', path(route));
 }
 
 export function openMessage(folder: string, id: number): void {
