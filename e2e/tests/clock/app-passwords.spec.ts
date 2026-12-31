@@ -7,7 +7,7 @@ test('app passwords criterion 2: creating an app password asks for the password 
   await signIn(page, 'appconfirm@example.test', seedPassword());
   await expectInbox(page);
   await advanceClock(page.request, baseURL!, 11 * 60);
-  const section = (await openSettings(page)).getByRole('region', { name: 'App passwords' });
+  const section = (await openSettings(page, 'App passwords')).getByRole('region', { name: 'App passwords' });
   await section.getByRole('button', { name: 'Create app password' }).click();
   const prompt = section.getByRole('form', { name: 'Enter your password to create an app password.' });
   await expect(prompt).toBeVisible();

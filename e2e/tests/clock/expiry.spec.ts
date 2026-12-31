@@ -81,7 +81,7 @@ test('ten minutes after sign-in, changing passkeys asks this tab for the passwor
   await expectInbox(page);
   await advanceClock(page.request, baseURL!, 11 * 60);
 
-  const settings = await openSettings(page);
+  const settings = await openSettings(page, 'Sign-in');
   await settings.getByRole('button', { name: 'Add a passkey' }).click();
   const prompt = settings.getByRole('form', { name: 'Enter your password to change passkeys.' });
   await expect(prompt).toBeVisible();

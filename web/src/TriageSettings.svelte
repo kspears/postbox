@@ -13,8 +13,8 @@
   import { strings } from './strings';
 
   interface Props {
-    /** Opened by a link to this section, so it is brought into view. */
-    focus: boolean;
+    /** Told whether daily triage is offered here, once that is known. */
+    onOffered: (offered: boolean) => void;
     /** Asks for the password again, then runs then. */
     confirmFirst: (then: () => Promise<void>) => void;
     /** The form confirmFirst shows, while it asks. */
@@ -22,7 +22,7 @@
     /** Reloads the page when error says the session ended. */
     reloadIfSignedOut: (error: ErrorCode) => boolean;
   }
-  const { focus, confirmFirst, confirmForm, reloadIfSignedOut }: Props = $props();
+  const { onOffered, confirmFirst, confirmForm, reloadIfSignedOut }: Props = $props();
 
   const t = strings.triage;
 
@@ -40,7 +40,6 @@
   // The saved text, shown after a save was refused because it changed.
   let conflict = $state<string | null>(null);
   let working = $state(false);
-  let heading = $state<HTMLElement>();
 
   // Takes the server's state. With keepText the box keeps what was typed in it.
   // Reports whether the state was read.
@@ -49,7 +48,10 @@
     if (!result.ok) {
       if (reloadIfSignedOut(result.error)) return false;
       if (status) problem = t.unavailable; // the box, and what was typed in it, stays
-      else if (result.error !== 'not_found') phase = 'unavailable';
+      else {
+        if (result.error !== 'not_found') phase = 'unavailable';
+        onOffered(result.error !== 'not_found');
+      }
       return false;
     }
     status = result.value;
@@ -59,6 +61,7 @@
       rebase(status);
     } else if (status.text === baseText) rebase(status);
     phase = 'ready';
+    onOffered(true);
     return true;
   }
 
@@ -69,9 +72,6 @@
 
   $effect(() => {
     void load();
-  });
-  $effect(() => {
-    if (focus && phase !== 'hidden') heading?.scrollIntoView();
   });
 
   function failed(error: ErrorCode): void {
@@ -142,22 +142,22 @@
 
 {#if phase !== 'hidden'}
   <section aria-labelledby="triage-heading">
-    <h3 id="triage-heading" bind:this={heading}>{t.heading}</h3>
+    <h2 id="triage-heading">{t.heading}</h2>
     <p class="note">{t.intro}</p>
     {#if phase === 'unavailable'}
       <p class="error-banner" role="alert">{t.unavailable}</p>
     {:else if status}
       {#if status.suggestion}
         <div class="box" role="group" aria-labelledby="suggestion-heading">
-          <h4 id="suggestion-heading">{t.suggestionHeading}</h4>
+          <h3 id="suggestion-heading">{t.suggestionHeading}</h3>
           <p class="note">{t.suggestionNote}</p>
           <div class="compare">
             <div>
-              <h5>{t.inUse}</h5>
+              <h4>{t.inUse}</h4>
               <pre>{#each diff?.before ?? [] as l, i (i)}{#if l.changed}<del>{l.line + '\n'}</del>{:else}{l.line + '\n'}{/if}{:else}{t.nothingSaved}{/each}</pre>
             </div>
             <div>
-              <h5>{t.suggested}</h5>
+              <h4>{t.suggested}</h4>
               <pre>{#each diff?.after ?? [] as l, i (i)}{#if l.changed}<ins>{l.line + '\n'}</ins>{:else}{l.line + '\n'}{/if}{:else}{t.nothingSaved}{/each}</pre>
             </div>
           </div>
@@ -209,18 +209,20 @@
 {/if}
 
 <style>
-  h3 {
-    margin: 1rem 0 0.5rem;
-    font-size: 1rem;
+  h2 {
+    margin: 0 0 0.75rem;
+    font-size: 1.25rem;
+    font-weight: 650;
+    letter-spacing: -0.02em;
   }
 
-  h4,
-  h5 {
+  h3,
+  h4 {
     margin: 0;
     font-size: 0.95rem;
   }
 
-  h5 {
+  h4 {
     font-size: 0.85rem;
     color: var(--text-muted);
   }
@@ -289,6 +291,10 @@
     justify-content: space-between;
     gap: 0.75rem;
     margin-top: 0.75rem;
+  }
+
+  .switch button {
+    flex: none;
   }
 
   .buttons {

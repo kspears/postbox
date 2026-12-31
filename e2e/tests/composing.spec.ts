@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { expectInbox, fetchBySubject, fromIP, openSettings, seedPassword, signIn, structureOf, subjectsIn, writeMessage } from '../helpers';
+import { closeSettings, expectInbox, fetchBySubject, fromIP, openSettings, seedPassword, signIn, structureOf, subjectsIn, writeMessage } from '../helpers';
 
 // Milestone 7: rich text, files, identities and signatures, and addresses offered as you type.
 test.use(fromIP('203.0.113.140'));
@@ -249,7 +249,7 @@ test('an image deleted before a send that failed late can be brought back and se
 test('criterion 23: signatures follow the From identity, and a refused sender keeps the draft', async ({ page }) => {
   await signIn(page, 'signer@example.test', seedPassword());
   await expectInbox(page);
-  const settings = await openSettings(page);
+  const settings = await openSettings(page, 'Identities');
   await settings.getByRole('button', { name: 'Edit signer@example.test' }).click();
   await settings.getByLabel('Name').fill('Sam Signer');
   await settings.getByRole('textbox', { name: 'Signature' }).fill('Sam Signer, Example Co');
@@ -265,7 +265,7 @@ test('criterion 23: signatures follow the From identity, and a refused sender ke
     await settings.getByRole('button', { name: 'Save' }).click();
     await expect(settings.getByRole('listitem').filter({ hasText: email! })).toBeVisible();
   }
-  await settings.getByRole('button', { name: 'Close' }).click();
+  await closeSettings(page);
 
   // A new message starts with the login identity's signature; changing From replaces it.
   await page.getByRole('button', { name: 'Compose', exact: true }).click();
@@ -343,7 +343,7 @@ test('Settings: appearance applies and stays; plain text makes new messages plai
   const settings = await openSettings(page);
   await settings.getByLabel('Dark').check();
   await settings.getByLabel('Plain text').check();
-  await settings.getByRole('button', { name: 'Close' }).click();
+  await closeSettings(page);
   // The colours themselves, not only color-scheme: a build that rewrites light-dark() to follow
   // the system would keep color-scheme right and the page wrong.
   const textColour = () => page.evaluate(() => getComputedStyle(document.body).color);
@@ -361,7 +361,7 @@ test('Settings: appearance applies and stays; plain text makes new messages plai
   await page.emulateMedia({ colorScheme: 'dark' });
   const again = await openSettings(page);
   await again.getByLabel('Light').check();
-  await again.getByRole('button', { name: 'Close' }).click();
+  await closeSettings(page);
   await expect.poll(textColour).toBe(lightText);
   await page.reload();
   await expectInbox(page);

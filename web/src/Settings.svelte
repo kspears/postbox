@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { tick } from 'svelte';
+  import { tick, untrack } from 'svelte';
   import {
     appPasswords as fetchAppPasswords,
     cancelled,
@@ -28,26 +28,54 @@
   import Dialog from './Dialog.svelte';
   import { mediumDate } from './listFormat';
   import type RichEditor from './RichEditor.svelte';
+  import type { SettingsSection } from './route.svelte';
   import { strings } from './strings';
   import TriageSettings from './TriageSettings.svelte';
 
   interface Props {
     account: string;
+    /** Whether preferences, identities and accountAPI are loaded. */
+    status: 'loading' | 'ready' | 'failed';
+    /** The section asked for; 'index' is the list of them. */
+    section: SettingsSection | 'index';
     preferences: Preferences;
     identities: Identity[];
     accountAPI: boolean;
-    /** Opened by a link to "Daily triage". */
-    showTriage: boolean;
     onPreferences: (p: Preferences) => void;
     onIdentities: (list: Identity[]) => void;
+    onSection: (section?: SettingsSection) => void;
     onClose: () => void;
   }
-  const { account, preferences, identities, accountAPI, showTriage, onPreferences, onIdentities, onClose }: Props = $props();
+  const { account, status, section, preferences, identities, accountAPI, onPreferences, onIdentities, onSection, onClose }: Props = $props();
 
-  let dialog = $state<HTMLDialogElement>();
+  // --- sections ---
+  // One shows at a time. All stay mounted, so going to another drops nothing typed in this one.
+
+  // undefined until the server has said whether it offers daily triage.
+  let triageOffered = $state<boolean>();
+  const available = $derived<{ id: SettingsSection; label: string }[]>([
+    { id: 'general', label: strings.settings.general },
+    { id: 'identities', label: strings.settings.identities },
+    ...(accountAPI && triageOffered ? [{ id: 'triage' as const, label: strings.triage.heading }] : []),
+    ...(passkeysSupported || accountAPI ? [{ id: 'sign-in' as const, label: strings.settings.signIn }] : []),
+    ...(accountAPI ? [{ id: 'app-passwords' as const, label: strings.settings.appPasswords }] : []),
+  ]);
+  // A link can ask for daily triage before it is known to be offered.
+  const waitingForTriage = $derived(section === 'triage' && accountAPI && triageOffered === undefined);
+  const current = $derived<SettingsSection>(available.find((s) => s.id === section)?.id ?? 'general');
+
+  let nav = $state<HTMLElement>();
+  let content = $state<HTMLElement>();
+  // On opening Settings and on every change of section, from the back button too. The control that
+  // had the focus may be gone: at phone width the list and a section replace each other.
   $effect(() => {
-    dialog?.showModal();
-    return () => dialog?.close();
+    const target = section === 'index' ? nav : content;
+    untrack(() => {
+      waiting = null; // asked in the section just left
+      problem = '';
+    });
+    if (content) content.scrollTop = 0;
+    target?.focus();
   });
 
   let problem = $state('');
@@ -411,236 +439,274 @@
   {/if}
 {/snippet}
 
-<dialog bind:this={dialog} aria-label={strings.settings.heading} onclose={onClose}>
-  <header>
-    <h2>{strings.settings.heading}</h2>
-    <button type="button" class="icon" aria-label={strings.compose.close} onclick={() => dialog?.close()}>×</button>
-  </header>
+{#snippet chevron()}
+  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <path d="M10 3.5 5.5 8l4.5 4.5" />
+  </svg>
+{/snippet}
 
-  {#if problem}<p class="error-banner" role="alert">{problem}</p>{/if}
-
-  <fieldset>
-    <legend>{strings.settings.appearance}</legend>
-    {#each appearances as a (a.value)}
-      <label>
-        <input type="radio" name="appearance" checked={preferences.appearance === a.value} onchange={() => choose({ ...preferences, appearance: a.value })} />
-        {a.label}
-      </label>
-    {/each}
-  </fieldset>
-
-  <fieldset>
-    <legend>{strings.settings.newMessages}</legend>
-    {#each modes as m (m.value)}
-      <label>
-        <input type="radio" name="composer" checked={preferences.composer === m.value} onchange={() => choose({ ...preferences, composer: m.value })} />
-        {m.label}
-      </label>
-    {/each}
-  </fieldset>
-
-  <section aria-labelledby="identities-heading">
-    <h3 id="identities-heading">{strings.settings.identities}</h3>
-    <ul class="identities">
-      {#each identities as i (i.id)}
-        <li>
-          <span class="who">{i.name ? `${i.name} <${i.email}>` : i.email}</span>
-          <button type="button" onclick={() => edit(i)} aria-label={strings.settings.edit(i.email)}>{strings.settings.editShort}</button>
-          {#if i.email.toLowerCase() !== account.toLowerCase()}
-            <button type="button" onclick={() => remove(i)} aria-label={strings.settings.remove(i.email)}>{strings.settings.removeShort}</button>
-          {/if}
-        </li>
-      {/each}
-    </ul>
-    {#if !editing}
-      <button type="button" class="add" onclick={() => edit({ id: 0, name: '', email: '', signature: '' })}>{strings.settings.addIdentity}</button>
-    {/if}
-  </section>
-
-  {#if passkeysSupported}
-    <section aria-labelledby="passkeys-heading">
-      <h3 id="passkeys-heading">{strings.settings.passkeys}</h3>
-      <ul class="identities">
-        {#each passkeys as p (p.id)}
-          <li>
-            <span class="who"
-              >{strings.settings.passkeyAdded(addedOn(p))}{#if p.lock === 'server'}<span class="lock"
-                  >{strings.settings.passkeyServerLock}</span
-                >{/if}</span
-            >
-            <button type="button" onclick={() => forget(p)} aria-label={strings.settings.removePasskey(addedOn(p))}>
-              {strings.settings.removeShort}
-            </button>
-          </li>
+<section class="settings" data-view={section === 'index' ? 'index' : 'section'} aria-label={strings.settings.heading}>
+  <nav bind:this={nav} tabindex="-1" aria-label={strings.settings.heading}>
+    <button type="button" class="back" onclick={onClose}>{@render chevron()}{strings.settings.back}</button>
+    <h1>{strings.settings.heading}</h1>
+    {#if status === 'ready'}
+      <ul>
+        {#each available as s (s.id)}
+          <li><button type="button" aria-current={s.id === current ? 'page' : undefined} onclick={() => onSection(s.id)}>{s.label}</button></li>
         {/each}
       </ul>
-      {#if passkeyProblem}<p class="error-banner" role="alert">{passkeyProblem}</p>{/if}
-      {#if waiting?.where === 'passkeys'}{@render askPassword()}{/if}
-      <button type="button" class="add" disabled={working} onclick={addPasskey} bind:this={addButton}>{strings.settings.addPasskey}</button>
-      <label class="require">
-        <input
-          type="checkbox"
-          role="switch"
-          checked={required}
-          disabled={passkeys.length === 0}
-          onchange={(e) => require(e.currentTarget.checked)}
-        />
-        {strings.settings.requirePasskey}
-      </label>
-      <p class="note">{strings.settings.requireNote}</p>
-    </section>
-  {/if}
+    {:else}
+      <p class="phone-only status">{status === 'loading' ? strings.settings.loading : strings.settings.loadFailed}</p>
+    {/if}
+  </nav>
 
-  {#if accountAPI}
-    <TriageSettings focus={showTriage} confirmFirst={(then) => confirmFirst(then, 'triage')} {reloadIfSignedOut}>
-      {#snippet confirmForm()}{#if waiting?.where === 'triage'}{@render askPassword()}{/if}{/snippet}
-    </TriageSettings>
+  <div class="content" bind:this={content} tabindex="-1">
+    <div class="column">
+      <button type="button" class="back phone-only" onclick={() => onSection()}>{@render chevron()}{strings.settings.heading}</button>
 
-    <section aria-labelledby="apps-heading">
-      <h3 id="apps-heading">{strings.settings.appPasswords}</h3>
-      <p class="note">{strings.settings.appPasswordsIntro}</p>
-      {#if appState === 'throttled'}
-        <p class="error-banner" role="alert">{strings.errors.throttled}</p>
-      {:else if appState === 'unavailable'}
-        <p class="error-banner" role="alert">{strings.settings.appPasswordsUnavailable}</p>
-      {:else if appState === 'ready'}
-        {#if appList.length === 0}
-          <p class="note">{strings.settings.noAppPasswords}</p>
-        {:else}
-          <table class="apps">
-            <thead>
-              <tr>
-                <th scope="col">{strings.settings.name}</th>
-                <th scope="col">{strings.settings.colAccess}</th>
-                <th scope="col">{strings.settings.colCreated}</th>
-                <td></td>
-              </tr>
-            </thead>
-            <tbody>
-              {#each appList as a (a.id)}
-                <tr>
-                  <td class="app-name">{a.name}</td>
-                  <td>{access(a)}</td>
-                  <td>{mediumDate(a.created)}</td>
-                  <td>
-                    <button type="button" aria-label={strings.settings.revokeLabel(a.name)} onclick={() => (revoking = a)}>
-                      {strings.settings.revoke}
-                    </button>
-                  </td>
-                </tr>
-              {/each}
-            </tbody>
-          </table>
-        {/if}
-        {#if waiting?.where === 'apps'}{@render askPassword()}{/if}
-        {#if shown}
-          <div class="secret-box">
-            <code class="secret" aria-label={strings.settings.appPasswordSecret}>{shown.secret}</code>
-            <p class="note">{strings.settings.copyNow}</p>
-            {#if copied}
-              <p class="note" role="status">
-                {copied === 'copied' ? strings.settings.copied : strings.settings.copyFailed}
-              </p>
+      {#if status === 'failed'}
+        <p class="error-banner" role="alert">{strings.settings.loadFailed}</p>
+      {:else if status === 'loading' || waitingForTriage}
+        <p class="status">{strings.settings.loading}</p>
+      {/if}
+      {#if problem}<p class="error-banner" role="alert">{problem}</p>{/if}
+
+      {#if status === 'ready'}
+        <div hidden={current !== 'general' || waitingForTriage}>
+          <h2>{strings.settings.general}</h2>
+          <fieldset>
+            <legend>{strings.settings.appearance}</legend>
+            {#each appearances as a (a.value)}
+              <label>
+                <input type="radio" name="appearance" checked={preferences.appearance === a.value} onchange={() => choose({ ...preferences, appearance: a.value })} />
+                {a.label}
+              </label>
+            {/each}
+          </fieldset>
+
+          <fieldset>
+            <legend>{strings.settings.newMessages}</legend>
+            {#each modes as m (m.value)}
+              <label>
+                <input type="radio" name="composer" checked={preferences.composer === m.value} onchange={() => choose({ ...preferences, composer: m.value })} />
+                {m.label}
+              </label>
+            {/each}
+          </fieldset>
+        </div>
+
+        <section aria-labelledby="identities-heading" hidden={current !== 'identities'}>
+          <h2 id="identities-heading">{strings.settings.identities}</h2>
+          <ul class="identities">
+            {#each identities as i (i.id)}
+              <li>
+                <span class="who">{i.name ? `${i.name} <${i.email}>` : i.email}</span>
+                <button type="button" onclick={() => edit(i)} aria-label={strings.settings.edit(i.email)}>{strings.settings.editShort}</button>
+                {#if i.email.toLowerCase() !== account.toLowerCase()}
+                  <button type="button" onclick={() => remove(i)} aria-label={strings.settings.remove(i.email)}>{strings.settings.removeShort}</button>
+                {/if}
+              </li>
+            {/each}
+          </ul>
+          {#if editing}
+            <form class="identity" onsubmit={save} aria-label={editing.id ? strings.settings.edit(editing.email) : strings.settings.addIdentity}>
+              <label>
+                {strings.settings.name}
+                <input bind:value={editing.name} />
+              </label>
+              <label>
+                {strings.settings.email}
+                <input
+                  type="email"
+                  required
+                  bind:value={editing.email}
+                  readonly={editing.id !== 0 && editing.email.toLowerCase() === account.toLowerCase()}
+                  aria-invalid={invalid}
+                />
+              </label>
+              <div class="signature">
+                <span class="label">{strings.settings.signature}</span>
+                {#await richReady then Editor}
+                  {#key editing.id}
+                    <Editor
+                      bind:this={editor}
+                      content={editing.signature}
+                      label={strings.settings.signature}
+                      images={new Map()}
+                      onChange={() => {}}
+                      onImages={async () => []}
+                      onFiles={() => {}}
+                    />
+                  {/key}
+                {/await}
+              </div>
+              <div class="buttons">
+                <button type="submit" class="primary">{strings.settings.save}</button>
+                <button type="button" onclick={() => (editing = null)}>{strings.settings.cancel}</button>
+              </div>
+            </form>
+          {:else}
+            <button type="button" class="add" onclick={() => edit({ id: 0, name: '', email: '', signature: '' })}>{strings.settings.addIdentity}</button>
+          {/if}
+        </section>
+
+        {#if passkeysSupported || accountAPI}
+          <div hidden={current !== 'sign-in'}>
+            <h2>{strings.settings.signIn}</h2>
+            {#if passkeysSupported}
+              <section aria-labelledby="passkeys-heading">
+                <h3 id="passkeys-heading">{strings.settings.passkeys}</h3>
+                <ul class="identities">
+                  {#each passkeys as p (p.id)}
+                    <li>
+                      <span class="who"
+                        >{strings.settings.passkeyAdded(addedOn(p))}{#if p.lock === 'server'}<span class="lock"
+                            >{strings.settings.passkeyServerLock}</span
+                          >{/if}</span
+                      >
+                      <button type="button" onclick={() => forget(p)} aria-label={strings.settings.removePasskey(addedOn(p))}>
+                        {strings.settings.removeShort}
+                      </button>
+                    </li>
+                  {/each}
+                </ul>
+                {#if passkeyProblem}<p class="error-banner" role="alert">{passkeyProblem}</p>{/if}
+                {#if waiting?.where === 'passkeys'}{@render askPassword()}{/if}
+                <button type="button" class="add" disabled={working} onclick={addPasskey} bind:this={addButton}>{strings.settings.addPasskey}</button>
+                <label class="require">
+                  <input
+                    type="checkbox"
+                    role="switch"
+                    checked={required}
+                    disabled={passkeys.length === 0}
+                    onchange={(e) => require(e.currentTarget.checked)}
+                  />
+                  {strings.settings.requirePasskey}
+                </label>
+                <p class="note">{strings.settings.requireNote}</p>
+              </section>
             {/if}
-            <div class="buttons">
-              <button type="button" onclick={copySecret}>{strings.settings.copy}</button>
-              <button type="button" class="primary" onclick={() => (shown = null)}>{strings.settings.done}</button>
-            </div>
+
+            {#if accountAPI}
+              <section aria-labelledby="password-heading">
+                <h3 id="password-heading">{strings.settings.changePassword}</h3>
+                <form class="identity" onsubmit={submitPassword}>
+                  <label>
+                    {strings.settings.currentPassword}
+                    <input type="password" autocomplete="current-password" required bind:value={currentPw} />
+                  </label>
+                  <label>
+                    {strings.settings.newPassword}
+                    <input type="password" autocomplete="new-password" required bind:value={newPw} />
+                  </label>
+                  <label>
+                    {strings.settings.confirmNewPassword}
+                    <input type="password" autocomplete="new-password" required bind:value={repeatPw} />
+                  </label>
+                  <label class="check">
+                    <input type="checkbox" bind:checked={alsoRevoke} />
+                    {strings.settings.alsoRevoke}
+                  </label>
+                  {#if pwProblem}<p class="error-banner" role="alert">{pwProblem}</p>{/if}
+                  {#if pwDone}<p class="note" role="status">{strings.settings.passwordChanged}</p>{/if}
+                  <div class="buttons">
+                    <button type="submit" class="primary" disabled={pwWorking}>{strings.settings.changePassword}</button>
+                  </div>
+                </form>
+              </section>
+            {/if}
           </div>
-        {:else if creating}
-          <form class="identity" onsubmit={submitCreate} aria-label={strings.settings.createAppPassword}>
-            <label>
-              {strings.settings.name}
-              <input required maxlength="64" autocomplete="off" bind:value={newName} aria-invalid={createProblem !== ''} />
-            </label>
-            <label class="check">
-              <input type="checkbox" bind:checked={newCanSend} />
-              {strings.settings.canSend}
-            </label>
-            <label class="check">
-              <input type="checkbox" bind:checked={newCanDelete} />
-              {strings.settings.canDelete}
-            </label>
-            <p class="note">{strings.settings.canDeleteHint}</p>
-            {#if createProblem}<p class="error-banner" role="alert">{createProblem}</p>{/if}
-            <div class="buttons">
-              <button type="submit" class="primary" disabled={createWorking}>{strings.settings.create}</button>
-              <button type="button" onclick={() => (creating = false)}>{strings.settings.cancel}</button>
-            </div>
-          </form>
-        {:else if !waiting}
-          <button type="button" class="add" onclick={startCreate}>{strings.settings.createAppPassword}</button>
+        {/if}
+
+        {#if accountAPI}
+          <div hidden={current !== 'triage'}>
+            <TriageSettings onOffered={(offered) => (triageOffered = offered)} confirmFirst={(then) => confirmFirst(then, 'triage')} {reloadIfSignedOut}>
+              {#snippet confirmForm()}{#if waiting?.where === 'triage'}{@render askPassword()}{/if}{/snippet}
+            </TriageSettings>
+          </div>
+
+          <section aria-labelledby="apps-heading" hidden={current !== 'app-passwords'}>
+            <h2 id="apps-heading">{strings.settings.appPasswords}</h2>
+            <p class="note">{strings.settings.appPasswordsIntro}</p>
+            {#if appState === 'throttled'}
+              <p class="error-banner" role="alert">{strings.errors.throttled}</p>
+            {:else if appState === 'unavailable'}
+              <p class="error-banner" role="alert">{strings.settings.appPasswordsUnavailable}</p>
+            {:else if appState === 'ready'}
+              {#if appList.length === 0}
+                <p class="note">{strings.settings.noAppPasswords}</p>
+              {:else}
+                <table class="apps">
+                  <thead>
+                    <tr>
+                      <th scope="col">{strings.settings.name}</th>
+                      <th scope="col">{strings.settings.colAccess}</th>
+                      <th scope="col">{strings.settings.colCreated}</th>
+                      <td></td>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {#each appList as a (a.id)}
+                      <tr>
+                        <td class="app-name">{a.name}</td>
+                        <td>{access(a)}</td>
+                        <td>{mediumDate(a.created)}</td>
+                        <td>
+                          <button type="button" aria-label={strings.settings.revokeLabel(a.name)} onclick={() => (revoking = a)}>
+                            {strings.settings.revoke}
+                          </button>
+                        </td>
+                      </tr>
+                    {/each}
+                  </tbody>
+                </table>
+              {/if}
+              {#if waiting?.where === 'apps'}{@render askPassword()}{/if}
+              {#if shown}
+                <div class="secret-box">
+                  <code class="secret" aria-label={strings.settings.appPasswordSecret}>{shown.secret}</code>
+                  <p class="note">{strings.settings.copyNow}</p>
+                  {#if copied}
+                    <p class="note" role="status">
+                      {copied === 'copied' ? strings.settings.copied : strings.settings.copyFailed}
+                    </p>
+                  {/if}
+                  <div class="buttons">
+                    <button type="button" onclick={copySecret}>{strings.settings.copy}</button>
+                    <button type="button" class="primary" onclick={() => (shown = null)}>{strings.settings.done}</button>
+                  </div>
+                </div>
+              {:else if creating}
+                <form class="identity" onsubmit={submitCreate} aria-label={strings.settings.createAppPassword}>
+                  <label>
+                    {strings.settings.name}
+                    <input required maxlength="64" autocomplete="off" bind:value={newName} aria-invalid={createProblem !== ''} />
+                  </label>
+                  <label class="check">
+                    <input type="checkbox" bind:checked={newCanSend} />
+                    {strings.settings.canSend}
+                  </label>
+                  <label class="check">
+                    <input type="checkbox" bind:checked={newCanDelete} />
+                    {strings.settings.canDelete}
+                  </label>
+                  <p class="note">{strings.settings.canDeleteHint}</p>
+                  {#if createProblem}<p class="error-banner" role="alert">{createProblem}</p>{/if}
+                  <div class="buttons">
+                    <button type="submit" class="primary" disabled={createWorking}>{strings.settings.create}</button>
+                    <button type="button" onclick={() => (creating = false)}>{strings.settings.cancel}</button>
+                  </div>
+                </form>
+              {:else if waiting?.where !== 'apps'}
+                <button type="button" class="add" onclick={startCreate}>{strings.settings.createAppPassword}</button>
+              {/if}
+            {/if}
+          </section>
         {/if}
       {/if}
-    </section>
-
-    <section aria-labelledby="password-heading">
-      <h3 id="password-heading">{strings.settings.changePassword}</h3>
-      <form class="identity" onsubmit={submitPassword}>
-        <label>
-          {strings.settings.currentPassword}
-          <input type="password" autocomplete="current-password" required bind:value={currentPw} />
-        </label>
-        <label>
-          {strings.settings.newPassword}
-          <input type="password" autocomplete="new-password" required bind:value={newPw} />
-        </label>
-        <label>
-          {strings.settings.confirmNewPassword}
-          <input type="password" autocomplete="new-password" required bind:value={repeatPw} />
-        </label>
-        <label class="check">
-          <input type="checkbox" bind:checked={alsoRevoke} />
-          {strings.settings.alsoRevoke}
-        </label>
-        {#if pwProblem}<p class="error-banner" role="alert">{pwProblem}</p>{/if}
-        {#if pwDone}<p class="note" role="status">{strings.settings.passwordChanged}</p>{/if}
-        <div class="buttons">
-          <button type="submit" class="primary" disabled={pwWorking}>{strings.settings.changePassword}</button>
-        </div>
-      </form>
-    </section>
-  {/if}
-
-  {#if editing}
-    <form class="identity" onsubmit={save} aria-label={editing.id ? strings.settings.edit(editing.email) : strings.settings.addIdentity}>
-      <label>
-        {strings.settings.name}
-        <input bind:value={editing.name} />
-      </label>
-      <label>
-        {strings.settings.email}
-        <input
-          type="email"
-          required
-          bind:value={editing.email}
-          readonly={editing.id !== 0 && editing.email.toLowerCase() === account.toLowerCase()}
-          aria-invalid={invalid}
-        />
-      </label>
-      <div class="signature">
-        <span class="label">{strings.settings.signature}</span>
-        {#await richReady then Editor}
-          {#key editing.id}
-            <Editor
-            bind:this={editor}
-            content={editing.signature}
-            label={strings.settings.signature}
-            images={new Map()}
-            onChange={() => {}}
-            onImages={async () => []}
-              onFiles={() => {}}
-            />
-          {/key}
-        {/await}
-      </div>
-      <div class="buttons">
-        <button type="submit" class="primary">{strings.settings.save}</button>
-        <button type="button" onclick={() => (editing = null)}>{strings.settings.cancel}</button>
-      </div>
-    </form>
-  {/if}
-</dialog>
+    </div>
+  </div>
+</section>
 
 {#if unfinished}
   <Dialog label={strings.settings.finishHeading} busy={working} onClose={() => (unfinished = null)}>
@@ -673,49 +739,154 @@
 
   .note {
     margin: 0.25rem 0 0.5rem;
+    padding: 0;
     font-size: 0.85rem;
     color: var(--text-muted);
   }
 
-  dialog {
-    width: min(36rem, calc(100vw - 2rem));
-    max-height: calc(100dvh - 2rem);
-    padding: 1rem 1.25rem 1.25rem;
-    border: none;
-    border-radius: 0.9rem;
+  .settings {
+    flex: 1;
+    min-height: 0;
+    display: grid;
+    grid-template-columns: clamp(10rem, 17vw, 14rem) minmax(0, 1fr);
     background: var(--surface);
-    color: var(--text);
-    box-shadow: var(--shadow);
   }
 
-  @media (max-width: 767px) {
-    dialog {
-      width: 100vw;
-      max-width: 100vw;
-      height: 100dvh;
-      max-height: 100dvh;
-      margin: 0;
-      border-radius: 0;
+  [hidden] {
+    display: none;
+  }
+
+  nav {
+    padding: 0.75rem 0.5rem;
+    border-right: 1px solid var(--border);
+    background: var(--rail);
+    overflow-y: auto;
+  }
+
+  nav:focus,
+  .content:focus {
+    outline: none;
+  }
+
+  nav ul {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+
+  nav li button,
+  .back {
+    border: none;
+    background: transparent;
+  }
+
+  nav li button {
+    width: 100%;
+    padding: 0.5rem 0.75rem;
+    text-align: left;
+  }
+
+  nav li button:hover,
+  .back:hover {
+    background: var(--hover);
+  }
+
+  .back {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    padding: 0.35rem 0.6rem 0.35rem 0.4rem;
+    color: var(--accent);
+  }
+
+  .back svg {
+    width: 1rem;
+    height: 1rem;
+    flex: none;
+  }
+
+  h1 {
+    margin: 0.75rem 0.75rem 0.6rem;
+    font-size: 1.25rem;
+    font-weight: 650;
+    letter-spacing: -0.02em;
+  }
+
+  .content {
+    overflow-y: auto;
+  }
+
+  .column {
+    max-width: 42rem;
+    padding: 1.5rem 2rem 3rem;
+  }
+
+  .status {
+    margin: 0;
+    color: var(--text-muted);
+  }
+
+  .phone-only {
+    display: none;
+  }
+
+  @media (min-width: 768px) {
+    nav [aria-current] {
+      background: var(--selected);
+      color: var(--accent);
+      font-weight: 600;
     }
   }
 
-  dialog::backdrop {
-    background: light-dark(#0003, #0008);
+  /* Phone width: the list of sections, or one section. */
+  @media (max-width: 767px) {
+    .settings {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    [data-view='index'] > .content,
+    [data-view='section'] > nav {
+      display: none;
+    }
+
+    nav {
+      border: none;
+      background: var(--surface);
+    }
+
+    nav li {
+      border-bottom: 1px solid var(--border);
+    }
+
+    nav li button {
+      padding-block: 0.85rem;
+      border-radius: 0;
+    }
+
+    .column {
+      padding: 0.75rem 1rem 2rem;
+    }
+
+    .back.phone-only {
+      display: inline-flex;
+      margin: 0 0 0.5rem -0.4rem;
+    }
+
+    .status.phone-only {
+      display: block;
+      margin: 0.75rem;
+    }
   }
 
-  header {
-    display: flex;
-    align-items: center;
-  }
-
-  header h2 {
-    flex: 1;
-    margin: 0;
-    font-size: 1.15rem;
+  h2 {
+    margin: 0 0 0.75rem;
+    font-size: 1.25rem;
+    font-weight: 650;
+    letter-spacing: -0.02em;
   }
 
   h3 {
-    margin: 1rem 0 0.5rem;
+    margin: 1.5rem 0 0.5rem;
     font-size: 1rem;
   }
 
@@ -723,7 +894,7 @@
     display: flex;
     flex-wrap: wrap;
     gap: 1rem;
-    margin: 1rem 0 0;
+    margin: 0 0 1.5rem;
     padding: 0;
     border: none;
   }
@@ -731,6 +902,7 @@
   legend {
     width: 100%;
     margin-bottom: 0.4rem;
+    padding: 0;
     font-weight: 600;
   }
 
@@ -854,12 +1026,6 @@
     background: var(--surface);
     color: var(--text);
     cursor: pointer;
-  }
-
-  .icon {
-    border: none;
-    font-size: 1.2rem;
-    color: var(--text-muted);
   }
 
   .add {

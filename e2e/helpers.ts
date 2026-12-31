@@ -195,14 +195,24 @@ export async function structureOf(account: string, folder: string, subject: stri
   return (await fetchBySubject(account, folder, subject, 'BODYSTRUCTURE')).toLowerCase();
 }
 
-export async function openSettings(page: Page): Promise<Locator> {
+export type SettingsSection = 'General' | 'Identities' | 'Sign-in' | 'App passwords';
+
+/** Opens Settings from the account menu, at section, and returns the page. */
+export async function openSettings(page: Page, section: SettingsSection = 'General'): Promise<Locator> {
   await page.getByRole('button', { name: /^Account:/ }).click();
   await page.getByRole('menuitem', { name: 'Settings' }).click();
-  return page.getByRole('dialog', { name: 'Settings' });
+  const settings = page.getByRole('region', { name: 'Settings', exact: true });
+  await showSection(settings, section);
+  return settings;
+}
+
+export async function showSection(settings: Locator, section: SettingsSection): Promise<void> {
+  await settings.getByRole('navigation').getByRole('button', { name: section, exact: true }).click();
+  await expect(settings.getByRole('heading', { name: section, exact: true })).toBeVisible();
 }
 
 export async function closeSettings(page: Page): Promise<void> {
-  await page.getByRole('dialog', { name: 'Settings' }).getByRole('button', { name: 'Close' }).click();
+  await page.getByRole('button', { name: 'Back to mail' }).click();
 }
 
 /** Gives page's browser a passkey provider: Chromium's virtual authenticator, which approves
@@ -227,7 +237,7 @@ export async function addAuthenticator(page: Page, prf = true): Promise<void> {
 /** Adds a passkey in Settings, through the second prompt when the first gave no key, and
  * leaves Settings open. */
 export async function addPasskey(page: Page): Promise<Locator> {
-  const settings = await openSettings(page);
+  const settings = await openSettings(page, 'Sign-in');
   const listed = settings.getByRole('listitem').filter({ hasText: /^Added / });
   const before = await listed.count();
   await settings.getByRole('button', { name: 'Add a passkey' }).click();
