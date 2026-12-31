@@ -25,6 +25,8 @@ const knownErrors = [
   'password_too_short',
   'password_too_long',
   'password_not_allowed',
+  'changed',
+  'text_too_long',
   'bad_request',
   'internal',
 ] as const;
@@ -656,4 +658,38 @@ export function revokeAppPassword(id: string): Promise<Result<void>> {
 
 export function changePassword(current: string, next: string, revokeAppPasswords: boolean): Promise<Result<{ revoked: number }>> {
   return call('POST', '/api/password', { current, new: next, revokeAppPasswords });
+}
+
+/** Daily triage as its owner sees it. */
+export interface Triage {
+  on: boolean;
+  /** What a save or a discard is based on; one based on an older version is refused. */
+  version: number;
+  text: string;
+  /** Absent until instructions were saved. */
+  changed?: string;
+  /** Who else changed them; empty for the owner. */
+  changedBy?: string;
+  /** Taken over from the mailbox, where who wrote them is not known. */
+  copied?: boolean;
+  lastRun?: { time: string; moved: number; kept: number; problem: string };
+  suggestion?: { text: string; time: string };
+}
+
+export function triage(): Promise<Result<Triage>> {
+  return call('GET', '/api/triage');
+}
+
+/** Switching it on needs the password entered recently. */
+export function setTriage(on: boolean): Promise<Result<void>> {
+  return call('PUT', '/api/triage', { on });
+}
+
+/** Puts text in force and drops the suggestion. */
+export function saveInstructions(text: string, version: number): Promise<Result<void>> {
+  return call('PUT', '/api/triage/instructions', { text, version });
+}
+
+export function discardSuggestion(version: number): Promise<Result<void>> {
+  return call('POST', '/api/triage/discard', { version });
 }

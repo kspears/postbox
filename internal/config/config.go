@@ -50,7 +50,7 @@ func FromEnv(getenv func(string) string) (Config, error) {
 	if c.SMTPAddr, err = HostPort("POSTBOX_SMTP_ADDR", getenv("POSTBOX_SMTP_ADDR")); err != nil {
 		return Config{}, err
 	}
-	if c.PublicURL, err = publicURL(getenv("POSTBOX_PUBLIC_URL")); err != nil {
+	if c.PublicURL, err = PublicURL(getenv("POSTBOX_PUBLIC_URL")); err != nil {
 		return Config{}, err
 	}
 	if v := getenv("POSTBOX_STATE"); v != "" {
@@ -126,11 +126,11 @@ func HostPort(name, v string) (string, error) {
 	return v, nil
 }
 
-// publicURL accepts an https:// origin. Plain http:// is accepted only for localhost and names
+// PublicURL accepts an https:// origin. Plain http:// is accepted only for localhost and names
 // under .localhost, which browsers treat as secure, so local runs and CI need no certificate.
 // The result is spelled the way a browser spells an origin (lower-case host, no default port),
 // because cookies and passkeys are checked against it.
-func publicURL(v string) (*url.URL, error) {
+func PublicURL(v string) (*url.URL, error) {
 	if v == "" {
 		return nil, fmt.Errorf("POSTBOX_PUBLIC_URL is required (https:// URL)")
 	}

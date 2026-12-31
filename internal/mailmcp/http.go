@@ -18,6 +18,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/kspears/postbox/internal/account"
 	"github.com/kspears/postbox/internal/clientip"
 	"github.com/kspears/postbox/internal/clock"
 	pbmail "github.com/kspears/postbox/internal/mail"
@@ -134,6 +135,8 @@ type Handler struct {
 	inFlight inFlight
 	unsub    *unsubscriber
 	mcp      http.Handler
+	// store is where the cleanup instructions live; nil keeps them in the mailbox.
+	store InstructionsStore
 	// prepared holds the mailboxes whose folders prepare has made sure of.
 	prepared sync.Map
 	// logMoved holds the mailboxes whose older log messages moveOldLog has moved.
@@ -376,6 +379,9 @@ func NewHandler(ctx context.Context, cfg Config, pool *pbmail.Pool, clk *clock.C
 	h := &Handler{cfg: cfg, pool: pool, clock: clk, throttle: newThrottle(clk.Now),
 		unsub: newUnsubscriber(cfg.OwnName, &tls.Config{MinVersion: tls.VersionTLS12})}
 	testUnsubscriber(h.unsub, cfg)
+	if cfg.AccountAPIURL != "" {
+		h.store = account.NewTriage(cfg.AccountAPIURL, cfg.TriageKey)
+	}
 	go func() {
 		t := time.NewTicker(time.Minute)
 		defer t.Stop()

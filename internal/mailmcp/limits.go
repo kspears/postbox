@@ -15,7 +15,7 @@ const (
 // moved back are not counted.
 var counted = map[string]bool{
 	actMoved: true, actUnsubscribed: true, actCouldNotUnsubscribe: true, actDraftSaved: true,
-	actFolderCreated: true, actInstructionsChanged: true,
+	actFolderCreated: true, actInstructionsChanged: true, actInstructionsSuggested: true,
 }
 
 // dayCount is one UTC day's counted entries.

@@ -169,7 +169,7 @@ func (h *Handler) doMove(ctx context.Context, s *session, in moveArgs, reasons m
 			switch {
 			case !ok:
 				results[uid] = moveOut{UID: uid, Result: "not_found"}
-			case slices.Contains(m.Flags, kwSummary):
+			case ownMessage(m.Flags):
 				results[uid] = moveOut{UID: uid, Result: "failed", Reason: msgOwnFolder}
 			case movedBack(in.Folder, m.Flags):
 				back = append(back, movedBackEntry(now, in.Folder, m))

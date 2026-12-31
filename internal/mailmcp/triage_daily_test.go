@@ -77,6 +77,9 @@ func (f *fakeAPI) Password(context.Context, string) (string, error) {
 	f.passwords++
 	return "aaaa-bbbb-cccc-dddd", nil
 }
+func (f *fakeAPI) Instructions(context.Context, string) (account.StoredInstructions, error) {
+	return account.StoredInstructions{Known: true}, nil
+}
 func (f *fakeAPI) Report(_ context.Context, r account.TriageReport) error {
 	if f.reportErr != nil {
 		return f.reportErr
@@ -323,7 +326,7 @@ func TestTriageNote(t *testing.T) {
 		{msg: TriageMessage{Sender: "evil.com <x@example.org>", Subject: "Hi"}},
 	}
 	got := triageNote(TriageResult{Moved: 2, Kept: 3}, left, 0)
-	want := "Daily triage: 2 moved, 3 new left in the Inbox.\n- Ann <ann@example.org>: Lunch Moved to Trash\n- Shop <news@shop.example>\n- a sender whose name is a web address"
+	want := "Daily triage: 5 messages sorted: 2 moved, 3 kept.\n- Ann <ann@example.org>: Lunch Moved to Trash\n- Shop <news@shop.example>\n- a sender whose name is a web address"
 	if got != want {
 		t.Errorf("%q", got)
 	}

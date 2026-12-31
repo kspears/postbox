@@ -55,7 +55,7 @@ func (h *Handler) doUnsubscribe(ctx context.Context, s *session, in unsubscribeA
 		if flags := msgs[0].Flags; triage && (msgs[0].Flagged || slices.Contains(flags, imap.FlagAnswered) || isKept(in.Folder, flags)) {
 			return userError(msgStays)
 		}
-		if slices.Contains(msgs[0].Flags, kwSummary) {
+		if ownMessage(msgs[0].Flags) {
 			return userError(msgOwnFolder)
 		}
 		if slices.Contains(msgs[0].Flags, kwFromJunk) {

@@ -24,7 +24,9 @@ const (
 	actDraftSaved          = "draft_saved"
 	actFolderCreated       = "folder_created"
 	actInstructionsChanged = "instructions_changed"
-	actSummaryFiled        = "summary_filed"
+	// Suggested where mailctl keeps the instructions, for a person to accept.
+	actInstructionsSuggested = "instructions_suggested"
+	actSummaryFiled          = "summary_filed"
 
 	statePending = "pending"
 	stateDone    = "done"
@@ -130,6 +132,9 @@ func entryOut(e entry) entry {
 	e.Reason = clip(e.Reason, maxLogReason)
 	e.MessageID = clip(e.MessageID, maxMessageID)
 	e.Text = compose.DropInvisible(e.Text)
+	if e.Action == actInstructionsSuggested {
+		e.Text = "" // for the owner, in Postbox: a message may have prompted it
+	}
 	return e
 }
 

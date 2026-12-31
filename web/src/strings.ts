@@ -117,6 +117,62 @@ export const strings = {
     passwordTooLong: 'Password must be at most 72 bytes.',
     passwordNotAllowed: 'That password has the form of an app password. Choose a different one.',
     passwordUnavailable: 'Could not change the password right now. Try again later.',
+    confirmTriage: 'Enter your password to turn on daily triage.',
+  },
+
+  triage: {
+    heading: 'Daily triage',
+    intro:
+      "Claude, by Anthropic, sorts your new mail by these instructions once a day. It is sent each message's sender and subject, your instructions, your folder names and what was done with that sender's recent mail, never a message's text. Whoever runs your mail server can read and change the instructions.",
+    instructions: 'What Claude should do with your new mail',
+    starter: 'Nothing is saved yet. This is a text to start from: change it as you like, then save it.',
+    folderHint: 'To file mail in a folder, make the folder first, then write, for example: File receipts into Receipts.',
+    changedByYou: (date: string) => `Last changed by you on ${date}.`,
+    changedBy: (who: string, date: string) => `Last changed by ${who} on ${date}.`,
+    copied: (date: string) => `Copied from the message in your mailbox that held them, dated ${date}.`,
+    save: 'Save instructions',
+    saved: 'Saved. Used from the next run.',
+    tooLong: 'Instructions can be at most 5,000 characters.',
+    changedMeanwhile: 'Not saved: the instructions or the suggestion changed since you opened this page. The saved text is now:',
+    changedUnread: 'Not saved: the instructions changed since you opened this page, and they could not be read. Save again to see them.',
+    nothingSaved: '(nothing saved)',
+    on: 'On.',
+    off: 'Off.',
+    turnOn: 'Turn on',
+    turnOff: 'Turn off',
+    saveFirst: 'Save your instructions first.',
+    nothingToFollow: 'With no instructions, a run does nothing.',
+    turnedOffNote: 'Turning it off moves nothing back.',
+    noRun: 'No run yet.',
+    // The total comes first: "0 left in the Inbox" would read as an empty Inbox.
+    lastRun: (date: string, moved: number, kept: number) => {
+      const n = moved + kept
+      if (n === 0) return `Last run ${date}: no messages sorted.`
+      return `Last run ${date}: ${n === 1 ? '1 message' : `${n} messages`} sorted: ${moved} moved, ${kept} kept.`
+    },
+    limitReached: 'This mailbox already has 10 app passwords, and daily triage needs one. Revoke one first.',
+    unavailable: 'Daily triage is unavailable right now. Try again later.',
+    suggestionHeading: 'Claude suggests new instructions',
+    suggestionNote: 'Not used until you accept them. Read them first: a message Claude read could have prompted them.',
+    inUse: 'In use now',
+    suggested: 'Suggested',
+    accept: 'Accept',
+    discard: 'Discard',
+    accepted: 'Accepted. Used from the next run.',
+    discarded: 'Discarded. Your instructions are unchanged.',
+    problems: {
+      no_instructions: 'There were no saved instructions, so nothing was done.',
+      claude_unavailable: 'Claude gave no usable answer for some of the mail, which stays in the Inbox until a later run.',
+      daily_limit: 'The daily limit on changes was reached. The rest waits for the next run.',
+      mailbox_full: 'The mailbox is full, so mail could not be moved.',
+    } as Record<string, string>,
+    problem: 'The run did not finish. It is tried again the next day.',
+    // Names no folder: triage files only into folders that exist.
+    starterText: `- Keep mail from people, and anything that needs a reply or an action from me.
+- Keep bills, receipts, appointments, travel and security alerts.
+- Move ads and marketing to Trash, and unsubscribe from them.
+- Move shipping updates and social media notifications to Trash.
+- Move political and campaign mail I did not sign up for to Junk. Never unsubscribe from it.`,
   },
 
   folders: {

@@ -225,7 +225,7 @@ type newItem struct {
 func (h *Handler) newMail(ctx context.Context, s *session, since time.Time) (out []newItem, answered []decision, err error) {
 	var uids []imap.UID
 	err = h.pool.Do(ctx, s.account(), func(c *pbmail.Conn) error {
-		stays := []imap.Flag{imap.FlagFlagged, imap.FlagAnswered, kwKept, kwMoved, kwSummary, kwTriaged}
+		stays := []imap.Flag{imap.FlagFlagged, imap.FlagAnswered, kwKept, kwMoved, kwSummary, kwNotice, kwTriaged}
 		unjudged, err := c.Find("INBOX", &imap.SearchCriteria{Since: since.AddDate(0, 0, -1), NotFlag: append(slices.Clone(stays), kwTriagedUnread)})
 		if err != nil {
 			return err
@@ -558,7 +558,15 @@ func (h *Handler) expire(ctx context.Context, s *session, rules []expiry, out *T
 // not carried out, and the new mail that was left.
 func triageNote(r TriageResult, left []decision, skipped int) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "Daily triage: %d moved, %d new left in the Inbox.", r.Moved, r.Kept)
+	// The total comes first: "0 left in the Inbox" would read as an empty Inbox.
+	switch n := r.Moved + r.Kept; n {
+	case 0:
+		b.WriteString("Daily triage: no messages sorted.")
+	case 1:
+		fmt.Fprintf(&b, "Daily triage: 1 message sorted: %d moved, %d kept.", r.Moved, r.Kept)
+	default:
+		fmt.Fprintf(&b, "Daily triage: %d messages sorted: %d moved, %d kept.", n, r.Moved, r.Kept)
+	}
 	if r.Unjudged > 0 {
 		fmt.Fprintf(&b, " Claude gave no answer for %d, which the next run tries again.", r.Unjudged)
 	}
