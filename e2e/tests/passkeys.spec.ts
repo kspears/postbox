@@ -29,7 +29,7 @@ test('a passkey without PRF signs in through the server key', async ({ page }) =
   // Says so in Settings, and still after Settings is opened again.
   await expect(settings.getByText("Protected by the server's key, not the passkey")).toBeVisible();
   await closeSettings(page);
-  await expect((await openSettings(page)).getByText("Protected by the server's key, not the passkey")).toBeVisible();
+  await expect((await openSettings(page, 'Sign-in')).getByText("Protected by the server's key, not the passkey")).toBeVisible();
   await closeSettings(page);
   await signOut(page);
 

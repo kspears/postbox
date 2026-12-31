@@ -1,5 +1,5 @@
 import { expect, test, type Locator } from '@playwright/test';
-import { accountAPI, closeSettings, deliver, expectInbox, expectSignInScreen, fromIP, imap, openSettings, seedPassword, signIn, signOut, smtpAuth } from '../helpers';
+import { accountAPI, closeSettings, deliver, expectInbox, expectSignInScreen, fromIP, imap, openSettings, seedPassword, showSection, signIn, signOut, smtpAuth } from '../helpers';
 
 // App passwords and the password change in Settings, against mailctl's account API
 // (docs/specs/app-passwords.md in kspears/mailstack).
@@ -62,10 +62,9 @@ test('app passwords criteria 1, 3, 9 and 11: create, list, refuse at sign-in and
   const account = 'appkeeper@example.test';
   await signIn(page, account, seedPassword());
   await expectInbox(page);
-  let settings = await openSettings(page);
+  let settings = await openSettings(page, 'App passwords');
   await expect(appPasswords(settings).getByText('No app passwords yet.')).toBeVisible();
   await expect(appPasswords(settings).getByText('An app password lets one mail app or tool sign in without your account password. It cannot sign in to Postbox.')).toBeVisible();
-  await expect(changeForm(settings)).toBeVisible();
 
   // Signed in just now, so no password prompt.
   const mcp = await create(settings, 'Claude MCP');
@@ -87,7 +86,7 @@ test('app passwords criteria 1, 3, 9 and 11: create, list, refuse at sign-in and
 
   // Never shown again, after a reload either.
   await page.reload();
-  settings = await openSettings(page);
+  settings = await openSettings(page, 'App passwords');
   await expect(row(settings, 'Claude MCP')).toBeVisible();
   await expect(page.locator('body')).not.toContainText(mcp);
 
@@ -102,7 +101,7 @@ test('app passwords criteria 1, 3, 9 and 11: create, list, refuse at sign-in and
   // Criterion 11: revoking takes effect at once for new logins, the account password stays.
   await signIn(page, account, seedPassword());
   await expectInbox(page);
-  settings = await openSettings(page);
+  settings = await openSettings(page, 'App passwords');
   for (const name of ['Claude MCP', 'Sender']) {
     await row(settings, name).getByRole('button', { name: `Revoke ${name}` }).click();
     const dialog = page.getByRole('dialog', { name: `Revoke ${name}` });
@@ -120,7 +119,7 @@ test('app passwords criterion 4: duplicate names and the limit of 10', async ({ 
   const account = 'applimit@example.test';
   await signIn(page, account, seedPassword());
   await expectInbox(page);
-  const settings = await openSettings(page);
+  const settings = await openSettings(page, 'App passwords');
   await create(settings, 'Claude MCP');
 
   const section = appPasswords(settings);
@@ -157,7 +156,7 @@ test('app passwords criteria 15 and 16: changing the password keeps this session
   const tab = await page.context().newPage();
   await tab.goto('/');
   await expectInbox(tab);
-  const settings = await openSettings(page);
+  const settings = await openSettings(page, 'Sign-in');
   const form = changeForm(settings);
   const changed = `changed-${Date.now()}`;
   await changeTo(form, seedPassword(), changed);
@@ -203,13 +202,15 @@ test('app passwords criterion 16: the tick box revokes every app password with t
   }
   await signIn(page, account, seedPassword());
   await expectInbox(page);
-  const settings = await openSettings(page);
+  const settings = await openSettings(page, 'App passwords');
   await expect(row(settings, 'One')).toBeVisible();
+  await showSection(settings, 'Sign-in');
   const form = changeForm(settings);
   const changed = `changed-${Date.now()}`;
   await form.getByLabel('Also revoke all app passwords').check();
   await changeTo(form, seedPassword(), changed);
   await expect(form.getByRole('status')).toHaveText('Password changed.');
+  await showSection(settings, 'App passwords');
   await expect(appPasswords(settings).getByText('No app passwords yet.')).toBeVisible();
   await expect.poll(() => imap(account, [], changed), { intervals: [1100, 500], timeout: 15_000 }).toMatch(loggedIn);
   for (const secret of secrets) expect(await imap(account, [], secret)).not.toMatch(loggedIn);
@@ -219,7 +220,7 @@ test('app passwords criterion 17: the change password form explains each refusal
   const account = 'pwforms@example.test';
   await signIn(page, account, seedPassword());
   await expectInbox(page);
-  const settings = await openSettings(page);
+  const settings = await openSettings(page, 'Sign-in');
   const form = changeForm(settings);
   await changeTo(form, 'not the password', 'a long enough password');
   await expect(form.getByRole('alert')).toHaveText('Wrong password.');

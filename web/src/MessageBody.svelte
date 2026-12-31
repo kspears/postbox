@@ -30,7 +30,8 @@
 
   function measure(): void {
     const doc = frame?.contentDocument;
-    if (!doc?.documentElement) return;
+    // No width: hidden behind Settings. Showing it again measures it again.
+    if (!doc?.documentElement || !frame?.clientWidth) return;
     height = Math.max(40, doc.documentElement.scrollHeight);
     if (++resizes > 50) observer?.disconnect();
   }

@@ -43,6 +43,20 @@ input {
   font-size: 1.1rem;
 }
 
+/* A group of related settings, set apart from the next (Settings.svelte, TriageSettings.svelte). */
+.settings-card {
+  margin: 0 0 1.25rem;
+  padding: 1.1rem 1.25rem;
+  border: 1px solid var(--border);
+  border-radius: 0.75rem;
+  background: var(--surface);
+}
+
+.settings-card h3 {
+  margin: 0 0 0.6rem;
+  font-size: 1rem;
+}
+
 /* A message about something that went wrong, shown in place of the content it concerns. */
 .error-banner {
   margin: 0;

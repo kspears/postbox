@@ -40,6 +40,11 @@ export const strings = {
 
   settings: {
     heading: 'Settings',
+    back: 'Back to mail',
+    loading: 'Loading…',
+    loadFailed: "Couldn't load your settings. Reload the page to try again.",
+    general: 'General',
+    signIn: 'Sign-in',
     appearance: 'Appearance',
     system: 'System',
     light: 'Light',
@@ -48,6 +53,7 @@ export const strings = {
     rich: 'Rich text',
     plain: 'Plain text',
     identities: 'Identities',
+    identitiesIntro: 'The names and addresses you can send from, each with its own signature.',
     addIdentity: 'Add identity',
     edit: (email: string) => `Edit ${email}`,
     editShort: 'Edit',

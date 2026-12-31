@@ -7,7 +7,7 @@ test.use(fromIP('203.0.113.163'));
 test('app passwords criterion 21: with the account API stopped, Settings says so and mail still works', async ({ page }) => {
   await signIn(page, 'writer@example.test', seedPassword());
   await expectInbox(page);
-  const settings = await openSettings(page);
+  const settings = await openSettings(page, 'App passwords');
   const section = settings.getByRole('region', { name: 'App passwords' });
   // The list call may take up to its 10 seconds to give up.
   await expect(section.getByRole('alert')).toHaveText('App passwords are unavailable right now. Try again later.', { timeout: 15_000 });

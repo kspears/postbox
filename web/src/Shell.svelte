@@ -44,7 +44,7 @@
   import { applyAppearance } from './appearance';
   import Settings from './Settings.svelte';
   import UndoNotice, { type Notice } from './UndoNotice.svelte';
-  import { closeConversation, openFolder, openMessage, route } from './route.svelte';
+  import { closeConversation, closeSettings, followRename, openFolder, openMessage, openSettings, route } from './route.svelte';
   import { strings } from './strings';
 
   interface Props {
@@ -85,21 +85,20 @@
   // --- settings ---
   let preferences = $state<Preferences>({ appearance: 'system', composer: 'rich' });
   let identities = $state<Identity[]>([]);
-  // The messages postbox-mcp files about cleanup instructions link to /#triage.
-  let showTriage = $state(location.hash === '#triage');
-  let settingsOpen = $state(false);
   let accountAPI = $state(false);
+  // Settings waits for this: a choice made over the defaults would save them all.
+  let settingsState = $state<'loading' | 'ready' | 'failed'>('loading');
 
   $effect(() => {
     fetchSettings().then((result) => {
-      if (!result.ok) return;
+      if (!result.ok) {
+        settingsState = 'failed';
+        return;
+      }
       setPreferences(result.value.preferences);
       identities = result.value.identities;
       accountAPI = result.value.accountAPI;
-      if (showTriage) {
-        settingsOpen = true;
-        history.replaceState(null, '', location.pathname);
-      }
+      settingsState = 'ready';
     });
   });
 
@@ -529,13 +528,13 @@
   const folderLabel = (name: string): string => folderNamed(name)?.label ?? name;
 
   // --- keyboard shortcuts ---
-  // Inactive while typing, and while a composer, dialog or menu is open.
+  // Inactive while typing, in Settings, and while a composer, dialog or menu is open.
   function shortcut(event: KeyboardEvent): void {
     if (event.key === 'Escape') menuOpen = false;
     // Option is part of typing # on some keyboards.
     if (event.defaultPrevented || event.ctrlKey || event.metaKey || (event.altKey && event.key !== '#')) return;
-    // Any open dialog, Settings included, whether or not it holds the focus.
-    if (composing || menuOpen || showFolders || document.querySelector('dialog[open]')) return;
+    // Any open dialog, whether or not it holds the focus.
+    if (route.settings || composing || menuOpen || showFolders || document.querySelector('dialog[open]')) return;
     const target = event.target as HTMLElement | null;
     const typing =
       'textarea, select, [contenteditable]:not([contenteditable="false"]), ' +
@@ -739,7 +738,7 @@
     if (!result.ok) return { error: result.error };
     const { name, delimiter } = result.value;
     const at = route.folder;
-    if (at === folder.name || at.startsWith(folder.name + delimiter)) openFolder(name + at.slice(folder.name.length));
+    if (at === folder.name || at.startsWith(folder.name + delimiter)) followRename(name + at.slice(folder.name.length));
     await loadFolders(true);
     return { name };
   }
@@ -816,7 +815,10 @@
   async function leave(everywhere: boolean): Promise<void> {
     leaving = true;
     signOutFailed = false;
-    if (await signOut(everywhere)) return onSignedOut();
+    if (await signOut(everywhere)) {
+      closeSettings(); // the next sign-in starts in the mail
+      return onSignedOut();
+    }
     leaving = false;
     signOutFailed = true;
   }
@@ -841,6 +843,7 @@
         e.preventDefault();
         // Out of the box, so j and k move through the results.
         searchBox?.blur();
+        closeSettings();
         void runSearch(searchText.trim(), route.folder);
       }}
     >
@@ -882,7 +885,7 @@
             role="menuitem"
             onclick={() => {
               menuOpen = false;
-              settingsOpen = true;
+              openSettings();
             }}>{strings.account.settings}</button
           >
           <button
@@ -920,7 +923,23 @@
     </div>
   {/each}
 
-  <div class="panes" data-view={view}>
+  {#if route.settings}
+    <Settings
+      account={account.account}
+      status={settingsState}
+      section={route.settings}
+      {preferences}
+      {identities}
+      {accountAPI}
+      onPreferences={setPreferences}
+      onIdentities={(list) => (identities = list)}
+      onSection={openSettings}
+      onClose={closeSettings}
+    />
+  {/if}
+
+  <!-- Kept while Settings is open, so closing it returns to the same place. -->
+  <div class="panes" data-view={view} hidden={route.settings !== undefined}>
     <FolderList
       account={account.account}
       folders={folderList}
@@ -1005,6 +1024,7 @@
         account={account.account}
         folder={route.folder}
         id={route.conversation}
+        hidden={route.settings !== undefined}
         onBack={closeConversation}
         onRead={markedRead}
         onError={(e) => (listFailure = handle(e))}
@@ -1057,19 +1077,6 @@
       onError={failed}
     />
   {/key}
-{/if}
-
-{#if settingsOpen}
-  <Settings
-    account={account.account}
-    {preferences}
-    {identities}
-    {accountAPI}
-    {showTriage}
-    onPreferences={setPreferences}
-    onIdentities={(list) => (identities = list)}
-    onClose={() => (settingsOpen = showTriage = false)}
-  />
 {/if}
 
 {#if notice}
@@ -1325,6 +1332,10 @@
     min-height: 0;
     display: grid;
     grid-template-columns: clamp(10rem, 17vw, 14rem) clamp(16rem, 29vw, 28rem) minmax(0, 1fr);
+  }
+
+  .panes[hidden] {
+    display: none;
   }
 
   /* Phone width: one pane at a time, chosen by what is open. */

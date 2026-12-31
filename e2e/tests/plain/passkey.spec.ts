@@ -9,7 +9,7 @@ test('criterion 3: without a server key, a passkey without PRF is refused', asyn
   await addAuthenticator(page, false);
   await signIn(page, 'plainkey@example.test', seedPassword());
   await expectInbox(page);
-  const settings = await openSettings(page);
+  const settings = await openSettings(page, 'Sign-in');
   await settings.getByRole('button', { name: 'Add a passkey' }).click();
   await expect(settings.getByRole('alert')).toHaveText("This passkey can't be used with Postbox. Try a different passkey provider.");
   await expect(settings.getByRole('listitem').filter({ hasText: /^Added / })).toHaveCount(0);
